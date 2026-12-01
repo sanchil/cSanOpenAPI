@@ -94,7 +94,7 @@ Around it:
   - the as-built architecture (§1; §1.0 and §1.2 point to this file)
   - the signal specs (§1.7, including the exact `peak_trough_sig_v2` and swing algorithms) and the strategies (§1.8)
   - the gaps (G1–G25) and the invariants (I1–I10)
-  - the task specs `V1-T01..T51` (§9) with a status board (§10)
+  - the task specs `V1-T01..T52` (§9) with a status board (§10)
   - the "definition of done"
 
   When a task lands, add or update its §9 entry, the §2 registry line and the §10 status line.
@@ -386,7 +386,7 @@ There are two layers with a strict dependency rule: **`capp` may import `csys`, 
   - `tradelog/`: `agent.py` `TradeLogAgent` (daily log files, levels, signal comparison line, shadow paper books), `journal.py` `TradeJournal` (real fills, slippage, costs, MFE/MAE, exit reason → `trades_<day>.csv`), `ml.py` (feature CSV).
   - `utils.py`: `SanUtils.get_total_trade_profits` (pure math only).
   - `physics/`: NumPy/SciPy helpers: `metrics.py` (MarketMetrics port V1-T33, `find_extrema`, `covariance_matrix_determinant`) and `math.py`.
-  - `tick_volume.py`: tick-volume metrics (V1-T50). Bar-based RVOL (rolling and time-of-day), spikes, CLV buy/sell split, delta/CVD, effort vs result and VPA, plus the live `TickPressure` tick-rule accumulator. Since V1-T51 `CTraderApp` feeds every quote change into a per-symbol `TickPressure` (`_feed_tick_pressure`). At each bar close it logs a `TickVol` line and a row in `logs/tickvol_<day>.csv` (`TradeLogConfig.tick_volume_csv`, default on); with `--ml-capture` the same columns also go to the ML CSV. Observation only: no signal or strategy reads it. Evaluation results and the usage table are in `docs/design_v1.txt` V1-T50/T51 and G25.
+  - `tick_volume.py`: the only tick-volume module (V1-T50; the user's `TickVolumeTracker` was merged in by V1-T52, and `physics/tick_volume.py` is gone). Bar-based RVOL (rolling and time-of-day), spikes, CLV buy/sell split, delta/CVD, effort vs result and VPA. Live: `TickPressure`, which logs both strict and tick-rule quote pressure plus a pressure EMA, and `TodRVOL`, a streaming time-of-day RVOL that reads NaN for about 2 days after each restart. Since V1-T51 `CTraderApp` feeds every quote change into a per-symbol `TickPressure` (`_feed_tick_pressure`). At each bar close it logs a `TickVol` line and a row in `logs/tickvol_<day>.csv` (`TradeLogConfig.tick_volume_csv`, default on); with `--ml-capture` the same columns also go to the ML CSV. Observation only: no signal or strategy reads it. Evaluation results and the usage table are in `docs/design_v1.txt` V1-T50/T51 and G25.
 - `tools/`: `replay.py` (offline variant replay, `--resample`), `signal_eval.py`.
 
 **Strategy_8 (live default, not MQ4)** reads `T_SIG.peak_trough_sig`, chosen by `pt_mode`:

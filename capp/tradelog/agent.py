@@ -456,11 +456,12 @@ class TradeLogAgent:
             SIGNALS,
             "TickVol [%s] ticks=%.0f rvol5=%.2f rvol15=%.2f rvol30=%.2f tod=%.2f spike=%.0f "
             "clv_imb=%+.2f effort=%.2f(%+.0f) vpa=%+.0f | quotes n=%.0f up=%.0f down=%.0f "
-            "zero=%.0f imb=%+.2f bid_up=%.0f ask_down=%.0f",
+            "zero=%.0f imb=%+.2f imb_rule=%+.2f p_ema=%+.2f bid_up=%.0f ask_down=%.0f mid_rng=%.1f",
             symbol_name, g("tv_ticks"), g("tv_rvol5"), g("tv_rvol15"), g("tv_rvol30"),
             g("tv_rvol_tod"), g("tv_spike"), g("tv_imbalance"), g("tv_effort_ratio"),
             g("tv_effort_state"), g("tv_vpa"), g("q_n"), g("q_up"), g("q_down"),
-            g("q_zero"), g("q_imb"), g("q_bid_up"), g("q_ask_down"),
+            g("q_zero"), g("q_imb"), g("q_imb_rule"), g("q_pressure_ema"),
+            g("q_bid_up"), g("q_ask_down"), g("q_mid_range"),
         )
         if self.tickvol is None:
             return

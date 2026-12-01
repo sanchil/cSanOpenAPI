@@ -26,7 +26,7 @@ from csys.cindicators.snapshot import compute_indicators
 from capp.signals import SanSignals
 from capp.strategies import CStrategies, ProfitTrail
 from capp.tradelog import TradeLogAgent, TradeLogConfig
-from capp.tick_volume import TickPressure, tick_volume_fields, tick_volume_snapshot
+from capp.tick_volume import TickPressure, TodRVOL, tick_volume_fields, tick_volume_snapshot
 from capp.utils import PositionPnL, SanUtils
 
 
@@ -96,6 +96,10 @@ class CTraderApp:
         # per closed bar with the tick-volume metrics; no trading effect)
         self.tick_pressure: Dict[int, TickPressure] = {}
         self._tick_pressure_warned: set = set()
+        # V1-T52: streaming time-of-day RVOL per symbol (seeded from history,
+        # then fed each closed bar once; works across days unlike IndData's
+        # 2000-bar window)
+        self.tod_rvol: Dict[int, TodRVOL] = {}
         self.bar_interval = 60  # seconds between synthetic bars (M1)
         self.bar_period = "M1"
         # Long window so SMMA ima240/ima500 converge (MQ4 MAs see full history)
@@ -1097,13 +1101,23 @@ class CTraderApp:
         if len(data.close) < 3 or len(data.time) != len(data.close):
             return None
         try:
+            times, ticks = list(data.time), list(data.tick_volume)
             snap = tick_volume_snapshot(
-                list(data.time), list(data.high), list(data.low), list(data.close),
-                list(data.tick_volume), shift=1,
+                times, list(data.high), list(data.low), list(data.close), ticks, shift=1,
             )
+            tod = self.tod_rvol.setdefault(sid, TodRVOL())
+            live_tod = float("nan")
+            for t, v in zip(times[:-1], ticks[:-1]):      # closed bars not yet fed
+                if tod.last_ts is None or t > tod.last_ts:
+                    r = tod.update(t, v)
+                    if t == times[-2]:
+                        live_tod = r
+            if live_tod == live_tod:
+                snap.rvol_tod = live_tod
             tp = self.tick_pressure.get(sid)
             tb = tp.bar_at(data.time[-2]) if tp is not None else None
-            return tick_volume_fields(snap, tb)
+            ema = tp.pressure_ema if tp is not None else float("nan")
+            return tick_volume_fields(snap, tb, ema, float(getattr(data, "pip_size", 0.0) or 0.0))
         except Exception as e:  # noqa: BLE001
             print(f"⚠️  tick volume metrics failed: {e}")
             return None

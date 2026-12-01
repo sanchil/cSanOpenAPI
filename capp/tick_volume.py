@@ -1,5 +1,10 @@
 """
-Tick-volume metrics — buy / sell pressure proxies (TASKS.txt TASK 28, V1-T50; not MQ4).
+Tick-volume metrics — buy / sell pressure proxies (TASKS.txt TASK 28, V1-T50/T51/T52; not MQ4).
+
+The single home for tick-volume code. V1-T52 merged in the user's
+TickVolumeTracker (formerly capp/physics/tick_volume.py): its strict
+pressure, its smoothed pressure EMA, its mid range and its streaming
+time-of-day RVOL now live in TickPressure / TickBar / TodRVOL below.
 
 FX has no central tape. The broker's trendbar ``volume`` is a **tick count**:
 the number of price updates in the bar. More updates usually mean more
@@ -14,7 +19,8 @@ Two data sources:
 2. **Live quotes** (``ProtoOASpotEvent`` bid/ask; one event per quote
    change). Live only: the Open API has no historical tick stream.
    ``TickPressure`` (section B) classifies each quote update as up / down /
-   zero by the tick rule and aggregates per bar.
+   zero and aggregates per bar; ``TodRVOL`` (section C) keeps a streaming
+   time-of-day baseline from closed bars so live RVOL works across days.
 
 Conventions: series are oldest → newest (``[-1]`` newest), like ``IndData``.
 Vectorised functions return arrays aligned with their input, NaN where the
@@ -24,9 +30,13 @@ diluted by itself.
 
 Heuristics (see docs/design_v1.txt V1-T50 for the usage table):
 - RVOL, rolling: ticks[t] / mean(ticks[t-n .. t-1]) for n = 5 / 15 / 30 bars.
-- RVOL, time of day: ticks[t] / median(ticks at the same UTC minute-of-day on
-  the previous D days). Removes the Asia / London / New York cycle that
-  dominates raw counts. The median is robust to one news day.
+- RVOL, time of day: removes the Asia / London / New York cycle that
+  dominates raw counts. Two forms:
+  - offline / vectorised ``rvol_tod``: ticks[t] / median(ticks at the same
+    UTC minute on the previous ≤ 5 dates, at least 2). The median is robust
+    to one news day.
+  - live / streaming ``TodRVOL``: ticks / mean of the per-day mean ticks in
+    the same 5-minute slot over the last ≤ 10 finished days (at least 3).
 - Spike: RVOL >= 2 (news, breakouts, stop runs).
 - Effort vs result: effort = RVOL, result = bar range / mean range.
   result / effort < 0.5: absorption (many ticks, little movement);
@@ -40,9 +50,10 @@ Heuristics (see docs/design_v1.txt V1-T50 for the usage table):
 - Volume-price agreement (VPA): sign of the k-bar price move times the sign
   of the RVOL trend. +1 = the move is backed by rising activity
   (continuation), −1 = the move continues on fading activity (exhaustion).
-- Tick-rule pressure (live): each quote update is up if the mid rose, down
-  if it fell; an unchanged mid takes the previous direction (standard tick
-  rule). Imbalance = (up − down) / (up + down) in [-1, 1].
+- Quote pressure (live): each quote update is up if the mid rose, down if
+  it fell, zero if unchanged. Logged two ways so the data can decide:
+  strict imbalance (zero-ticks ignored, TickVolumeTracker) and tick-rule
+  imbalance (zero-ticks take the previous direction). Both in [-1, 1].
 - Smoothing: M1 tick counts are noisy, so use ``ema`` or ``resample_ticks``
   to 5 / 15 / 30-minute buckets.
 """
@@ -289,15 +300,29 @@ def bar_start(ts: datetime, bar_seconds: int = 60) -> datetime:
 
 @dataclass
 class TickBar:
-    """Tick-rule counts for one bar of quote updates."""
+    """Quote-update counts for one bar.
+
+    Every update with both sides known is compared with the previous mid:
+    ``up`` / ``down`` = mid rose / fell, ``zero`` = mid unchanged. Two
+    pressure definitions are kept so the live log can show which works:
+    - strict (TickVolumeTracker): unchanged mids carry no direction,
+      imbalance = (up − down) / (up + down)
+    - tick rule: an unchanged mid takes the previous direction
+      (``zero_up`` / ``zero_down``; ``zero_none`` before any direction)
+    """
 
     start: Optional[datetime] = None
-    n: int = 0          # quote updates
-    up: int = 0         # mid up (or zero-tick continuing an up-tick)
-    down: int = 0       # mid down (or zero-tick continuing a down-tick)
-    zero: int = 0       # zero-ticks with no previous direction (unclassified)
-    bid_up: int = 0     # bid moved up (buyers lifting the bid side)
-    ask_down: int = 0   # ask moved down (sellers hitting the ask side)
+    n: int = 0              # quote updates (incl. the very first, unclassified)
+    up: int = 0             # mid strictly up
+    down: int = 0           # mid strictly down
+    zero: int = 0           # mid unchanged (zero_up + zero_down + zero_none)
+    zero_up: int = 0        # unchanged, last direction up (tick rule → up)
+    zero_down: int = 0      # unchanged, last direction down (tick rule → down)
+    zero_none: int = 0      # unchanged / first quote, no direction yet
+    bid_up: int = 0         # bid moved up
+    ask_down: int = 0       # ask moved down
+    mid_high: float = _NAN  # highest / lowest mid seen in the bar
+    mid_low: float = _NAN
 
     @property
     def net(self) -> int:
@@ -305,65 +330,106 @@ class TickBar:
 
     @property
     def imbalance(self) -> float:
+        """Strict pressure (up − down) / (up + down) in [-1, 1]."""
         s = self.up + self.down
         return (self.up - self.down) / s if s else _NAN
+
+    @property
+    def up_rule(self) -> int:
+        return self.up + self.zero_up
+
+    @property
+    def down_rule(self) -> int:
+        return self.down + self.zero_down
+
+    @property
+    def imbalance_rule(self) -> float:
+        """Tick-rule pressure (zero-ticks inherit the last direction)."""
+        s = self.up_rule + self.down_rule
+        return (self.up_rule - self.down_rule) / s if s else _NAN
 
 
 @dataclass
 class TickPressure:
-    """Per-symbol tick-rule accumulator over live quote updates.
+    """Per-symbol accumulator over live quote updates.
 
-    Feed every spot event's (bid, ask, time) with :meth:`on_quote`; a spot
-    event may carry only the side that changed, so pass the cached pair
-    (``CTraderApp.quotes``). Bars roll on the UTC minute (``bar_seconds``).
-    Closed bars are kept in ``bars`` (bounded by ``keep``).
+    Feed every quote change with :meth:`on_quote`. A spot event may carry
+    only the side that changed, so pass the cached pair (``bid`` / ``ask``
+    may also be None to keep the previous side, as in TickVolumeTracker).
+    Bars roll on ``bar_seconds`` aligned to the UTC epoch. Only bars that
+    received quotes exist; empty gaps (host sleep, weekend) create no bars.
+    Closed bars are kept in ``bars`` (bounded by ``keep``). ``pressure_ema``
+    is the EMA of the strict imbalance across closed bars.
     """
 
     bar_seconds: int = 60
     keep: int = 2000
+    ema_bars: int = TV_EMA
     bars: List[TickBar] = field(default_factory=list)
     current: Optional[TickBar] = None
+    pressure_ema: float = _NAN
     _mid: float = _NAN
     _bid: float = _NAN
     _ask: float = _NAN
     _dir: int = 0
 
-    def on_quote(self, bid: float, ask: float, ts: datetime) -> Optional[TickBar]:
+    def on_quote(self, bid: Optional[float], ask: Optional[float],
+                 ts: datetime) -> Optional[TickBar]:
         """Classify one quote update. Returns the bar that just closed when
         ``ts`` starts a new bar, else None."""
         closed = None
         start = bar_start(ts, self.bar_seconds)
         if self.current is None or start != self.current.start:
             if self.current is not None:
-                closed = self.current
-                self.bars.append(closed)
-                if len(self.bars) > self.keep:
-                    del self.bars[0]
+                closed = self._close(self.current)
             self.current = TickBar(start=start)
         b = self.current
         b.n += 1
-        if not (bid > 0 and ask > 0):
+        nb = bid if bid is not None and bid > 0 else self._bid
+        na = ask if ask is not None and ask > 0 else self._ask
+        if not (nb == nb and na == na):          # one side still unknown
+            self._bid, self._ask = nb, na
+            b.zero += 1
+            b.zero_none += 1
             return closed
-        mid = 0.5 * (bid + ask)
+        mid = 0.5 * (nb + na)
+        b.mid_high = mid if b.mid_high != b.mid_high else max(b.mid_high, mid)
+        b.mid_low = mid if b.mid_low != b.mid_low else min(b.mid_low, mid)
         if self._mid == self._mid:
             if mid > self._mid:
+                b.up += 1
                 self._dir = 1
             elif mid < self._mid:
-                self._dir = -1
-            if self._dir > 0:
-                b.up += 1
-            elif self._dir < 0:
                 b.down += 1
+                self._dir = -1
             else:
                 b.zero += 1
-            if bid > self._bid:
+                if self._dir > 0:
+                    b.zero_up += 1
+                elif self._dir < 0:
+                    b.zero_down += 1
+                else:
+                    b.zero_none += 1
+            if self._bid == self._bid and nb > self._bid:
                 b.bid_up += 1
-            if ask < self._ask:
+            if self._ask == self._ask and na < self._ask:
                 b.ask_down += 1
         else:
             b.zero += 1
-        self._mid, self._bid, self._ask = mid, bid, ask
+            b.zero_none += 1
+        self._mid, self._bid, self._ask = mid, nb, na
         return closed
+
+    def _close(self, b: TickBar) -> TickBar:
+        self.bars.append(b)
+        if len(self.bars) > self.keep:
+            del self.bars[0]
+        p = b.imbalance
+        if p == p:
+            a = 2.0 / (self.ema_bars + 1.0)
+            self.pressure_ema = p if self.pressure_ema != self.pressure_ema else (
+                self.pressure_ema + a * (p - self.pressure_ema))
+        return b
 
     def bar_at(self, start: datetime) -> Optional[TickBar]:
         """The bar (closed or current) that starts at ``start``, else None.
@@ -378,37 +444,104 @@ class TickPressure:
                 break
         return None
 
-    def imbalance(self, n_bars: int = 1) -> float:
-        """Tick-rule imbalance over the last ``n_bars`` closed bars."""
+    def imbalance(self, n_bars: int = 1, rule: bool = False) -> float:
+        """Strict (or tick-rule) imbalance over the last ``n_bars`` closed bars."""
         sel = self.bars[-n_bars:]
-        up = sum(b.up for b in sel)
-        dn = sum(b.down for b in sel)
+        up = sum(b.up_rule if rule else b.up for b in sel)
+        dn = sum(b.down_rule if rule else b.down for b in sel)
         return (up - dn) / (up + dn) if up + dn else _NAN
 
     def reset(self) -> None:
         self.bars.clear()
         self.current = None
+        self.pressure_ema = _NAN
         self._mid = self._bid = self._ask = _NAN
         self._dir = 0
 
 
-# ======================================================== C. log row fields
-TICK_FIELDS = ("q_n", "q_up", "q_down", "q_zero", "q_net", "q_imb", "q_bid_up", "q_ask_down")
+# ===================================== C. streaming time-of-day RVOL (live)
+TOD_SLOT_MIN = 5            # time-of-day slot width (minutes)
+TOD_DAYS = 10               # days of history per slot
+TOD_MIN_DAYS = 3            # days needed before RVOL is valid
 
 
-def tick_volume_fields(snap: Optional[TickVolumeSnapshot], tb: Optional[TickBar]) -> Dict[str, float]:
-    """Flat dict for logs / CSV: snapshot fields prefixed ``tv_`` and
-    tick-rule counts ``q_*`` (NaN when no quotes were seen for the bar)."""
+@dataclass
+class TodRVOL:
+    """Streaming time-of-day RVOL (from TickVolumeTracker).
+
+    Baseline for a slot = mean over the last ``days`` *finished* days of
+    that day's mean ticks-per-bar in the slot. RVOL of a bar = ticks /
+    baseline once ``min_days`` days exist, else NaN. A day's slot value is
+    stored when a later slot (or day) arrives, so a bar never sees its own
+    day in its baseline.
+
+    Feed closed bars only, in time order, with :meth:`update` (``ts`` = bar
+    open time, naive UTC; ``ticks`` = the broker's bar tick count). Bars that
+    never arrive (host sleep, weekend) are not counted as zero, unlike the
+    original tracker, whose quote-driven bar close also closed empty bars
+    and pulled baselines towards zero after every gap. The state lives in
+    memory, so a restart starts again from the seeded history.
+    """
+
+    slot_min: int = TOD_SLOT_MIN
+    days: int = TOD_DAYS
+    min_days: int = TOD_MIN_DAYS
+    last_ts: Optional[datetime] = None
+    _hist: Dict[int, List[float]] = field(default_factory=dict)        # slot → day means
+    _acc: Dict[tuple, List[float]] = field(default_factory=dict)       # (date, slot) → [sum, n]
+
+    def slot(self, ts: datetime) -> int:
+        return (ts.hour * 60 + ts.minute) // self.slot_min
+
+    def baseline(self, ts: datetime) -> float:
+        h = self._hist.get(self.slot(ts), [])
+        return sum(h) / len(h) if len(h) >= self.min_days else _NAN
+
+    def update(self, ts: datetime, ticks: float) -> float:
+        """Add one closed bar; returns its RVOL (NaN until enough days).
+        Bars at or before ``last_ts`` are ignored (safe to re-feed history)."""
+        if self.last_ts is not None and ts <= self.last_ts:
+            return _NAN
+        self.last_ts = ts
+        day, sl = ts.date(), self.slot(ts)
+        for key in [k for k in self._acc if k[0] < day or (k[0] == day and k[1] < sl)]:
+            tot, n = self._acc.pop(key)
+            h = self._hist.setdefault(key[1], [])
+            h.append(tot / n)
+            if len(h) > self.days:
+                del h[0]
+        base = self.baseline(ts)
+        acc = self._acc.setdefault((day, sl), [0.0, 0])
+        acc[0] += float(ticks)
+        acc[1] += 1
+        return float(ticks) / base if base == base and base > 0 else _NAN
+
+
+# ======================================================== D. log row fields
+TICK_FIELDS = ("q_n", "q_up", "q_down", "q_zero", "q_zero_up", "q_zero_down",
+               "q_net", "q_imb", "q_imb_rule", "q_pressure_ema",
+               "q_bid_up", "q_ask_down", "q_mid_range")
+
+
+def tick_volume_fields(snap: Optional[TickVolumeSnapshot], tb: Optional[TickBar],
+                       pressure_ema: float = _NAN, pip_size: float = 0.0) -> Dict[str, float]:
+    """Flat dict for logs / CSV: snapshot fields prefixed ``tv_`` and quote
+    counts ``q_*`` (NaN when no quotes were seen for the bar).
+    q_imb = strict pressure, q_imb_rule = tick-rule pressure, q_mid_range =
+    mid high − low in pips (price units if ``pip_size`` is 0)."""
     out: Dict[str, float] = {}
     for k, v in asdict(snap or TickVolumeSnapshot()).items():
         out[f"tv_{k}"] = v
     if tb is None:
         out.update({k: _NAN for k in TICK_FIELDS})
-    else:
-        out.update({
-            "q_n": tb.n, "q_up": tb.up, "q_down": tb.down, "q_zero": tb.zero,
-            "q_net": tb.net, "q_imb": tb.imbalance,
-            "q_bid_up": tb.bid_up, "q_ask_down": tb.ask_down,
-        })
+        return out
+    rng = tb.mid_high - tb.mid_low
+    out.update({
+        "q_n": tb.n, "q_up": tb.up, "q_down": tb.down, "q_zero": tb.zero,
+        "q_zero_up": tb.zero_up, "q_zero_down": tb.zero_down,
+        "q_net": tb.net, "q_imb": tb.imbalance, "q_imb_rule": tb.imbalance_rule,
+        "q_pressure_ema": pressure_ema,
+        "q_bid_up": tb.bid_up, "q_ask_down": tb.ask_down,
+        "q_mid_range": rng / pip_size if pip_size > 0 else rng,
+    })
     return out
-

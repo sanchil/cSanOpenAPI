@@ -109,20 +109,26 @@ def _metrics(c: Dict[str, np.ndarray], pip: float) -> Dict[str, np.ndarray]:
     m["body_pips"] = (C - O) / pip                     # baseline: the bar's own move
     q = {k: c[k] for k in tv.TICK_FIELDS}
     if np.isfinite(q["q_n"]).any():
-        up, dn = q["q_up"], q["q_down"]
-        m["q_imb"] = q["q_imb"]
+        up, dn = q["q_up"], q["q_down"]                                   # strict
+        up_r = up + np.nan_to_num(q["q_zero_up"])                         # tick rule
+        dn_r = dn + np.nan_to_num(q["q_zero_down"])
+        m["q_imb"] = q["q_imb"]                      # strict (TickVolumeTracker)
+        m["q_imb_rule"] = q["q_imb_rule"]            # zero-ticks inherit direction
         m["q_net"] = q["q_net"]
         for w in (5, 15):
-            su = _rolling_sum(up, w)
-            sd = _rolling_sum(dn, w)
-            with np.errstate(divide="ignore", invalid="ignore"):
-                m[f"q_imb_sum{w}"] = np.where(su + sd > 0, (su - sd) / (su + sd), NAN)
-        m["q_imb_ema5"] = tv.ema(q["q_imb"], 5)
+            m[f"q_imb_sum{w}"] = _ratio(_rolling_sum(up, w), _rolling_sum(dn, w))
+            m[f"q_imb_rule_sum{w}"] = _ratio(_rolling_sum(up_r, w), _rolling_sum(dn_r, w))
+        m["q_pressure_ema"] = q["q_pressure_ema"]    # live EMA(5) of strict imbalance
         m["q_bidup_minus_askdown"] = q["q_bid_up"] - q["q_ask_down"]
         m["q_n_log_rvol30"] = np.log(tv.rvol(q["q_n"], 30))      # quote-count RVOL
         with np.errstate(divide="ignore", invalid="ignore"):
             m["q_coverage"] = np.where(V > 0, q["q_n"] / V, NAN)
     return m
+
+
+def _ratio(su: np.ndarray, sd: np.ndarray) -> np.ndarray:
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return np.where(su + sd > 0, (su - sd) / (su + sd), NAN)
 
 
 def _rolling_sum(x: np.ndarray, w: int) -> np.ndarray:

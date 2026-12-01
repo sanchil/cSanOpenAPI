@@ -627,6 +627,7 @@ Out of scope (unless a task explicitly reopens them):
   V1-T49 DONE        replay: candle opp + ProfitTrail 3/2 and 6/3 on M1 / M5 / M15 (2026-11-30)
   V1-T50 DONE        capp/tick_volume.py: tick-volume heuristics + metrics, offline evaluation (2026-12-01)
   V1-T51 DONE        TickPressure fed from live quotes; TickVol log line + tickvol_<day>.csv; tools/tick_volume_eval.py (2026-12-01)
+  V1-T52 DONE        merged the user's TickVolumeTracker into capp/tick_volume.py (strict + tick-rule pressure, TodRVOL) (2026-12-01)
 
 Notes on T11 residual (resolved 2026-10-12):
   The design.txt crash "TypeError: unhashable type 'RepeatedScalarFieldContainer'"
@@ -704,7 +705,11 @@ Notes on T11 residual (resolved 2026-10-12):
   G25 [OPEN 2026-12-01, V1-T50/T51] Tick-rule buy / sell pressure (live
       quote stream) is untested: the Open API has no historical ticks.
       Since V1-T51 it is fed and logged per bar (logs/tickvol_<day>.csv);
-      judge it with tools/tick_volume_eval.py once a few days are logged. Bar-based proxies (CLV split,
+      judge it with tools/tick_volume_eval.py once a few days are logged.
+      Since V1-T52 both pressure definitions are logged (q_imb strict,
+      q_imb_rule tick rule). Live time-of-day RVOL (TodRVOL) needs 3 days
+      of bars in memory: the 2000-bar seed gives ~1.4, so it reads NaN for
+      the first ~2 days after every restart (state is not persisted). Bar-based proxies (CLV split,
       delta, VPA, effort / result) showed no directional edge on M1.
 
 ================================================================================
@@ -2173,6 +2178,47 @@ evaluator recomputes it from the CSV instead.
 Takes effect after the user restarts main.py. Then, after a few days:
   python tools/tick_volume_eval.py logs/tickvol_*.csv
 
+TASK V1-T52:  [DONE 2026-12-01]  One tick-volume module (merge TickVolumeTracker)
+
+The user's capp/physics/tick_volume.py (TickVolumeTracker: spot-driven
+bars, strict mid-tick pressure + EMA, mid high / low, streaming time-of-
+day RVOL in 5-min slots over 10 days, min 3) was the TASK 28 reference
+and had been missed by V1-T50. Merged into capp/tick_volume.py, which is
+now the only tick-volume module; the physics file was removed (nothing
+imported it).
+  - TickBar: up / down (strict), zero = zero_up + zero_down + zero_none,
+    bid_up, ask_down, mid_high / mid_low; imbalance (strict, tracker) and
+    imbalance_rule (zero-ticks inherit the last direction, V1-T50).
+  - TickPressure.on_quote(bid | None, ask | None, ts): keeps the previous
+    side when one is None (tracker behaviour); pressure_ema = EMA(5) of the
+    strict imbalance over closed bars; imbalance(n, rule=False|True).
+  - TodRVOL (section C): the tracker's streaming baseline, fed with closed
+    bars (broker tick count) instead of quote-driven bar closes. Deviation:
+    the tracker closed every empty minute across a gap as a zero-tick bar
+    (its while-loop), which pulled baselines towards zero after each host
+    sleep or weekend; TodRVOL only counts bars that exist. Re-feeding old
+    bars is ignored (last_ts), so reseeds after reconnects are safe.
+  - CTraderApp: per-symbol TodRVOL, seeded from the history bars on the
+    first bar close, then fed each closed bar once; its value replaces
+    tv_rvol_tod in the log (the bar-based rvol_tod is NaN live). Fields
+    passed: tick_volume_fields(snap, tick bar, pressure_ema, pip_size).
+  - Log / CSV: TICK_FIELDS = q_n, q_up, q_down, q_zero, q_zero_up,
+    q_zero_down, q_net, q_imb (strict), q_imb_rule, q_pressure_ema,
+    q_bid_up, q_ask_down, q_mid_range (pips); TickVol line shows imb,
+    imb_rule, p_ema and mid_rng. tickvol CSV now has 35 columns
+    (incompatible header with any tickvol CSV written by V1-T51 before a
+    restart: none exists yet, the bot has not been restarted).
+  - tools/tick_volume_eval.py ranks q_imb vs q_imb_rule (bar, 5- and
+    15-bar sums), q_pressure_ema, bid-up − ask-down and quote-count RVOL.
+Verified: scripted quotes incl. one-sided first quote → up 3 / down 1 /
+zero 3 (2 none, 1 inherited down), strict +0.50 vs rule +0.20, mid range
+2.0 pips; the tracker's own self-test scenario through TodRVOL → peak
+RVOL 3.54 at 13:30 on day 4, busy hour ≈ 1; a 6-hour gap leaves the slot
+baseline unchanged (8.15 → 8.12); dry-run CTraderApp with real spot
+events → TickVol line with tod=1.19 (8000-bar seed), TodRVOL advances one
+bar per cycle; evaluator detects a planted edge on both q_imb and
+q_imb_rule (+0.71); smoke test unchanged.
+
 ================================================================================
 10. TASK STATUS BOARD (update as work lands)
 ================================================================================
@@ -2248,6 +2294,9 @@ Takes effect after the user restarts main.py. Then, after a few days:
   V1-T51   E       DONE        TickPressure live feed + TickVol log line +
                                logs/tickvol_<day>.csv + tick_volume_eval.py
                                (observation only; needs a restart)
+  V1-T52   E       DONE        TickVolumeTracker merged into
+                               capp/tick_volume.py (strict + rule
+                               pressure, TodRVOL); physics copy removed
 
 Legacy design.txt tasks T1–T11: COMPLETE (or LEARNING-only for T5–T6).
 
