@@ -84,7 +84,7 @@ Around it:
 
 ## Where the live bot runs
 
-- The live bot runs as `python main.py` with this root as cwd (no container in use). It writes to `logs/`. The account is an FxPro **demo** account. It trades USDJPY M1 only.
+- The live bot runs as `python main.py` (no container in use). Since 2026-11-30 22:43 (UTC-5) it runs **from the mirror `~/spaces/cTrader/cSanOpenAPI`**, not from this folder, and writes to `cSanOpenAPI/logs/`. Before 2026-11-30 it ran from this root, so older logs are in `logs/` here. Check with `for p in $(pgrep -x python); do readlink /proc/$p/cwd; done`. Don't use `pgrep -f "python main.py"`: it also matches the shell running the check. The account is an FxPro **demo** account. It trades USDJPY M1 only.
 - Python does not reload code, so edits take effect **only after the user restarts it**. Before saying which version is live, compare the process start time (`ps`, `/proc/<pid>`) with file modification times. Never restart or stop it yourself.
 - The host sleeps and drops the connection several times a day. Look for "host sleep / stall detected" and "Reconnected — reseeding history" in the log before judging results. `systemd-inhibit --what=sleep:idle --why="cTrader bot" python main.py` keeps it awake.
 
