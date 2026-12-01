@@ -13,7 +13,7 @@ Since 2026-12-01 `CLAUDE.md` sits at this root and `TASKS.txt` in `docs/`. One l
 
 The goal is to port the **live execution path** of an MQ4 trading EA (and its partial C# cBot port) to Python on the **cTrader Open API**. Port the behavior, not every line. MQ4 has a lot of unused code, and only the path that starts at `HSIG::initSIG` matters. Since TASK 21 the live strategy (Strategy_8) is an intentional non-MQ4 design. Strategy_6 remains the MQ4-parity baseline.
 
-- **`docs/TASKS.txt`:** the user's numbered task list (TASK 1 … TASK 27 so far). Requests like "execute TASK N" refer to it. Task inputs and outputs it mentions (`ctrader_*.png`, resume `.docx` files, `kinetic_acceleration_sig_v3*`) live in the workspace `../`, or in `logs/` for trade screenshots and logs. Its older entries name files at their pre-2026-12-01 locations.
+- **`docs/TASKS.txt`:** the user's numbered task list (TASK 1 … TASK 28 so far). Requests like "execute TASK N" refer to it. Task inputs and outputs it mentions (`ctrader_*.png`, resume `.docx` files, `kinetic_acceleration_sig_v3*`) live in the workspace `../`, or in `logs/` for trade screenshots and logs. Its older entries name files at their pre-2026-12-01 locations.
 - **The app:** this folder. Its folder name differs from its internal name, "grokApp_v6". The trade label is `cSanOpenAPI` (set by `CTraderApp`, overriding `OrderExecutor`'s own default `GrokApp`).
 - **MQ4 reference:** `code_references/mq4/code_base_v98.txt` (~18k lines, identical to `../code_base/mq4_code_base_v98.txt`). This is the original source and the reference for behavior. Useful anchors: `class SanStrategies`, `class SanSignals`, `class HSIG`, `HSIG::initSIG`, `class MarketMetrics`, `class Stats` (`slopeVal`, `computeStencilKinematics`), `class SanUtils` (`getTotalTradeProfits`), `class CircularBuffer`. Use grep; the file is too large to read whole.
 - **C# reference:** `code_references/cBot/` (`PhyBot.cs`, `CSignal.cs`, `CStrategies.cs`, `CStats.cs`, `CTypes.cs`, `PhysicsEngine.cs`). The concatenated version is `../code_base/cb_v1_v2.txt`.
@@ -37,7 +37,7 @@ The reference sources are read-only. This folder is not a git repo; only the mir
 ├── CLAUDE.md                              # this file (setup, run, structure)
 ├── docs/
 │   ├── design_v1.txt                      # authoritative blueprint (spec, gaps, tasks, status board)
-│   ├── TASKS.txt                          # user's task list (TASK 1 … 27)
+│   ├── TASKS.txt                          # user's task list (TASK 1 … 28)
 │   ├── ctraderapp_flow.txt                # CTraderApp startup / live-loop call graph (2026-10-12)
 │   ├── env_setup.txt                      # scrubbed personal scratch notes (no credentials)
 │   └── tree.txt                           # old layout sketch
@@ -55,12 +55,13 @@ The reference sources are read-only. This folder is not a git repo; only the mir
 │   ├── strategies/                        #   strategies.py (CStrategies Strategy_1..9, ProfitTrail)
 │   ├── tradelog/                          #   agent.py (TradeLogAgent), journal.py (TradeJournal), ml.py (feature CSV)
 │   ├── physics/                           #   metrics.py (MarketMetrics, find_extrema, cov-det), math.py
+│   ├── tick_volume.py                     #   tick-volume metrics: RVOL, time-of-day RVOL, CLV pressure, VPA, tick rule (V1-T50/T51; logged, not traded)
 │   └── utils.py                           #   SanUtils (pure math)
-├── tools/                                 # offline: replay.py (variant replay, --resample, --fetch), signal_eval.py
+├── tools/                                 # offline: replay.py (variant replay, --resample, --fetch), signal_eval.py, tick_volume_eval.py
 ├── deploy/                                # ctrader-bot.service (systemd), healthcheck.py, requirements.docker.txt
 ├── Dockerfile, compose.yaml, .dockerignore   # container (V1-T43); compose maps data/logs, data/state
 ├── code_references/                       # read-only copies: mq4/code_base_v98.txt, cBot/*.cs (+ .csproj)
-├── logs/                                  # runtime output (UTC): trade_<day>.log, trades_<day>.csv, ml/ (if --ml-capture),
+├── logs/                                  # runtime output (UTC): trade_<day>.log, trades_<day>.csv, tickvol_<day>.csv, ml/ (if --ml-capture),
 │                                          #   bars/<sym>_M1_<from>_<to>.csv (replay data), ctrader_*.png, report_*.md
 ├── AGENTS.md, design.txt                  # agent conventions; historical task log (TASK 1–11)
 ├── env_setup.txt                          # LOCAL ONLY: scratch notes WITH PLAINTEXT SECRETS; never print, never sync
@@ -92,8 +93,8 @@ Around it:
 - `docs/design_v1.txt`: the **authoritative blueprint**. It covers:
   - the as-built architecture (§1; §1.0 and §1.2 point to this file)
   - the signal specs (§1.7, including the exact `peak_trough_sig_v2` and swing algorithms) and the strategies (§1.8)
-  - the gaps (G1–G24) and the invariants (I1–I10)
-  - the task specs `V1-T01..T49` (§9) with a status board (§10)
+  - the gaps (G1–G25) and the invariants (I1–I10)
+  - the task specs `V1-T01..T51` (§9) with a status board (§10)
   - the "definition of done"
 
   When a task lands, add or update its §9 entry, the §2 registry line and the §10 status line.
@@ -259,7 +260,13 @@ loginctl enable-linger $USER             # keep the user service running after l
 Healthy startup:
 - **Console:** `✅ LIVE — orders will be sent` (or `⚠️ DRY RUN`), then `Strategy_8: pt_mode=candle profit_trail=off`, then symbol, meta and history-seed lines (`✅ Loaded <k> historical bars … (capacity=2000)`) and the position reconcile.
 - **Log** (`logs/trade_<UTC day>.log`): `✅ TCP/TLS connected` → `✅ Application authenticated` → `✅ Account <id> authenticated — session ready` → `▶️  Session 1 ready — trading enabled (<n> open position(s))`.
-- **Every closed M1 bar:** `New bar closed: <time> [USDJPY] O=… ATR=… ADX=… avgPnL=… SIG=…`, the `Total Trade Profits: … Active Strategy: 8` line and the `Signals [USDJPY] Strategy_8 (active): … | Peak/Trough: … | Peak/Trough alt: …` line, plus `EXEC` / `FILL` / `TRADE` lines when it trades.
+- **Every closed M1 bar:**
+  - `New bar closed: <time> [USDJPY] O=… ATR=… ADX=… avgPnL=… SIG=…`
+  - `TickVol [USDJPY] ticks=… rvol5=… … | quotes n=… up=… down=… imb=…` (V1-T51)
+  - `Total Trade Profits: … Active Strategy: 8`
+  - `Signals [USDJPY] Strategy_8 (active): … | Peak/Trough: … | Peak/Trough alt: …`
+  - plus `EXEC` / `FILL` / `TRADE` lines when it trades
+  - and one row in `logs/tickvol_<day>.csv`
 - **In dry-run:** orders are simulated (`[EXEC] … (dry_run)`), the startup reconcile is skipped and average PnL is 0.
 
 Container and VPS setup: see §7 below.
@@ -356,6 +363,7 @@ python tools/replay.py logs/bars/4_M1_*.csv --resample 5 --warm 600             
 python tools/replay.py logs/bars/*.csv --window 2026-10-20T01:00 2026-10-20T05:30         # mark-to-market detail for a window
 python tools/replay.py --fetch --symbol 4 --days 60                                       # read-only M1 download; connects with the live token, so ask first
 python tools/signal_eval.py ...                                                            # forward-return evaluation of logged signals (V1-T37)
+python tools/tick_volume_eval.py logs/tickvol_*.csv                                      # rank tick-volume metrics: activity vs direction (V1-T51)
 ```
 
 Strategy_8 settings that have no CLI flag yet are set only through the `CStrategies` constructor: `s8_min_score` (entry gate, default 0.6) and `s8_candle_close` (default True; False = exit only on an opposite signal). The same goes for `SanSignals(pt2_trend_ma=14, pt2_lookback=5, pt2_decay=0.75)`. Timeframe (M1) and ProfitTrail size (3/2 ATR) are not settings either. Replay variants cover them.
@@ -378,6 +386,7 @@ There are two layers with a strict dependency rule: **`capp` may import `csys`, 
   - `tradelog/`: `agent.py` `TradeLogAgent` (daily log files, levels, signal comparison line, shadow paper books), `journal.py` `TradeJournal` (real fills, slippage, costs, MFE/MAE, exit reason → `trades_<day>.csv`), `ml.py` (feature CSV).
   - `utils.py`: `SanUtils.get_total_trade_profits` (pure math only).
   - `physics/`: NumPy/SciPy helpers: `metrics.py` (MarketMetrics port V1-T33, `find_extrema`, `covariance_matrix_determinant`) and `math.py`.
+  - `tick_volume.py`: tick-volume metrics (V1-T50). Bar-based RVOL (rolling and time-of-day), spikes, CLV buy/sell split, delta/CVD, effort vs result and VPA, plus the live `TickPressure` tick-rule accumulator. Since V1-T51 `CTraderApp` feeds every quote change into a per-symbol `TickPressure` (`_feed_tick_pressure`). At each bar close it logs a `TickVol` line and a row in `logs/tickvol_<day>.csv` (`TradeLogConfig.tick_volume_csv`, default on); with `--ml-capture` the same columns also go to the ML CSV. Observation only: no signal or strategy reads it. Evaluation results and the usage table are in `docs/design_v1.txt` V1-T50/T51 and G25.
 - `tools/`: `replay.py` (offline variant replay, `--resample`), `signal_eval.py`.
 
 **Strategy_8 (live default, not MQ4)** reads `T_SIG.peak_trough_sig`, chosen by `pt_mode`:
@@ -387,7 +396,7 @@ There are two layers with a strict dependency rule: **`capp` may import `csys`, 
 
 It has a 0.6 entry gate when flat (`s8_min_score`) and needs `position_side` passed into `evaluate`. Exact algorithms: `docs/design_v1.txt` §1.7 / §1.8. Replay results and open problems: V1-T44..T49, G23, G24.
 
-**Per-bar pipeline** (`CTraderApp._finish_signal_cycle`): `compute_indicators(ind)` → (live only) `fetch_position_pnls()` → `CStrategies.evaluate(ind, total_trade_profits, position_side)` (`init_sig` → `Strategy_N` → `SIG`) → optional `ProfitTrail` → `OrderExecutor.handle_signal` → `_sync_position_state` → `TradeLogAgent.on_cycle`. Indicators and signals are computed **once per bar**. The rest of the cycle only reads `IndData` / `T_SIG`. The history seed runs with `execute=False`, and orders go out only after `_hist_ready`.
+**Per-bar pipeline** (`CTraderApp._finish_signal_cycle`): `compute_indicators(ind)` → (live only) `fetch_position_pnls()` → `CStrategies.evaluate(ind, total_trade_profits, position_side)` (`init_sig` → `Strategy_N` → `SIG`) → optional `ProfitTrail` → `OrderExecutor.handle_signal` → `_sync_position_state` → `TradeLogAgent.on_cycle` (with the tick-volume row from `_tick_volume_row`). Separately, every spot quote change feeds `TickPressure` (`on_tick` → `_feed_tick_pressure`). Indicators and signals are computed **once per bar**. The rest of the cycle only reads `IndData` / `T_SIG`. The history seed runs with `execute=False`, and orders go out only after `_hist_ready`.
 
 **Lifecycle:** auth → `on_init` → subscribe spots → symbols → `get_symbols_by_id` (SymbolMeta) → `init_ind_data` seeds trendbars for each symbol → reconcile positions → subscribe live trendbars → `on_message` loop. A new bar is detected when the live trendbar minute rolls. A bar gap (host sleep) reloads history (V1-T39). Spot mid-price synthetic bars are the fallback until live trendbars flow.
 

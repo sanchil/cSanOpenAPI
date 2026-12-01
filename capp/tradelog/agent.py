@@ -84,6 +84,7 @@ class TradeLogConfig:
     shadow_book: bool = True
     trade_journal: bool = True             # real-trade quality + trades_<period>.csv
     ml_capture: bool = False               # per-bar feature rows → CSV
+    tick_volume_csv: bool = True           # per-bar tick-volume rows → tickvol_<period>.csv (V1-T51)
     ml_dir: str = "logs/ml"
 
 
@@ -277,6 +278,7 @@ class TradeLogAgent:
         self.name_of: Optional[Callable[[int], str]] = None
         self._period: Optional[datetime] = None
         self.ml: Optional[MLRecorder] = None
+        self.tickvol: Optional[MLRecorder] = None
         self.journal: Optional[TradeJournal] = None
 
         self.logger = logging.getLogger(f"capp.tradelog.{id(self):x}")
@@ -297,6 +299,8 @@ class TradeLogAgent:
             self.logger.addHandler(console)
         if c.ml_capture:
             self.ml = MLRecorder(c.ml_dir, rotation=c.rotation, utc=c.utc)
+        if c.tick_volume_csv:
+            self.tickvol = MLRecorder(c.log_dir, rotation=c.rotation, utc=c.utc, prefix="tickvol")
         if c.trade_journal:
             self.journal = TradeJournal(csv_dir=c.log_dir, rotation=c.rotation, name_of=self._sym, now=self._now)
 
@@ -375,8 +379,11 @@ class TradeLogAgent:
         strategies: Any = None,
         position_side: Optional[SIG] = None,
         tag: str = "",
+        tick_volume: Optional[Dict[str, float]] = None,
     ) -> None:
-        """Log one closed-bar cycle (call after the strategy has run)."""
+        """Log one closed-bar cycle (call after the strategy has run).
+        ``tick_volume``: capp.tick_volume.tick_volume_fields() of the closed
+        bar (V1-T51) → TickVol line, tickvol CSV row, ML CSV columns."""
         if not self.enabled:
             return
         self.symbol_names[symbol_id] = symbol_name
@@ -399,6 +406,8 @@ class TradeLogAgent:
             _at(data.open, i), _at(data.high, i), _at(data.low, i), price, _at(data.tick_volume, i),
             _at(data.atr, i), _at(data.adx, i), avg_pnl, _name(trade_sig), suffix,
         )
+        if tick_volume:
+            self._log_tick_volume(data, i, symbol_name, close_time, trade_sig, position_side, tick_volume)
         if t_sig is None:
             return
 
@@ -434,7 +443,42 @@ class TradeLogAgent:
                 data=data, symbol_id=symbol_id, symbol_name=symbol_name, t_sig=t_sig,
                 close_time=close_time, index=i, active=active, trade_sig=trade_sig,
                 avg_pnl=avg_pnl, position_side=position_side, outputs=outputs,
+                extra=tick_volume,
             )
+
+    def _log_tick_volume(
+        self, data: IndData, i: int, symbol_name: str, close_time: Optional[datetime],
+        trade_sig: SIG, position_side: Optional[SIG], tv: Dict[str, float],
+    ) -> None:
+        """TickVol line (level signals) and one tickvol CSV row (V1-T51)."""
+        g = lambda k: tv.get(k, NAN)  # noqa: E731
+        self.logger.log(
+            SIGNALS,
+            "TickVol [%s] ticks=%.0f rvol5=%.2f rvol15=%.2f rvol30=%.2f tod=%.2f spike=%.0f "
+            "clv_imb=%+.2f effort=%.2f(%+.0f) vpa=%+.0f | quotes n=%.0f up=%.0f down=%.0f "
+            "zero=%.0f imb=%+.2f bid_up=%.0f ask_down=%.0f",
+            symbol_name, g("tv_ticks"), g("tv_rvol5"), g("tv_rvol15"), g("tv_rvol30"),
+            g("tv_rvol_tod"), g("tv_spike"), g("tv_imbalance"), g("tv_effort_ratio"),
+            g("tv_effort_state"), g("tv_vpa"), g("q_n"), g("q_up"), g("q_down"),
+            g("q_zero"), g("q_imb"), g("q_bid_up"), g("q_ask_down"),
+        )
+        if self.tickvol is None:
+            return
+        row: Dict[str, Any] = {
+            "close_time": close_time.isoformat() if close_time else "",
+            "symbol": symbol_name,
+            "open": _at(data.open, i), "high": _at(data.high, i), "low": _at(data.low, i),
+            "close": _at(data.close, i), "bar_ticks": _at(data.tick_volume, i),
+            "atr": _at(data.atr, i),
+            "pip_size": float(getattr(data, "pip_size", 0.0) or 0.0),
+            "trade_sig": _name(trade_sig),
+            "position": position_side.name if isinstance(position_side, SIG) else "",
+        }
+        row.update(tv)
+        try:
+            self.tickvol.write(row)
+        except Exception as e:  # logging must never stop trading
+            self.logger.warning("tickvol CSV write failed: %s", e)
 
     def on_decision(
         self,
@@ -510,6 +554,8 @@ class TradeLogAgent:
             self.logger.removeHandler(h)
         if self.ml is not None:
             self.ml.close()
+        if self.tickvol is not None:
+            self.tickvol.close()
         if self.journal is not None:
             self.journal.close()
         self.enabled = False

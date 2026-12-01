@@ -26,6 +26,7 @@ from csys.cindicators.snapshot import compute_indicators
 from capp.signals import SanSignals
 from capp.strategies import CStrategies, ProfitTrail
 from capp.tradelog import TradeLogAgent, TradeLogConfig
+from capp.tick_volume import TickPressure, tick_volume_fields, tick_volume_snapshot
 from capp.utils import PositionPnL, SanUtils
 
 
@@ -91,6 +92,10 @@ class CTraderApp:
         self.current_bar: Dict[int, dict] = {}
         # Latest (bid, ask) per symbol from spot events (trade log slippage / spread)
         self.quotes: Dict[int, tuple] = {}
+        # V1-T51: tick-rule counts per symbol from every quote change (logged
+        # per closed bar with the tick-volume metrics; no trading effect)
+        self.tick_pressure: Dict[int, TickPressure] = {}
+        self._tick_pressure_warned: set = set()
         self.bar_interval = 60  # seconds between synthetic bars (M1)
         self.bar_period = "M1"
         # Long window so SMMA ima240/ima500 converge (MQ4 MAs see full history)
@@ -479,7 +484,8 @@ class CTraderApp:
         symbol_id = int(message.symbolId)
         if symbol_id not in self.hist_bars:
             return
-        self._update_quote(symbol_id, message)
+        if self._update_quote(symbol_id, message):
+            self._feed_tick_pressure(symbol_id, message)
 
         # Prefer official live trendbars when present (after subscribe_live_trendbars)
         live_bars = list(getattr(message, "trendbar", []) or [])
@@ -1028,6 +1034,7 @@ class CTraderApp:
                 position_side=self.executor.position_side(sid)
                 if self.executor.has_position(sid) else None,
                 tag=log_tag,
+                tick_volume=self._tick_volume_row(data, sid),
             )
             return
         tag = f" ({log_tag})" if log_tag else ""
@@ -1048,8 +1055,10 @@ class CTraderApp:
                 f"SIG={trade_sig}{tag}"
             )
 
-    def _update_quote(self, symbol_id: int, message) -> None:
-        """Cache bid/ask; a spot event may carry only the side that changed."""
+    def _update_quote(self, symbol_id: int, message) -> bool:
+        """Cache bid/ask; a spot event may carry only the side that changed.
+        Returns True when the event carried a bid or an ask."""
+        changed = False
         bid, ask = self.quotes.get(symbol_id, (0.0, 0.0))
         for name in ("bid", "ask"):
             try:
@@ -1059,7 +1068,45 @@ class CTraderApp:
             if present:
                 value = relative_to_price(getattr(message, name))
                 bid, ask = (value, ask) if name == "bid" else (bid, value)
+                changed = True
         self.quotes[symbol_id] = (bid, ask)
+        return changed
+
+    def _feed_tick_pressure(self, symbol_id: int, message) -> None:
+        """V1-T51: classify one quote change by the tick rule. Bars are keyed
+        by the server timestamp (naive UTC, like IndData.time). Never raises;
+        the first failure per symbol is printed once."""
+        try:
+            ms = int(getattr(message, "timestamp", 0) or 0)
+            ts = (datetime.fromtimestamp(ms / 1000.0, timezone.utc) if ms
+                  else datetime.now(timezone.utc)).replace(tzinfo=None)
+            tp = self.tick_pressure.get(symbol_id)
+            if tp is None:
+                tp = self.tick_pressure[symbol_id] = TickPressure(
+                    bar_seconds=int(self.bar_interval or 60))
+            bid, ask = self.quotes[symbol_id]
+            tp.on_quote(bid, ask, ts)
+        except Exception as e:  # noqa: BLE001 — metrics must never affect trading
+            if symbol_id not in self._tick_pressure_warned:
+                self._tick_pressure_warned.add(symbol_id)
+                print(f"⚠️  tick pressure update failed for {symbol_id}: {e}")
+
+    def _tick_volume_row(self, data: IndData, sid: int) -> Optional[Dict[str, float]]:
+        """V1-T51: tick-volume metrics + tick-rule counts of the bar that just
+        closed ([-2]; [-1] is forming). None when too few bars or on error."""
+        if len(data.close) < 3 or len(data.time) != len(data.close):
+            return None
+        try:
+            snap = tick_volume_snapshot(
+                list(data.time), list(data.high), list(data.low), list(data.close),
+                list(data.tick_volume), shift=1,
+            )
+            tp = self.tick_pressure.get(sid)
+            tb = tp.bar_at(data.time[-2]) if tp is not None else None
+            return tick_volume_fields(snap, tb)
+        except Exception as e:  # noqa: BLE001
+            print(f"⚠️  tick volume metrics failed: {e}")
+            return None
 
     def _sync_position_state(
         self,

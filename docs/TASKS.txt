@@ -677,9 +677,49 @@ Switch the current strategy_8 to use peak_trough_sig_v2
 Let us leave out atr and other indicators based scaling and and first test out the mathematical accuracy of the peak_trough_sig_v2 only.
 
 
+TASK 28:
 
+Develop heuristics for measuring buy sell volume pressure from tick volumes. 
+Need to measure ticks per bar and categorize them as buy ticks and sell ticks.
 
+Eventually be able use tick volumes to generate trade exits or as a factor for creating trade exits. 
 
+The metric must be able to identify tick volume (buy/sell) for each bar and then compare it with various types 
+of averages across periods. For example across 5 minute, 15 min, 30 minute or for 
+tick averages of bars at same time of day across days.
+
+Think about what kind of tick volume metrics can be retrieved and how they may be used as proxies of real volumes 
+and markets and how they may eventually be used to generate or aid in generation of trade exit strategies. 
+
+ 
+Following are some heuristics:
+#######################################################################
+
+The idea is to treat tick volume as a proxy for market activity and normalize it so it means something. I'm going from general market-microstructure knowledge here, not from tests on your broker's feed.
+
+Why the proxy works
+
+Ticks arrive when the broker's price moves or a liquidity provider updates a quote, and that happens more when real activity is high. Studies on futures and equities generally find tick counts correlate well with real volume. FX is weaker evidence because there's no central tape, and your number comes from one broker's feed. It is a reasonable relative gauge, not a measurement.
+
+Heuristics that make it usable
+Relative volume (RVOL). Divide the current bar's ticks by the average for the same time of day over the last N days. This removes the Asia, London and New York cycle, which otherwise dominates the raw number.
+Spike detection. Flag a bar when RVOL exceeds a threshold (for example 2x). Spikes often mark news or breakouts.
+Volume-price agreement. A move with rising RVOL is more likely to continue. A move with falling RVOL is more likely to be exhausted. This is the basic idea of volume-price analysis.
+Effort versus result. Compare ticks to the bar's range (ATR units). Many ticks with a small range suggests absorption, and few ticks with a large range suggests a thin, easily pushed market.
+Tick-rule pressure. Classify each tick as up or down versus the previous tick, then use the net count over a window as a rough buy/sell pressure measure. With bid and ask streams you can do better by checking whether the mid moved toward the ask or the bid. This is a crude version of order flow, and you already receive the spot events needed.
+Smoothing. Tick counts are noisy on M1, so use a short EMA, or aggregate to 5 minutes.
+Cautions
+Counts depend on the broker's feed and can change when they change liquidity providers.
+Tick-rule pressure is an inference, not true buyer versus seller data.
+Don't trust any of this until it shows value in your own log. Record RVOL and net tick pressure beside your kinematic v2 output and the forward returns, then check whether high-RVOL signals really do better.
+
+##########################################################################
+
+References:
+capp/tick_volume.py.
+
+Develop the logic for the heuristics first and then the tick volume metrics and discuss with a table of how each metric may be used.
+It's actually usage will come later.
 
 
 

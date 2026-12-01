@@ -2,7 +2,7 @@
 
 Python trading app that ports an MQ4 / cBot strategy stack onto the **cTrader Open API** (`ctrader-open-api` + Twisted). Migrate only the **current live execution path** (MQ4 `HSIG::initSIG`), not full MQ4 bloat.
 
-Authoritative product notes: **`docs/design_v1.txt`** (blueprint: as-built architecture, signal / strategy specs, gaps G1–G24, tasks `V1-Tnn` + status board, invariants). Project structure, environment setup, env vars and how to run: **`CLAUDE.md`** (repo root). Task requests: **`docs/TASKS.txt`**. `design.txt` is the historical task log (TASK 1–11) and is kept for provenance only. When docs disagree: code > `design_v1.txt` > this file > `design.txt`.
+Authoritative product notes: **`docs/design_v1.txt`** (blueprint: as-built architecture, signal / strategy specs, gaps G1–G25, tasks `V1-Tnn` + status board, invariants). Project structure, environment setup, env vars and how to run: **`CLAUDE.md`** (repo root). Task requests: **`docs/TASKS.txt`**. `design.txt` is the historical task log (TASK 1–11) and is kept for provenance only. When docs disagree: code > `design_v1.txt` > this file > `design.txt`.
 
 Reference sources (read-only):
 
@@ -143,6 +143,8 @@ Legacy `design.txt` tasks:
 | V1-T42 | Done | Connection health: 10 s heartbeat, watchdog (probe / abort / sleep jump), session rebuild on every connect, in-session token refresh + `.ctrader_tokens.json`, `send()` → `NotReadyError` / `ApiError`, trading gated until reconcile, `deploy/ctrader-bot.service` |
 | V1-T41 | Done | Strategy_8 defaults back to `pt_mode="structure"` + ProfitTrail (Oct 19 build); opt out with `--pt-mode peaks` / `--no-profit-trail` |
 | V1-T44 | Done | `peak_trough_sig` v2: `pt_mode="swing"` (default, `capp/signals/swing.py` SwingStructure: ATR zigzag + break-of-structure regime, stateful per symbol) in Strategy_8; ProfitTrail off by default (`--profit-trail` opts in); `tools/replay.py` swing variants |
+| V1-T51 | Done | Live `TickPressure` feed from spot quotes (`CTraderApp._feed_tick_pressure`), per-bar `TickVol` log line + `logs/tickvol_<day>.csv` (+ ML CSV columns), `tools/tick_volume_eval.py` ranks metrics (activity vs direction). Observation only |
+| V1-T50 | Done | `capp/tick_volume.py` (TASK 28): tick-volume metrics: rolling and time-of-day RVOL, spikes, CLV buy/sell split, delta/CVD, effort vs result, VPA, live `TickPressure` tick rule. Not wired; results in design_v1 V1-T50 / G25 |
 | V1-T47 | Done | Strategy_8 candle entry gate: when flat, open only if both `pt2_data` scores ≥ `s8_min_score` (0.6) toward the side; exits ungated; `evaluate(..., position_side=)`; replay variants candle / raw / opp / opp raw |
 | V1-T46 | Done | `peak_trough_sig_v2` (TASK 27, `capp/signals/body_vote.py`): weighted candle-body vote of t-1 vs t-2..t-6 (body top / bottom, decay 0.75), peaks and troughs must agree, gated by ima14 slope sign (against trend → CLOSE); `pt_mode="candle"` is the new Strategy_8 default; swing is opt-in. Replay: small gross edge, loses to M1 costs (design_v1 G24) |
 | V1-T31 | Done | `peak_trough_sig` rework: peaks + troughs equal weight (score), zone-break override, default `pt_mode="structure"` |

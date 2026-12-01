@@ -625,6 +625,8 @@ Out of scope (unless a task explicitly reopens them):
   V1-T47 DONE        S8 candle entry gate: both pt2 scores >= 0.6 to open (2026-11-30)
   V1-T48 DONE        replay --resample (M5); candle variants on M5, offline only (2026-11-30)
   V1-T49 DONE        replay: candle opp + ProfitTrail 3/2 and 6/3 on M1 / M5 / M15 (2026-11-30)
+  V1-T50 DONE        capp/tick_volume.py: tick-volume heuristics + metrics, offline evaluation (2026-12-01)
+  V1-T51 DONE        TickPressure fed from live quotes; TickVol log line + tickvol_<day>.csv; tools/tick_volume_eval.py (2026-12-01)
 
 Notes on T11 residual (resolved 2026-10-12):
   The design.txt crash "TypeError: unhashable type 'RepeatedScalarFieldContainer'"
@@ -699,6 +701,11 @@ Notes on T11 residual (resolved 2026-10-12):
       (offline): gate + opposite-only exit 97 trades, 0.54p/trade, −53 USD
       (Oct 8–21). Next: M15 / stricter gate; live M5 needs a timeframe
       setting.
+  G25 [OPEN 2026-12-01, V1-T50/T51] Tick-rule buy / sell pressure (live
+      quote stream) is untested: the Open API has no historical ticks.
+      Since V1-T51 it is fed and logged per bar (logs/tickvol_<day>.csv);
+      judge it with tools/tick_volume_eval.py once a few days are logged. Bar-based proxies (CLV split,
+      delta, VPA, effort / result) showed no directional edge on M1.
 
 ================================================================================
 4. FORWARD BLUEPRINT — WELL-DEFINED TASKS (design_v1 work plan)
@@ -2034,6 +2041,138 @@ variant (18 % win on opp); too few days to judge. No variant is net
 positive; M5 opp+trail 6/3 is the closest. Not wired to the live app
 (timeframe and trail size are not settings yet).
 
+TASK V1-T50:  [DONE 2026-12-01]  Tick-volume heuristics and metrics (TASKS.txt TASK 28)
+
+Goal: proxies for buy / sell pressure and activity from tick volume, as
+building blocks for future exits. Not wired into signals, strategies,
+T_SIG or execution (usage comes later).
+Data facts: the trendbar `volume` (IndData.tick_volume, replay CSV
+`volume`) is a tick count = number of quote updates in the bar.
+ProtoOASpotEvent carries bid / ask only (one event per quote change, no
+size); the Open API has no historical tick stream, so tick-level metrics
+exist only live.
+Built: capp/tick_volume.py (pure, numpy; capp-only, imports nothing from
+the trading path). Series oldest → newest; baselines exclude the bar
+itself.
+  A. Bar metrics (live and historical):
+     rolling_mean_prior, rvol(ticks, n)         RVOL vs the n bars before
+                                                (TV_WINDOWS 5 / 15 / 30)
+     tod_baseline / rvol_tod(times, ticks, 5)   ticks / median of the same
+                                                UTC minute on the previous
+                                                ≤ 5 dates with data (≥ 2)
+     spike(rv, 2.0)                             RVOL ≥ TV_SPIKE
+     clv_share / bar_pressure                   buy share (C−L)/(H−L);
+                                                buy / sell ticks, delta,
+                                                imbalance [-1, 1]
+     ema, cvd                                   smoothing, cumulative delta
+     effort_result(H, L, ticks, 30)             result (range / mean range)
+                                                ÷ effort (RVOL); state −1
+                                                absorption (< 0.5), +1 thin
+                                                (> 2)
+     vpa(close, rv, 5)                          sign(k-bar move) ·
+                                                sign(Δ EMA RVOL): +1
+                                                confirmed, −1 exhaustion
+     resample_ticks(…, minutes)                 5 / 15 / 30-min aggregation
+     tick_volume_snapshot(…, shift=1)           all of the above at one bar
+                                                (TickVolumeSnapshot)
+  B. Live quote metrics:
+     TickPressure.on_quote(bid, ask, ts)        tick rule on the mid: up /
+                                                down, zero-tick inherits the
+                                                last direction; also bid-up /
+                                                ask-down counts; per-minute
+                                                TickBar(n, up, down, zero,
+                                                net, imbalance)
+Verified: synthetic checks (prior-window mean excludes the bar; CLV at
+high / low / zero range = all buy / all sell / 50-50; absorption bar →
+state −1; VPA +1 / −1 cases; time-of-day baseline = median of earlier
+dates; tick rule 2 up / 2 down / 1 unclassified on a scripted sequence;
+resample keeps the tick sum). Offline evaluation, USDJPY M1 Oct 5–21
+(17,194 bars, logs/bars/4_M1_2026-10-05_2026-10-21.csv):
+  - session cycle: hourly mean ticks 22 (21 UTC) … 170 (13 UTC), 7.9× →
+    raw counts must be time-of-day normalised
+  - activity → movement: corr(log RVOL tod, next-15-bar range) +0.32
+    (rolling RVOL(30) only +0.10); spikes (RVOL tod ≥ 2, 8.5 % of bars)
+    → next-15 range 10.6p vs 7.5p. Relative to recent bar ranges the
+    correlation is −0.01: tick activity mostly restates volatility.
+  - CLV pressure → direction: none (corr ≈ 0, sign hit 48–49 % for bar
+    imbalance and delta EMA vs next 5 / 15 bars)
+  - VPA after a ≥ 3-pip 5-bar move: −1 (fading) continued 48.5 %
+    (−0.32p over 15 bars), +1 (rising) 51.9 % (±0). Weak; 12 days of
+    overlapping samples.
+  - effort / result: absorption and thin bars show no follow-through
+    (−0.09p / −0.14p); absorption bars precede smaller ranges.
+Usage table (for later exits; none applied):
+  metric               what it tells              possible exit use
+  -------------------  -------------------------  ---------------------------
+  RVOL tod             activity vs normal for     time / dead-market exit
+                       this time of day           when low for N bars; scale
+                                                  trail width with expected
+                                                  movement
+  spike (RVOL ≥ 2)     news / breakout / stop     tighten or take profit when
+                       run; bigger ranges next    a spike bar closes against
+                                                  the position (long wick)
+  rolling RVOL 5/15/30 short-term acceleration    confirm an exit signal only
+                       of activity                when activity is fading
+  VPA −1               move continuing on fading  tighten trail / arm profit
+                       activity (exhaustion)      lock (weak evidence)
+  effort / result      absorption (−1) or thin    absorption against the
+                       market (+1)                position near a swing level
+                                                  → tighten; thin → wider
+                                                  stops, avoid entries
+  CLV delta / CVD      bar-shape buy / sell       divergence check only (new
+                       split, cumulative          high, CVD lower); no
+                                                  standalone direction value
+  tick-rule imbalance  live up / down quote       exit when imbalance flips
+  (TickPressure)       pressure                   against the position for k
+                                                  bars — untested (G25)
+Next: V1-T51 (live feed + per-bar logging + evaluator).
+
+TASK V1-T51:  [DONE 2026-12-01]  Feed TickPressure live, log per-bar tick metrics (follow-up to TASK 28)
+
+Goal: collect the live tick-rule counts next to the bar metrics so every
+metric can be ranked on real data. Observation only: no signal, strategy
+or execution change.
+Built:
+  - CTraderApp: _update_quote returns True when the spot event carried a
+    bid or ask; on_tick then calls _feed_tick_pressure → per-symbol
+    TickPressure(bar_seconds = bar_interval).on_quote(cached bid, ask,
+    server timestamp as naive UTC; now() if absent). Errors are swallowed
+    (first one per symbol printed). _tick_volume_row(data, sid) at bar
+    close: tick_volume_snapshot over IndData (shift=1) + TickPressure
+    .bar_at(data.time[-2]) → tick_volume_fields() (tv_* / q_* dict),
+    passed to TradeLogAgent.on_cycle(tick_volume=…).
+  - capp/tick_volume.py: bar_start() (UTC-epoch aligned; naive stays
+    naive), TickPressure.bar_at(start), TICK_FIELDS, tick_volume_fields().
+  - TradeLogAgent: TradeLogConfig.tick_volume_csv=True (default) →
+    MLRecorder(prefix="tickvol") in log_dir; per closed bar a SIGNALS line
+      TickVol [SYM] ticks rvol5/15/30 tod spike clv_imb effort(state) vpa |
+      quotes n up down zero imb bid_up ask_down
+    and one row in logs/tickvol_<period>.csv (close_time, symbol, OHLC,
+    bar_ticks, atr, pip_size, trade_sig, position, tv_*, q_*). The ML CSV
+    (--ml-capture) gets the same tv_* / q_* columns. MLRecorder.write(row)
+    added (record() uses it).
+  - tools/tick_volume_eval.py: loads tickvol CSVs (or replay bar CSVs),
+    de-duplicates by bar time, recomputes the bar metrics over the whole
+    multi-day series (so time-of-day RVOL has history), skips forward
+    windows that cross a time gap, and prints per metric and horizon
+    (5 / 15 / 30): activity corr with next-k range, direction corr and
+    sign hit with next-k return, n; metric kind A (activity) / D
+    (direction); quote coverage = q_n / broker bar ticks; --out CSV.
+    Tick-rule metrics: q_imb, q_net, q_imb_sum5 / 15, q_imb_ema5,
+    q_bidup_minus_askdown, q_n_log_rvol30.
+Verified: dry-run CTraderApp with real ProtoOASpotEvent messages through
+on_tick → TickBar(n=6, up=3, down=2, zero=1, bid_up=2, ask_down=1) as
+scripted; TickVol line, tickvol CSV (30 columns) and ML CSV columns
+written; snapshot costs ≈ 3.8 ms per bar (2000 bars); evaluator
+reproduces V1-T50 on the Oct 5–21 bars (log RVOL tod activity corr
++0.34, all directional bar metrics |corr| < 0.05) and detects a planted
+look-ahead tick edge (q_imb direction corr +0.71, hit 99.8 %); smoke test
+unchanged. Live time-of-day RVOL is NaN until the bot has ≥ 2 earlier days
+in its 2000-bar window (≈ 1.4 days), which never happens on M1 — the
+evaluator recomputes it from the CSV instead.
+Takes effect after the user restarts main.py. Then, after a few days:
+  python tools/tick_volume_eval.py logs/tickvol_*.csv
+
 ================================================================================
 10. TASK STATUS BOARD (update as work lands)
 ================================================================================
@@ -2103,6 +2242,12 @@ positive; M5 opp+trail 6/3 is the closest. Not wired to the live app
   V1-T49   E       DONE        opp + profit capture (trail 3/2, 6/3) on
                                M1 / M5 / M15: best M5 6/3 −31 USD; none
                                net positive
+  V1-T50   B       DONE        capp/tick_volume.py tick-volume metrics
+                               (RVOL, tod, CLV, VPA, effort, tick rule);
+                               not wired; tick rule untested → G25
+  V1-T51   E       DONE        TickPressure live feed + TickVol log line +
+                               logs/tickvol_<day>.csv + tick_volume_eval.py
+                               (observation only; needs a restart)
 
 Legacy design.txt tasks T1–T11: COMPLETE (or LEARNING-only for T5–T6).
 

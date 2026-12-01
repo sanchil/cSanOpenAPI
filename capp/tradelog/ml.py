@@ -70,6 +70,7 @@ class MLRecorder:
         avg_pnl: float,
         position_side: Optional[SIG],
         outputs: Dict[str, Any],
+        extra: Optional[Dict[str, Any]] = None,
     ) -> None:
         i = index
         row: Dict[str, Any] = {
@@ -95,7 +96,13 @@ class MLRecorder:
             row[f"out_{k.replace(' ', '_').replace('/', '_')}"] = v.name if isinstance(v, SIG) else v
         row["avg_pnl"] = avg_pnl
         row["position"] = position_side.name if isinstance(position_side, SIG) else ""
+        if extra:
+            row.update(extra)   # e.g. tick-volume tv_* / q_* columns (V1-T51)
+        self.write(row)
 
+    def write(self, row: Dict[str, Any]) -> None:
+        """Append one row to the current period's file (header from the
+        first row's keys when a file is created)."""
         now = datetime.now(timezone.utc) if self.utc else datetime.now().astimezone()
         key = self._period_start(now, self.rotation)
         if key != self._key:
