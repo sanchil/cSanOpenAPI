@@ -31,7 +31,8 @@ are held through gaps, as live does.
 
 Variants: S8 candle (default: peak_trough_sig_v2, entry gate 0.6, V1-T47) /
 S8 candle raw (no gate, V1-T46) / S8 candle opp (+ exit on opposite only) /
-S8 candle opp raw / S8 swing / S8 swing+trail / S8 peaks / S8 peaks+trail /
+S8 candle opp raw / S8 candle opp+trail (ProfitTrail 3/2 ATR) /
+S8 candle opp+trail6/3 / S8 swing / S8 swing+trail / S8 peaks / S8 peaks+trail /
 S8 structure / S8 structure+trail / S7 / S6.
 """
 
@@ -189,6 +190,7 @@ class Variant:
     strategy: int
     trail: bool
     strat_key: str = ""      # CStrategies config; "" = pt_mode
+    trail_atr: Tuple[float, float] = (0.0, 0.0)   # (activate, giveback) ATRs; 0 = defaults
     profit_trail: Optional[ProfitTrail] = None
     pos: Optional[Trade] = None
     trades: List[Trade] = field(default_factory=list)
@@ -197,7 +199,8 @@ class Variant:
 
     def __post_init__(self) -> None:
         if self.trail:
-            self.profit_trail = ProfitTrail()
+            a, g = self.trail_atr
+            self.profit_trail = ProfitTrail(a, g) if a > 0 and g > 0 else ProfitTrail()
 
 
 def default_variants() -> List[Variant]:
@@ -206,6 +209,8 @@ def default_variants() -> List[Variant]:
         Variant("S8 candle raw", "candle", 8, False, "candle_raw"),
         Variant("S8 candle opp", "candle", 8, False, "candle_opp"),
         Variant("S8 candle opp raw", "candle", 8, False, "candle_opp_raw"),
+        Variant("S8 candle opp+trail", "candle", 8, True, "candle_opp"),
+        Variant("S8 candle opp+trail6/3", "candle", 8, True, "candle_opp", (6.0, 3.0)),
         Variant("S8 swing", "swing", 8, False),
         Variant("S8 swing+trail", "swing", 8, True),
         Variant("S8 peaks", "peaks", 8, False),

@@ -2,7 +2,7 @@
 
 Python trading app that ports an MQ4 / cBot strategy stack onto the **cTrader Open API** (`ctrader-open-api` + Twisted). Migrate only the **current live execution path** (MQ4 `HSIG::initSIG`), not full MQ4 bloat.
 
-Authoritative product notes: **`design_v1.txt`** (as-built architecture, bring-up runbook §1.0, gaps G1–G22, forward tasks `V1-Tnn` + status board, invariants). `design.txt` is the historical task log (TASK 1–11) and is kept for provenance only. When docs disagree: code > `design_v1.txt` > this file > `design.txt`.
+Authoritative product notes: **`design_v1.txt`** (blueprint: as-built architecture, signal / strategy specs, gaps G1–G24, tasks `V1-Tnn` + status board, invariants). Project structure, environment setup, env vars and how to run: **`../CLAUDE.md`**. Task requests: **`../TASKS.txt`**. `design.txt` is the historical task log (TASK 1–11) and is kept for provenance only. When docs disagree: code > `design_v1.txt` > this file > `design.txt`.
 
 Reference sources (read-only):
 
@@ -224,7 +224,7 @@ python main_twisted.py            # optional: http://localhost:8080/ohlcv?symbol
 Required: `CTRADER_CLIENT_ID`, `CTRADER_CLIENT_SECRET`, `CTRADER_ACCESS_TOKEN`, `CTRADER_ACCOUNT_ID`
 Optional: `CTRADER_REFRESH_TOKEN`, `CTRADER_REDIRECT_URI`, `CTRADER_HOST` (`demo`|`live`), `CTRADER_DRY_RUN` (read by `main.py`)
 
-Loaded by `csys.ctrader_api.config.load_config()`. Full bring-up and troubleshooting: `design_v1.txt` §1.0.
+Loaded by `csys.ctrader_api.config.load_config()`. Full setup, run and troubleshooting: `../CLAUDE.md` (Setup and run).
 
 ---
 

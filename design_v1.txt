@@ -1,21 +1,31 @@
 ================================================================================
 claudeApp_v1 (folder: claudeApp_v1) — design_v1.txt
-Blueprint: as-built architecture + bring-up runbook + forward work plan
+Blueprint: as-built architecture + specs + gaps + forward work plan
 ================================================================================
-Status date: 2026-11-30
+Status date: 2026-12-01
 Supersedes for planning: design.txt (historical task log; keep for provenance)
 Precedence when docs disagree: code > design_v1.txt > AGENTS.md > design.txt.
   AGENTS.md and ctraderapp_flow.txt were synced with code on 2026-10-12 (V1-T02).
 
-This document is the project blueprint. It must stay sufficient to bring the
-whole app back online from scratch (section 1.0) and to rebuild any module from
-its contract (sections 1.1–1.13). It is derived from the current codebase
+This document is the project blueprint. Together with ../CLAUDE.md it must
+stay sufficient to bring the whole app back online from scratch and to rebuild
+any module from its contract (sections 1.1–1.13).
+
+Document ownership (2026-12-01, user decision):
+  ../CLAUDE.md   project structure, environment setup, .env / env vars, how to
+                 run, verify and troubleshoot, where the live bot runs
+  design_v1.txt  blueprint: architecture contracts, signal / strategy specs,
+                 invariants, gaps (G#), task specs + status board (V1-T#),
+                 replay results
+  ../TASKS.txt   the user's task requests (TASK N)
+  Each topic has one owner; the others point to it instead of copying. It is derived from the current codebase
 (capp/, csys/), design.txt TASK 1–11, ctraderapp_flow.txt, and comparison to
 the MQ4 / cBot references.
 
-Maintenance rule: any change to entry points, defaults, dependencies, .env keys,
-indicator parameters, signal/strategy logic, execution policy or startup order
-must update the matching subsection here in the same change (see section 8).
+Maintenance rule: any change to indicator parameters, signal/strategy logic,
+execution policy, defaults or startup order must update the matching
+subsection here in the same change (see section 8). Changes to entry points,
+dependencies, .env keys or run commands update ../CLAUDE.md instead.
 
 --------------------------------------------------------------------------------
 0. Purpose & product intent
@@ -55,102 +65,20 @@ Out of scope (unless a task explicitly reopens them):
 1. AS-BUILT ARCHITECTURE
 ================================================================================
 
-1.0 Bring-up runbook (rebuild / restart from zero)
+1.0 Bring-up (moved to ../CLAUDE.md on 2026-12-01)
 --------------------------------------------------
 
-  Step 1 — Python environment
-    Python 3.11+ (verified 3.11.15). Conda env used on this host: `genai`.
-      conda activate genai
-      cd claudeApp_v1
-      pip install -r _requirements.txt
-    _requirements.txt (the minimal, authoritative app set):
-      ctrader_open_api==0.9.2   # SDK; pins protobuf/twisted compat — keep exact
-      Twisted==26.4.0
-      python-dotenv==1.2.3
-      numpy==2.5.2              # capp.physics
-      fastapi==0.141.1, uvicorn==0.52.4   # only for main_fastapi.py experiment
-      scipy==1.17.1             # capp.physics find_extrema_scipy and
-                                # layered_momentum_filter (lazy imports;
-                                # nothing on the live path needs it)
-    requirements.txt / environment.yaml are full freezes of a large ML env
-    (torch etc.) — use only to clone the whole conda env, not for the app.
-
-  Step 2 — credentials (.env in claudeApp_v1/, never committed or printed)
-    Required: CTRADER_CLIENT_ID, CTRADER_CLIENT_SECRET,
-              CTRADER_ACCESS_TOKEN, CTRADER_ACCOUNT_ID (ctidTraderAccountId, int)
-    Optional: CTRADER_REFRESH_TOKEN, CTRADER_REDIRECT_URI (both needed for
-              CTraderOpenAPI.refresh_access_token — not called automatically),
-              CTRADER_HOST=demo|live (default demo → EndPoints.PROTOBUF_DEMO_HOST),
-              CTRADER_DRY_RUN=1 (read by main.py, not by load_config).
-    Source of values: Spotware Open API app page (client id/secret) and the
-    OAuth flow / playground for the access token. The account id is the
-    ctidTraderAccountId listed by .../connect/tradingaccounts for that token.
-    The account must match CTRADER_HOST (demo account ↔ demo host).
-    load_config() reads <project root>/.env (path resolved from config.py),
-    so it works regardless of CWD; missing required keys raise ValueError.
-
-  Step 3 — verify symbol ids
-    fxpair_arr=[1, 4] in CTraderApp.__init__ are **broker symbol ids**
-    (1=EURUSD, 4=USDJPY on the current FxPro demo). On another broker, look them
-    up (get_symbols → symbolId/symbolName; the startup log also prints
-    "symbol <id> <name>: digits=… pipPos=…") and edit fxpair_arr (until V1-T01).
-
-  Step 4 — offline sanity (no network)
-      python -c "import capp, csys; from csys.ctrader_api import CTraderConfig; \
-        from capp import CTraderApp; \
-        a=CTraderApp(CTraderConfig('x','y','z',1),active_strategy=8,dry_run=True); \
-        print(a.executor.label, a.bar_count, a.fxpair_arr, a.strategies.active)"
-    Expected: cSanOpenAPI 2000 [1, 4] 8
-
-  Step 5 — first run in dry-run, then live
-      python main.py --dry-run          # or CTRADER_DRY_RUN=1 (env or .env)
-      python main.py                    # LIVE: sends real market orders
-      systemd-inhibit --what=sleep:idle --why="cTrader bot" python main.py
-                                        # keep the host awake while live (V1-T40)
-      systemctl --user enable --now ctrader-bot
-                                        # supervised: deploy/ctrader-bot.service (V1-T42)
-      BOT_UID=$(id -u) docker compose up -d --build
-                                        # container (V1-T43; full steps in env_setup.txt)
-      python main.py --pt-mode swing --profit-trail
-                                        # Strategy_8 opt-outs (default: candle =
-                                        # peak_trough_sig_v2, no trail; V1-T46)
-    Dry-run: signals computed and logged, orders simulated ([EXEC] … (dry_run)),
-    startup reconcile skipped (local book starts empty), PnL avg forced to 0.
-
-  Step 6 — expected startup log sequence (healthy)
-      ⚠️  DRY RUN — no orders will be sent      | ✅ LIVE — orders will be sent
-      Connecting to <host>:5035 (host=demo, account=<id>)...
-      ✅ TCP/TLS connected — authenticating application...
-      ✅ Application authenticated — authenticating account...
-      ✅ cTrader connected! Account: <id>
-      Subscribing to spots... / ✅ Successfully subscribed to live prices
-      ✅ Loaded <N> symbols
-         symbol 1 EURUSD: digits=5 pipPos=4 pip_size=0.0001 point=1e-05
-      ✅ Symbol meta cached for 2 ids
-         IndData[EURUSD]: … period=60s
-      ✅ Loaded <k>/<k> historical bars for EURUSD (capacity=2000)
-      Reconciling open positions…
-      ✅ Position book synced (<n> open under label=cSanOpenAPI)
-      Subscribing to live trendbars... / ✅ Live trendbar subscribed for EURUSD
-    Then once per closed M1 bar per symbol:
-       Total Trade Profits: <avg> Active Strategy: 6
-      New bar closed [EURUSD] O=… H=… L=… C=… V=… ATR=… ADX=… avgPnL=… SIG=…
-      [EXEC] OPEN/CLOSE … (when the strategy acts)
-
-  Troubleshooting
-    "❌ Open API error … / ❌ Auth failed before ready — stopping"
-        → bad client id/secret, expired access token, or account/host mismatch.
-          The client stops the reactor instead of retrying forever.
-    "Missing required environment variable: …" → .env missing or incomplete.
-    Far fewer than 2000 historical bars (e.g. Monday morning)
-        → get_trendbars sizes its window as count×1.5 minutes (≈50 h for 2000
-          M1 bars), which spans the weekend gap. Long MAs (ima500) then run
-          on less warm-up (G16).
-    No "New bar closed" lines → market closed (no spot events), or live
-        trendbar subscribe failed (look for ❌ Live trendbar subscribe failed).
-    Existing positions not managed → they were opened under another label
-        (e.g. legacy "GrokApp"); only label cSanOpenAPI is reconciled (G21).
-    Disconnect mid-session → no auto re-subscribe (G7); restart the process.
+  Setup, credentials / env vars, symbol ids, offline verification, run
+  commands (local, systemd, Docker), the expected startup log and
+  troubleshooting are owned by ../CLAUDE.md, section "Setup and run (from
+  scratch)". Docker / VPS details: env_setup.txt (contains credentials; read
+  masked). This section only records the blueprint-level facts they rely on:
+    - entry point main.py → capp.CTraderApp(active_strategy=8); CLI flags
+      override CTRADER_* env vars, which override code defaults
+    - credentials come only from .env via csys.ctrader_api.config.load_config
+      (+ the refreshed-token store, V1-T42); never from code or the image
+    - symbols are broker symbol ids in CTraderApp.fxpair_arr (currently [4]
+      = USDJPY on the FxPro demo; not config-driven until V1-T01)
 
 1.1 Two-layer model
 -------------------
@@ -165,48 +93,17 @@ Out of scope (unless a task explicitly reopens them):
   App       capp/       Signals, strategies, utils (PnL avg), physics math,
                         bar-cycle orchestration (CTraderApp)
 
-1.2 Repository layout (current)
--------------------------------
+1.2 Repository layout (moved to ../CLAUDE.md on 2026-12-01)
+-----------------------------------------------------------
 
-  csys/
-    __init__.py           # re-exports client, config, executor, types
-    ctrader_api/
-      client.py           # CTraderOpenAPI (Twisted Deferreds); is_spot_event,
-                          # scale_money helpers
-      config.py           # CTraderConfig / load_config (.env)
-      ctypes.py           # CANONICAL types + constants (see 1.3)
-      execution.py        # OrderExecutor, OpenPosition, ExecutionResult
-      cenums.py           # shim → ctypes.SIG
-    cindicators/          # pure series: ma (sma/ema/smma/wma), atr, adx,
-                          # stddev, _utils, snapshot.compute_indicators
-    ctypes.py             # facade re-export of ctrader_api.ctypes
-  capp/
-    __init__.py           # exports CTraderApp, SanSignals, CStrategies, …
-    ctraderapp.py         # CTraderApp lifecycle + run_signal_cycle (~830 lines)
-    signals/signals.py    # SanSignals (init_sig, fast_slow_sig, kinetic…, fuse)
-    signals/stats.py      # slope_val, compute_stencil_kinematics, mql_at/index
-    strategies/strategies.py  # CStrategies Strategy_1..8 + _HSigState
-    utils.py              # SanUtils + PositionPnL (pure PnL averaging)
-    physics/{math,metrics}.py # NumPy cov-matrix determinant (V1-T24);
-                              # find_extrema / find_extrema_scipy (V1-T28);
-                              # MarketMetrics atomic truths (V1-T33)
-    tradelog/{agent,ml}.py # TradeLogAgent + MLRecorder (V1-T35)
-  tools/signal_eval.py    # offline signal scoring over features CSVs (V1-T37)
-  tools/replay.py         # bar fetch (read-only) + strategy variant replay (V1-T40)
-  main.py                 # PRIMARY entry: active_strategy=8, --dry-run flag
-  main_twisted.py         # optional OHLCV HTTP helper (port 8080)
-  main_fastapi.py         # incomplete experiment — do not use
-  basic.py                # raw SDK smoke sketch — do not use
-  _requirements.txt       # minimal app deps (use this)
-  requirements.txt        # full pip freeze of the ML env (not the app set)
-  environment.yaml        # conda env export (clone whole env)
-  env_setup.txt           # operator scratch notes (see G18 — holds secrets)
-  design.txt              # historical tasks 1–11
-  design_v1.txt           # THIS blueprint
-  ctraderapp_flow.txt     # lifecycle call graph (synced 2026-10-12)
-  AGENTS.md               # agent conventions (synced 2026-10-12)
-  code_references/        # migration sources only (read-only)
-  .env                    # credentials (never commit / print)
+  The annotated folder tree (workspace, app, sibling folders) is owned by
+  ../CLAUDE.md, section "Folder structure". Module contracts stay here
+  (1.1, 1.3–1.13). Layout facts the contracts rely on:
+    csys/ctrader_api/ctypes.py = canonical types (1.3); csys/ctypes.py facade
+    capp/signals/{signals,body_vote,swing,stats}.py, capp/strategies/
+    strategies.py (Strategy_1..9 + ProfitTrail), capp/tradelog/{agent,
+    journal,ml}.py, tools/{replay,signal_eval}.py; main.py is the only
+    entry point (main_twisted.py / main_fastapi.py no longer exist).
 
 1.3 Types & constants (single source of truth)
 ----------------------------------------------
@@ -672,12 +569,8 @@ Out of scope (unless a task explicitly reopens them):
 ---------------------------
 
   Python 3.11+, Twisted Deferreds on the trading path (never asyncio).
-  Dependencies: see 1.0 step 1 (_requirements.txt).
-  Credentials: see 1.0 step 2.
-  Start:
-    python main.py --dry-run     # simulated orders
-    python main.py               # live orders
-    python main_twisted.py       # http://localhost:8080/ohlcv?symbol_id=1&period=M1&weeks=2
+  Dependencies, credentials and start commands: ../CLAUDE.md "Setup and
+  run" (tested pins: deploy/requirements.docker.txt).
   No test suite or linter; verify pure functions with python -c on small
   series and order logic with OrderExecutor(..., dry_run=True).
 
@@ -729,6 +622,7 @@ Out of scope (unless a task explicitly reopens them):
   V1-T46 DONE        TASK 27: peak_trough_sig_v2 candle-body vote, S8 default pt_mode="candle" (2026-11-30)
   V1-T47 DONE        S8 candle entry gate: both pt2 scores >= 0.6 to open (2026-11-30)
   V1-T48 DONE        replay --resample (M5); candle variants on M5, offline only (2026-11-30)
+  V1-T49 DONE        replay: candle opp + ProfitTrail 3/2 and 6/3 on M1 / M5 / M15 (2026-11-30)
 
 Notes on T11 residual (resolved 2026-10-12):
   The design.txt crash "TypeError: unhashable type 'RepeatedScalarFieldContainer'"
@@ -837,7 +731,7 @@ Scope:
       CTRADER_DRY_RUN=0|1          # ALREADY IMPLEMENTED in main.py (+ --dry-run)
       CTRADER_TRADING_ENABLED=1|0
   - main.py constructs CTraderApp from that config only.
-  - Update section 1.0 (runbook) with the new keys.
+  - Update ../CLAUDE.md (env var table) with the new keys.
 
 Acceptance:
   - Changing env alone switches symbols/strategy/volume.
@@ -1360,7 +1254,7 @@ Critical path for safe extension of strategies:
 
   Concern                 Path
   ----------------------  -------------------------------------------------
-  Bring-up runbook        design_v1.txt §1.0
+  Setup / run / env vars  ../CLAUDE.md (Setup and run)
   Start trading           main.py [--dry-run] → capp.CTraderApp(strategy 8)
   Connect / protos        csys.ctrader_api.client.CTraderOpenAPI
   Inbound message gate    csys.ctrader_api.client.is_spot_event (on_tick)
@@ -1390,7 +1284,7 @@ Critical path for safe extension of strategies:
   - Touches only the layer that owns the concern (csys vs capp).
   - Preserves once-per-cycle and single-trade invariants unless redesign task.
   - Updates AGENTS.md and this task's Status line when complete.
-  - Keeps sections 1.0–1.13 true: any change to entry points, defaults,
+  - Keeps sections 1.1–1.13 (and ../CLAUDE.md for setup / run) true: any change to entry points, defaults,
     dependencies, .env keys, indicator params, signal/strategy logic,
     execution policy or startup order updates the matching subsection
     (and gaps G* / status board) in the same change.
@@ -2116,6 +2010,28 @@ Conclusion: each step up in candle span raises the per-trade edge (M1
 raw 0.12 → M1 opp 0.25 → M5 opp 0.54) but none clears costs yet.
 Untested next: M15, or the M5 opp variant with a stricter gate (0.8).
 
+TASK V1-T49:  [DONE 2026-11-30]  Gate + opposite exit + profit capture, M1 / M5 / M15 (offline)
+
+Variants added to tools/replay.py: "S8 candle opp+trail" (gate 0.6,
+s8_candle_close=False, ProfitTrail 3 / 2 ATR) and "S8 candle
+opp+trail6/3" (ProfitTrail 6 / 3 ATR); Variant.trail_atr sets the pair.
+Data: logs/bars/4_M1_2026-10-05_2026-10-21.csv; M5 --warm 600, M15
+--warm 520 (M15 trades only from Oct 13 05:30: ~6 days, thin).
+Full runs (net USD after 0.3p + 0.70 USD per round turn):
+  variant                M1 tr / gross / net     M5 tr / gross / net    M15 tr / gross / net
+  candle opp              515 / +139.7 / −369.87   97 / +52.8 / −52.90    28 / −196.5 / −149.30
+  candle opp+trail 3/2    709 / +148.6 / −536.88  135 / +58.9 / −82.85    33 / −163.9 / −133.12
+  candle opp+trail 6/3    565 / +147.6 / −409.36  100 / +91.9 / −30.82    28 / −200.2 / −151.64
+Same days on every timeframe (Oct 14–21): M5 opp+trail 6/3 59 trades
++82.7p −0.14 USD (≈ break-even), M5 opp −25.67, M1 opp −207.09, M15 opp
+−132.14; S8 swing M1 +12.21.
+Findings: the default 3 / 2 ATR trail adds trades (re-entry after a trail
+exit) and loses more on M1 and M5. The looser 6 / 3 trail helps only on
+M5 (+39p gross vs opp, −30.82 vs −52.90 USD). M15 loses in every candle
+variant (18 % win on opp); too few days to judge. No variant is net
+positive; M5 opp+trail 6/3 is the closest. Not wired to the live app
+(timeframe and trail size are not settings yet).
+
 ================================================================================
 10. TASK STATUS BOARD (update as work lands)
 ================================================================================
@@ -2182,6 +2098,9 @@ Untested next: M15, or the M5 opp variant with a stricter gate (0.8).
                                flat; exits ungated); still loses → G24
   V1-T48   E       DONE        replay --resample N (M5 from M1); M5 candle
                                opp −53 USD vs M1 −348 (Oct 8–21) → G24
+  V1-T49   E       DONE        opp + profit capture (trail 3/2, 6/3) on
+                               M1 / M5 / M15: best M5 6/3 −31 USD; none
+                               net positive
 
 Legacy design.txt tasks T1–T11: COMPLETE (or LEARNING-only for T5–T6).
 
