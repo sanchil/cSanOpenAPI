@@ -47,9 +47,9 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--pt-mode",
-        choices=("swing", "structure", "peaks"),
+        choices=("candle", "swing", "structure", "peaks"),
         default=None,
-        help="peak_trough_sig mode for Strategy_8 (default swing; env CTRADER_PT_MODE)",
+        help="peak_trough_sig mode for Strategy_8 (default candle = peak_trough_sig_v2; env CTRADER_PT_MODE)",
     )
     parser.add_argument(
         "--profit-trail",
@@ -63,9 +63,9 @@ if __name__ == "__main__":
     dry_run = args.dry_run or _env_flag("CTRADER_DRY_RUN")
     print("⚠️  DRY RUN — no orders will be sent" if dry_run else "✅ LIVE — orders will be sent")
     # Resolved after load_config() so .env values count (flag > env > default)
-    pt_mode = args.pt_mode or os.getenv("CTRADER_PT_MODE", "swing").strip().lower()
-    if pt_mode not in ("swing", "structure", "peaks"):
-        parser.error(f"CTRADER_PT_MODE must be swing, structure or peaks, got {pt_mode!r}")
+    pt_mode = args.pt_mode or os.getenv("CTRADER_PT_MODE", "candle").strip().lower()
+    if pt_mode not in ("candle", "swing", "structure", "peaks"):
+        parser.error(f"CTRADER_PT_MODE must be candle, swing, structure or peaks, got {pt_mode!r}")
     profit_trail = args.profit_trail
     if profit_trail is None:
         profit_trail = os.getenv("CTRADER_PROFIT_TRAIL", "0").strip().lower() in ("1", "true", "yes", "on")

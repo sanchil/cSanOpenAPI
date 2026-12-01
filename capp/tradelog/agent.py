@@ -54,6 +54,7 @@ Rotation = Union[str, int]
 SIGNAL_LABELS = {
     "peak_trough_sig": "Peak/Trough",
     "peak_trough_sig_alt": "Peak/Trough alt",
+    "peak_trough_sig_v2": "Peak/Trough v2",
     "slope_dist_sig": "Slope Distribution",
     "base_slope_sig": "Kinetic MQ4",
     "base_slope_sig_v1": "Kinetic v1",

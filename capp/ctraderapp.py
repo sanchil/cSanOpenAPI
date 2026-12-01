@@ -65,7 +65,7 @@ class CTraderApp:
         trading_enabled: bool = True,
         dry_run: bool = False,
         trade_log: Optional[TradeLogConfig] = None,
-        pt_mode: str = "swing",
+        pt_mode: str = "candle",
         profit_trail: bool = False,
     ):
         self.api = CTraderOpenAPI(config)
@@ -113,7 +113,8 @@ class CTraderApp:
         self._pre_reseed_last_time: Dict[int, datetime] = {}
 
         # design.txt: signals → strategies (once per cycle)
-        # peak_trough_sig mode for Strategy_8 (V1-T44: "swing" = v2 default)
+        # peak_trough_sig mode for Strategy_8 (V1-T46: "candle" =
+        # peak_trough_sig_v2 default; "swing" = V1-T44)
         self.signals = SanSignals(default_shift=1, pt_mode=pt_mode)
         self.strategies = CStrategies(self.signals, active=active_strategy)
         self.last_t_sig: Dict[int, T_SIG] = {}
@@ -946,6 +947,7 @@ class CTraderApp:
             data,
             total_trade_profits=total_trade_profits,
             strategy=self.strategies.active,
+            position_side=self.executor.position_side(sid),
         )
         t_sig = self.strategies.last_t_sig
         if t_sig is not None:

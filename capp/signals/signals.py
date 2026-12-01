@@ -11,9 +11,14 @@ state for kinetic_acceleration_sig_v1 hysteresis; MQ4 SanSignals is stateless.
 Not MQ4 (V1-T29/T31): peak_trough_sig — market structure from find_extrema
 peaks and troughs weighted equally (score = peak trend + trough trend), with
 a close-beyond-zone break override; computed in init_sig, read by Strategy_8.
-Not MQ4 (V1-T44): pt_mode="swing" (default) — peak_trough_sig v2, a per-symbol
-stateful swing-structure regime (capp.signals.swing.SwingStructure, ATR
-zigzag + break of structure), fed each closed bar once.
+Not MQ4 (V1-T44): pt_mode="swing" — a per-symbol stateful swing-structure
+regime (capp.signals.swing.SwingStructure, ATR zigzag + break of
+structure), fed each closed bar once.
+Not MQ4 (V1-T46, TASK 27): peak_trough_sig_v2 — weighted candle-body vote
+(capp.signals.body_vote): t-1's body top / bottom against t-2..t-6,
+exponential position weights, peaks and troughs must agree, gated by the
+ima14 slope sign. Always computed into T_SIG.peak_trough_sig_v2;
+pt_mode="candle" (default) makes it peak_trough_sig, read by Strategy_8.
 Not MQ4 (V1-T32): kinetic_acceleration_sig_v2 — stateless, compares the
 5-bar tail slope with the 16 bars before it, on ima{kin_v2_period} (default
 120, faster than MQ4's ima240); read by Strategy_9.
@@ -37,6 +42,13 @@ from csys.ctypes import DTYPE, IndData, SIG, T_SIG
 
 from capp.physics import find_extrema
 
+from .body_vote import (
+    PT2_DECAY,
+    PT2_LOOKBACK,
+    PT2_TREND_MA,
+    PT2_TREND_SPAN,
+    peak_trough_sig_v2 as _peak_trough_sig_v2,
+)
 from .stats import mql_at, resolve_pip, slope_distribution, slope_val
 from .swing import SwingStructure
 
@@ -81,7 +93,9 @@ SD_TAIL = 2.6              # both tail ratios above this → NOTRADE (whipsaw)
 PT_ORDER = 5               # find_extrema order (distinct values each side)
 PT_LOOKBACK = 240          # closed bars scanned for extrema
 PT_ZONE_ATR = 0.5          # peaks within this many ATRs are the same zone
-PT_MODES = ("peaks", "structure", "swing")   # "swing" = v2 (V1-T44), stateful
+# "swing" (V1-T44) is stateful; "candle" (V1-T46) = peak_trough_sig_v2
+PT_MODES = ("peaks", "structure", "swing", "candle")
+PT2_TREND_MAS = (5, 14, 30, 60, 120, 240, 500)
 
 
 class SanSignals:
@@ -92,8 +106,11 @@ class SanSignals:
         default_shift: int = 1,
         *,
         kin_v1_mode: str = "acc",
-        pt_mode: str = "swing",
+        pt_mode: str = "candle",
         kin_v2_period: int = KIN_V2_PERIOD,
+        pt2_trend_ma: int = PT2_TREND_MA,
+        pt2_lookback: int = PT2_LOOKBACK,
+        pt2_decay: float = PT2_DECAY,
     ) -> None:
         # MQL SHIFT for closed-bar analysis (1 = previous bar if [0] is forming)
         self.default_shift = int(default_shift)
@@ -106,9 +123,15 @@ class SanSignals:
         if int(kin_v2_period) not in KIN_V2_PERIODS:
             raise ValueError(f"kin_v2_period must be one of {KIN_V2_PERIODS}")
         self.kin_v2_period = int(kin_v2_period)
+        # peak_trough_sig_v2 (V1-T46): trend MA, candles compared, weight decay
+        if int(pt2_trend_ma) not in PT2_TREND_MAS:
+            raise ValueError(f"pt2_trend_ma must be one of {PT2_TREND_MAS}")
+        self.pt2_trend_ma = int(pt2_trend_ma)
+        self.pt2_lookback = int(pt2_lookback)
+        self.pt2_decay = float(pt2_decay)
         # kinetic_acceleration_sig_v1 flat regime per (symbol_id, series label)
         self._kin_v1_flat: Dict[Tuple[int, str], bool] = {}
-        # peak_trough_sig v2 (pt_mode="swing") swing structure per symbol_id
+        # pt_mode="swing" swing structure per symbol_id
         self._swing: Dict[int, SwingStructure] = {}
 
     def reset_state(self, symbol_id: Optional[int] = None) -> None:
@@ -458,8 +481,10 @@ class SanSignals:
         without waiting ``order`` bars for it to confirm. Example: HH+HL then
         a close under the last trough → score 0 → SIDEWAYS.
         """
-        if mode not in PT_MODES or mode == "swing":
-            raise ValueError('mode must be "peaks" or "structure" ("swing" is stateful: init_sig)')
+        if mode not in ("peaks", "structure"):
+            raise ValueError(
+                'mode must be "peaks" or "structure" ("swing" / "candle": init_sig)'
+            )
         # Raw prices: find_extrema's pip output is relative to series[0],
         # which differs between highs and lows; compare in price units.
         z = zone * pip_size if pip_size else zone
@@ -596,7 +621,11 @@ class SanSignals:
         )
         t.slope_dist_sig = self.slope_distribution_sig(t.slope_dist_data)
 
-        # --- peak/trough structure (V1-T29): closed bars, ATR-sized zone ---
+        # --- peak_trough_sig_v2 (V1-T46): candle-body vote, always computed ---
+        t.peak_trough_sig_v2, t.pt2_data = self._pt2(ind, sh)
+
+        # --- peak/trough for Strategy_8 per pt_mode (+ the alt shadow) ---
+        t.peak_trough_mode = self.pt_mode
         t.peak_trough_sig = self._peak_trough(ind, sh, atr_pips, resolve_pip(pip, point))
         alt = "structure" if self.pt_mode == "swing" else "swing"
         t.peak_trough_sig_alt = self._peak_trough(
@@ -657,6 +686,8 @@ class SanSignals:
         mode = mode or self.pt_mode
         if mode == "swing":
             return self._swing_regime(ind, shift)
+        if mode == "candle":
+            return self._pt2(ind, shift)[0]
         if atr_pips != atr_pips or atr_pips <= 0.0:
             return SIG.NOSIG
         n = len(ind.high)
@@ -670,6 +701,38 @@ class SanSignals:
         return self.peak_trough_sig(
             highs, lows, zone=PT_ZONE_ATR * atr_pips, pip_size=pip, mode=mode,
             close=close,
+        )
+
+    @staticmethod
+    def peak_trough_sig_v2(
+        opens: Sequence[float],
+        closes: Sequence[float],
+        trend_slope: float,
+        *,
+        lookback: int = PT2_LOOKBACK,
+        decay: float = PT2_DECAY,
+    ) -> Tuple[SIG, DTYPE]:
+        """Weighted candle-body vote (V1-T46); see capp.signals.body_vote."""
+        return _peak_trough_sig_v2(opens, closes, trend_slope, lookback=lookback, decay=decay)
+
+    peakTroughSIGv2 = peak_trough_sig_v2
+
+    def _pt2(self, ind: IndData, shift: int) -> Tuple[SIG, DTYPE]:
+        """peak_trough_sig_v2 on the closed candles ending at ``shift``,
+        trend = ima{pt2_trend_ma}[shift] − ima[shift + PT2_TREND_SPAN]."""
+        n = len(ind.open)
+        end = n - max(shift, 0)
+        start = end - self.pt2_lookback - 1
+        if start < 0 or len(ind.close) != n:
+            return SIG.NOSIG, DTYPE()
+        try:
+            ima = getattr(ind, f"ima{self.pt2_trend_ma}")
+            slope = mql_at(ima, shift) - mql_at(ima, shift + PT2_TREND_SPAN)
+        except (IndexError, TypeError, ValueError):
+            slope = float("nan")
+        return _peak_trough_sig_v2(
+            list(islice(ind.open, start, end)), list(islice(ind.close, start, end)),
+            slope, lookback=self.pt2_lookback, decay=self.pt2_decay,
         )
 
     def _swing_regime(self, ind: IndData, shift: int) -> SIG:
@@ -772,3 +835,12 @@ def peak_trough_sig(
     **kwargs,
 ) -> SIG:
     return SanSignals.peak_trough_sig(highs, lows, **kwargs)
+
+
+def peak_trough_sig_v2(
+    opens: Sequence[float],
+    closes: Sequence[float],
+    trend_slope: float,
+    **kwargs,
+) -> Tuple[SIG, DTYPE]:
+    return SanSignals.peak_trough_sig_v2(opens, closes, trend_slope, **kwargs)

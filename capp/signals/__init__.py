@@ -15,8 +15,10 @@ from .signals import (
     kinetic_acceleration_sig_v1,
     kinetic_acceleration_sig_v2,
     peak_trough_sig,
+    peak_trough_sig_v2,
     slope_distribution_sig,
 )
+from .body_vote import body_vote
 from .stats import (
     compute_stencil_kinematics,
     computeStencilKinematics,
@@ -36,6 +38,8 @@ __all__ = [
     "kinetic_acceleration_sig_v1",
     "kinetic_acceleration_sig_v2",
     "peak_trough_sig",
+    "peak_trough_sig_v2",
+    "body_vote",
     "slope_distribution_sig",
     "fuse_sig",
     "slope_distribution",

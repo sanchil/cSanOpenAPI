@@ -29,8 +29,10 @@ by the spread; costs are applied per trade instead (--spread pips +
 matches live's reseed (the reloaded history has the same hole). Positions
 are held through gaps, as live does.
 
-Variants: S8 swing / S8 swing+trail (V1-T44 default: swing, no trail) /
-S8 peaks / S8 peaks+trail / S8 structure / S8 structure+trail / S7 / S6.
+Variants: S8 candle (default: peak_trough_sig_v2, entry gate 0.6, V1-T47) /
+S8 candle raw (no gate, V1-T46) / S8 candle opp (+ exit on opposite only) /
+S8 candle opp raw / S8 swing / S8 swing+trail / S8 peaks / S8 peaks+trail /
+S8 structure / S8 structure+trail / S7 / S6.
 """
 
 from __future__ import annotations
@@ -122,6 +124,28 @@ def _write(bars: Dict[int, dict], symbol_id: int, out_dir: str) -> None:
     print(f"✅ {len(rows)} bars → {path}")
 
 
+def resample(bars: List[dict], minutes: int) -> List[dict]:
+    """Aggregate M1 bars into ``minutes``-minute bars aligned to UTC epoch
+    multiples (M5: :00, :05, …): first open, max high, min low, last close,
+    summed volume, time = bucket start. Buckets with missing M1 bars (gaps)
+    are built from the bars present."""
+    if minutes <= 1:
+        return bars
+    out: Dict[int, dict] = {}
+    for b in bars:                       # bars are sorted by time
+        k = b["utc_minutes"] - b["utc_minutes"] % minutes
+        r = out.get(k)
+        if r is None:
+            out[k] = {**b, "utc_minutes": k,
+                      "time": b["time"] - timedelta(minutes=b["utc_minutes"] - k)}
+        else:
+            r["high"] = max(r["high"], b["high"])
+            r["low"] = min(r["low"], b["low"])
+            r["close"] = b["close"]
+            r["volume"] += b["volume"]
+    return [out[k] for k in sorted(out)]
+
+
 def load_bars(paths: List[str]) -> List[dict]:
     bars: Dict[int, dict] = {}
     for p in paths:
@@ -164,6 +188,7 @@ class Variant:
     pt_mode: str
     strategy: int
     trail: bool
+    strat_key: str = ""      # CStrategies config; "" = pt_mode
     profit_trail: Optional[ProfitTrail] = None
     pos: Optional[Trade] = None
     trades: List[Trade] = field(default_factory=list)
@@ -177,6 +202,10 @@ class Variant:
 
 def default_variants() -> List[Variant]:
     return [
+        Variant("S8 candle", "candle", 8, False),
+        Variant("S8 candle raw", "candle", 8, False, "candle_raw"),
+        Variant("S8 candle opp", "candle", 8, False, "candle_opp"),
+        Variant("S8 candle opp raw", "candle", 8, False, "candle_opp_raw"),
         Variant("S8 swing", "swing", 8, False),
         Variant("S8 swing+trail", "swing", 8, True),
         Variant("S8 peaks", "peaks", 8, False),
@@ -188,7 +217,8 @@ def default_variants() -> List[Variant]:
     ]
 
 
-def _make_ind(capacity: int, pip: float, digits: int, symbol_id: int) -> IndData:
+def _make_ind(capacity: int, pip: float, digits: int, symbol_id: int,
+              period_s: int = 60) -> IndData:
     ind = IndData(capacity=capacity)
     ind.symbol_id = symbol_id
     ind.pip_size = pip
@@ -196,8 +226,8 @@ def _make_ind(capacity: int, pip: float, digits: int, symbol_id: int) -> IndData
     ind.point = 10.0 ** -digits
     ind.pip_position = digits - 1
     ind.dbl_epsilon = ind.point * 0.1
-    ind.period = 60
-    ind.current_period = 60.0
+    ind.period = period_s
+    ind.current_period = float(period_s)
     ind.bars_held = 0
     ind.shift = 1
     ind.total_orders = 0
@@ -205,11 +235,16 @@ def _make_ind(capacity: int, pip: float, digits: int, symbol_id: int) -> IndData
 
 
 def replay(bars: List[dict], *, pip: float, digits: int, symbol_id: int, warm: int,
-           usd_per_pip: float) -> List[Variant]:
+           usd_per_pip: float, period_s: int = 60) -> List[Variant]:
     variants = default_variants()
-    signals = {m: SanSignals(default_shift=1, pt_mode=m) for m in ("swing", "peaks", "structure")}
+    signals = {m: SanSignals(default_shift=1, pt_mode=m) for m in ("candle", "swing", "peaks", "structure")}
     strategies = {m: CStrategies(s, active=8) for m, s in signals.items()}
-    ind = _make_ind(warm, pip, digits, symbol_id)
+    # S8 candle = V1-T47 default (entry gate 0.6); raw = gate off (V1-T46)
+    strategies["candle_raw"] = CStrategies(signals["candle"], active=8, s8_min_score=0.0)
+    strategies["candle_opp"] = CStrategies(signals["candle"], active=8, s8_candle_close=False)
+    strategies["candle_opp_raw"] = CStrategies(
+        signals["candle"], active=8, s8_candle_close=False, s8_min_score=0.0)
+    ind = _make_ind(warm, pip, digits, symbol_id, period_s)
     ind.load_bars(bars[:warm])
 
     t0 = time.time()
@@ -225,8 +260,9 @@ def replay(bars: List[dict], *, pip: float, digits: int, symbol_id: int, warm: i
 
         for v in variants:
             float_usd = v.pos.pips(prev_c, pip) * usd_per_pip if v.pos else 0.0
-            sig = strategies[v.pt_mode].run_strategy(
-                v.strategy, t_sigs[v.pt_mode], float_usd, symbol_id=symbol_id
+            sig = strategies[v.strat_key or v.pt_mode].run_strategy(
+                v.strategy, t_sigs[v.pt_mode], float_usd, symbol_id=symbol_id,
+                position_side=v.pos.side if v.pos else SIG.NOSIG,
             )
             reason = sig.name if hasattr(sig, "name") else str(sig)
             if v.profit_trail is not None:
@@ -335,6 +371,8 @@ def main() -> None:
     ap.add_argument("--spread", type=float, default=0.3, help="pips per round turn")
     ap.add_argument("--commission", type=float, default=0.70, help="USD per round turn")
     ap.add_argument("--usd-per-pip", type=float, default=0.633, help="10k USDJPY ≈ 100 JPY / 158")
+    ap.add_argument("--resample", type=int, default=1, metavar="MIN",
+                    help="aggregate the M1 CSVs to MIN-minute bars (5 = M5); use --warm >= 600")
     ap.add_argument("--window", nargs=2, metavar=("FROM", "TO"), help="UTC ISO times, e.g. 2026-10-20T01:00")
     a = ap.parse_args()
 
@@ -344,12 +382,14 @@ def main() -> None:
     paths = [p for pat in a.csv for p in glob.glob(pat)]
     if not paths:
         ap.error("no bar CSVs (run with --fetch first)")
-    bars = load_bars(paths)
+    bars = resample(load_bars(paths), a.resample)
+    if a.resample > 1:
+        print(f"resampled to M{a.resample}")
     if len(bars) <= a.warm:
         ap.error(f"need more than {a.warm} bars, got {len(bars)}")
     print(f"{len(bars)} bars {bars[0]['time']} → {bars[-1]['time']}; trading from {bars[a.warm]['time']}")
     variants = replay(bars, pip=a.pip, digits=a.digits, symbol_id=a.symbol, warm=a.warm,
-                      usd_per_pip=a.usd_per_pip)
+                      usd_per_pip=a.usd_per_pip, period_s=60 * max(a.resample, 1))
     window = (datetime.fromisoformat(a.window[0]), datetime.fromisoformat(a.window[1])) if a.window else None
     report(variants, pip=a.pip, spread=a.spread, commission=a.commission,
            usd_per_pip=a.usd_per_pip, window=window)

@@ -286,10 +286,17 @@ class T_SIG:
     base_slope_sig_v2: SIG = SIG.NOSIG
     kin_v2_data: DTYPE = field(default_factory=DTYPE)
 
-    # peak_trough_sig (V1-T29/T31): SanSignals.pt_mode ("structure");
-    # read by Strategy_8. _alt = the other pt_mode, a logged shadow only.
+    # peak_trough_sig (V1-T29/T31/T44/T46): output of SanSignals.pt_mode
+    # (default "candle" = peak_trough_sig_v2); read by Strategy_8.
+    # _alt = "swing" (or "structure" when pt_mode is "swing"), a logged shadow.
     peak_trough_sig: SIG = SIG.NOSIG
     peak_trough_sig_alt: SIG = SIG.NOSIG
+    peak_trough_mode: str = ""
+    # peak_trough_sig_v2 (V1-T46): candle-body vote, computed every bar.
+    # pt2_data: val1 peak score, val2 trough score ([-1, 1]), val3 trend
+    # sign, val4 agreed side (+1 / -1 / 0), val5 candles compared
+    peak_trough_sig_v2: SIG = SIG.NOSIG
+    pt2_data: DTYPE = field(default_factory=DTYPE)
 
     # slope_distribution_sig (V1-T34): shape of 1-bar close slopes; BUY / SELL /
     # NOTRADE (whipsaw veto) / NOSIG. No strategy reads it yet.

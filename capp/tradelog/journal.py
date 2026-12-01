@@ -42,6 +42,8 @@ STRATEGY_DRIVERS = {
 _CAUSE = {SIG.SIDEWAYS: "flat market", SIG.CLOSE: "deceleration / stall"}
 # Per-strategy overrides (Strategy_8 swing: CLOSE = last swing level broken)
 _CAUSE_BY_STRATEGY = {8: {SIG.CLOSE: "structure broken"}}
+# Strategy_8 CLOSE cause by T_SIG.peak_trough_mode (V1-T46)
+_CAUSE_BY_PT_MODE = {"candle": {SIG.CLOSE: "candle bodies against trend"}}
 
 
 @dataclass
@@ -195,6 +197,8 @@ class TradeJournal:
         v = getattr(t_sig, name, SIG.NOSIG)
         txt = f"{name}={v.name}"
         causes = {**_CAUSE, **_CAUSE_BY_STRATEGY.get(active, {})}
+        if active == 8:
+            causes.update(_CAUSE_BY_PT_MODE.get(getattr(t_sig, "peak_trough_mode", ""), {}))
         if cause and v in causes:
             txt += f": {causes[v]}"
         return txt

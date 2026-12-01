@@ -2,7 +2,7 @@
 grokApp_v6 (folder: claudeApp_v1) — design_v1.txt
 Blueprint: as-built architecture + bring-up runbook + forward work plan
 ================================================================================
-Status date: 2026-10-12
+Status date: 2026-11-30
 Supersedes for planning: design.txt (historical task log; keep for provenance)
 Precedence when docs disagree: code > design_v1.txt > AGENTS.md > design.txt.
   AGENTS.md and ctraderapp_flow.txt were synced with code on 2026-10-12 (V1-T02).
@@ -111,8 +111,9 @@ Out of scope (unless a task explicitly reopens them):
                                         # supervised: deploy/ctrader-bot.service (V1-T42)
       BOT_UID=$(id -u) docker compose up -d --build
                                         # container (V1-T43; full steps in env_setup.txt)
-      python main.py --pt-mode structure --profit-trail
-                                        # Strategy_8 opt-outs (default: swing, no trail; V1-T44)
+      python main.py --pt-mode swing --profit-trail
+                                        # Strategy_8 opt-outs (default: candle =
+                                        # peak_trough_sig_v2, no trail; V1-T46)
     Dry-run: signals computed and logged, orders simulated ([EXEC] … (dry_run)),
     startup reconcile skipped (local book starts empty), PnL avg forced to 0.
 
@@ -271,8 +272,10 @@ Out of scope (unless a task explicitly reopens them):
   Gates:
     History seed:  execute=False  (indicators+signals only; no orders, no PnL)
                    NOTE: Strategy_6 sticky state IS updated by the seed cycle,
-                   and so is the swing structure behind Strategy_8 (V1-T44,
-                   SanSignals._swing; rebuilt from the seeded bars).
+                   and so is the swing structure (V1-T44, SanSignals._swing;
+                   rebuilt from the seeded bars; Strategy_8 since V1-T46 only
+                   when pt_mode="swing", else the peak_trough_sig_alt shadow).
+                   peak_trough_sig_v2 (V1-T46 default) is stateless.
     Live after _hist_ready: execute=True
     dry_run: PnL fetch returns [] (avg 0); executor simulates fills
     enabled=False on OrderExecutor: handle_signal → "skipped"
@@ -370,20 +373,66 @@ Out of scope (unless a task explicitly reopens them):
           min(val2, val3) > 2.6 → NOTRADE (heavy tails both sides: whipsaw)
           Kelly <= -0.25 & median > 0 → BUY; Kelly >= +0.25 & median < 0 → SELL
           else NOSIG (symmetric, or skew vs. median conflict)
-    peak_trough_sig, pt_mode="swing" (DEFAULT, V1-T44; not MQ4; stateful
+    peak_trough_sig_v2 (V1-T46, TASKS.txt TASK 27; not MQ4; stateless) —
+        weighted candle-body vote, capp/signals/body_vote.py; computed every
+        bar into T_SIG.peak_trough_sig_v2 / pt2_data; with pt_mode="candle"
+        (DEFAULT) it is also T_SIG.peak_trough_sig, read by Strategy_8.
+        Params: PT2_LOOKBACK=5, PT2_DECAY=0.75, PT2_TREND_MA=14 (ima14),
+        PT2_TREND_SPAN=5 (SanSignals(pt2_trend_ma=, pt2_lookback=,
+        pt2_decay=)). No ATR / volatility scaling (by request: test the
+        math first).
+        Candle t-1 = newest closed (the live t-0 is never used).
+          peak(t)   = body top    = max(open, close)  (red: open, green: close)
+          trough(t) = body bottom = min(open, close)  (red: close, green: open)
+          1 for j = 2 … L+1 (L = 5: t-2 … t-6), weight w_j = d^(j-2)
+              (1, .75, .5625, .4219, .3164; newest comparison heaviest):
+                P += w_j · sign(peak(t-1)   − peak(t-j))
+                T += w_j · sign(trough(t-1) − trough(t-j))
+              equal → 0 (no vote); P, T /= Σw → each in [-1, +1]
+          2 trend = sign(ima14[t-1] − ima14[t-6])
+          3 output:
+              trend 0 / NaN, < L+1 candles, NaN prices → NOSIG
+              sign(P) != sign(T), or either 0         → NOSIG (hold: momentum
+                                                         fading / undecided)
+              agreed side == trend                     → BUY / SELL
+              agreed side == −trend                    → CLOSE (counter-trend
+                                                         push: exit, no entry)
+        pt2_data: val1 P, val2 T, val3 trend sign, val4 agreed side
+        (+1 / −1 / 0), val5 candles compared (NaN when not computed).
+        Corrections to the TASK 27 draft: see V1-T46.
+    peak_trough_sig, pt_mode="swing" (V1-T44; opt-in since V1-T46; not MQ4; stateful
         per symbol in SanSignals._swing): capp/signals/swing.SwingStructure
         fed each closed bar once (matched on bar time; rebuilt from the
         series on first use / when the last fed bar left it).
-          slow ATR = mean ATR(21) over the last 720 closed bars
-          zigzag on high / low: a leg is confirmed when price retraces
-            8 × slow ATR from its extreme → last two peaks / troughs
-          on each close (zone z = 0.5 × slow ATR):
-            close > last peak + z   → BUY if troughs not lower (HH+HL,
-                                       flat troughs / U-bottom breakout),
-                                       else a SELL regime → CLOSE
-            close < last trough − z → SELL if peaks not higher, else a
-                                       BUY regime → CLOSE
-          regime persists between breaks (no SIDEWAYS exit); warm-up NOSIG
+        Params: SW_SWING_ATR=8.0, SW_ZONE_ATR=0.5, SW_SCALE_BARS=720.
+        State: regime, peaks[≤2], troughs[≤2], leg dir (0/+1/−1), leg
+        hi / lo candidates (+ bar index), rolling ATR window.
+        Per closed bar (oldest → newest), algorithm as built (V1-T45 spec):
+          1 scale = mean of the last 720 valid ATR(21) values;
+            th = 8·scale (swing size), z = 0.5·scale (zone).
+            NaN scale / H / L / C → return regime unchanged.
+          2 hi = max(hi, high), lo = min(lo, low) for the current leg.
+          3 zigzag:
+              dir 0 : hi − lo ≥ th → earlier extreme is the first swing
+                      (hi first → peak, dir −1; else trough, dir +1)
+              dir +1: hi − low  ≥ th → push hi to peaks,  dir −1, lo = low
+              dir −1: high − lo ≥ th → push lo to troughs, dir +1, hi = high
+          4 break of structure on the close (upside checked first):
+              close > peaks[-1] + z:
+                <2 troughs or troughs[-1] − troughs[-2] ≥ −z → BUY
+                elif regime == SELL                         → CLOSE
+                else unchanged
+              elif close < troughs[-1] − z:
+                <2 peaks or peaks[-1] − peaks[-2] ≤ z       → SELL
+                elif regime == BUY                          → CLOSE
+                else unchanged
+          5 return regime: a latch held until the next qualifying break;
+            NOSIG only in warm-up; never SIDEWAYS.
+        Effective rules: entry = close beyond the last confirmed swing + z
+        (or immediately when flat and the regime is already set); exit =
+        close beyond the last confirmed opposite swing − z; that level moves
+        only when a new swing ≥ th confirms; risk per trade is unbounded in
+        ATR terms. Known weaknesses: G23 / V1-T45.
         Replay (USDJPY M1, costs 0.3p + 0.70 USD): Aug 5 – Oct 5 104 trades
         +843p net, Oct 5–21 31 trades +67p; S8 structure + trail Oct 7–21
         686 trades −705 USD vs swing 28 trades +46 USD.
@@ -460,12 +509,21 @@ Out of scope (unless a task explicitly reopens them):
                 otherwise                        → NOSIG
               Drops Strategy_6's fast==HOLD close branch. Threshold:
               CStrategies(decel_profit_close_threshold=2.0).
-  Strategy_8  **LIVE DEFAULT** (V1-T30, not MQ4) — market structure on
-              peak_trough_sig (pt_mode="swing", no ProfitTrail since V1-T44;
-              "structure" / "peaks" / trail are opt-ins), no PnL gate:
-                pt CLOSE (swing: trend broken) or SIDEWAYS → CLOSE (always)
-                pt BUY / SELL (swing regime / score)       → that side
-                otherwise                                  → NOSIG (hold)
+  Strategy_8  **LIVE DEFAULT** (V1-T30, not MQ4) — on peak_trough_sig
+              (pt_mode="candle" = peak_trough_sig_v2 since V1-T46; "swing"
+              / "structure" / "peaks" and ProfitTrail are opt-ins), no PnL
+              gate:
+                pt CLOSE (candle: bodies against trend; swing: trend
+                  broken) or SIDEWAYS                      → CLOSE (always)
+                pt BUY / SELL                              → that side
+                otherwise (incl. candle peak / trough
+                  disagreement)                            → NOSIG (hold)
+              Journal exit cause for CLOSE follows T_SIG.peak_trough_mode.
+              Candle entry gate (V1-T47): when flat (evaluate(...,
+              position_side=executor.position_side(sid))), BUY / SELL open
+              only if both pt2 scores >= s8_min_score (0.6) toward that
+              side, else NOSIG; exits / same-side are not gated.
+              s8_candle_close=False (opt-in) ignores the candle CLOSE.
               Opposite side closes via the executor; re-entry next bar.
   Strategy_9  (V1-T32, not MQ4) — kinetic v2 on base_slope_sig_v2,
               stateless, no PnL gate (quick exit):
@@ -667,6 +725,10 @@ Out of scope (unless a task explicitly reopens them):
   V1-T42 DONE        TASK 18: heartbeat, watchdog, re-auth / token refresh, reconnect gating (2026-10-20)
   V1-T43 DONE        TASK 20: Dockerfile, compose, healthcheck, env_setup.txt Docker / VPS notes (2026-10-20)
   V1-T44 DONE        TASK 21: peak_trough_sig v2 (swing structure) in Strategy_8, trail off (2026-10-22)
+  V1-T45 PARTIAL     TASK 26: S8 swing latch review + algorithm spec (2026-11-30); fixes pending
+  V1-T46 DONE        TASK 27: peak_trough_sig_v2 candle-body vote, S8 default pt_mode="candle" (2026-11-30)
+  V1-T47 DONE        S8 candle entry gate: both pt2 scores >= 0.6 to open (2026-11-30)
+  V1-T48 DONE        replay --resample (M5); candle variants on M5, offline only (2026-11-30)
 
 Notes on T11 residual (resolved 2026-10-12):
   The design.txt crash "TypeError: unhashable type 'RepeatedScalarFieldContainer'"
@@ -723,6 +785,24 @@ Notes on T11 residual (resolved 2026-10-12):
   G22 Seed cycle (execute=False) still advances Strategy_6 sticky state from
       the last history bar — intended (mirrors MQ4 warm state) but means the
       first live bar may act on a sticky open_sig computed during seed.
+  G23 [OPEN 2026-11-30, V1-T45] Strategy_8 swing latch gives back winners:
+      no profit exit (trail off); swing size 8 × 12 h-mean ATR does not
+      shrink in quiet sessions, so the exit trough never ratchets; enters
+      on the breakout-bar close (exhausted moves, into prior highs); no
+      entry risk cap; V-turn break → CLOSE not SELL; no veto from alt /
+      kinetic v2. Report: logs/report_2026-11-30_strategy8_swing.md.
+      Since V1-T46 swing is an opt-in (--pt-mode swing); G23 applies to it.
+  G24 [OPEN 2026-11-30, V1-T46] peak_trough_sig_v2 trades too often for M1
+      costs: replay Oct 7–21 ≈ 140 trades/day, 5-bar holds, +204p gross but
+      ≈ 0.11p/trade vs ≈ 1.4p round-turn cost → −1490 USD net (swing: 28
+      trades, +46 USD). Every lookback / decay / MA tried is ≤ 0.13p/trade.
+      Exit-on-opposite-only (s8_candle_close=False) cuts trades to 586 but
+      stays ≈ 0.14p/trade, −470 USD. V1-T47 entry gate 0.6: 1406 trades,
+      −1145 USD; gate + opposite-only exit: 515 trades, 0.27p/trade,
+      −370 USD (best candle variant, still below cost). V1-T48 on M5
+      (offline): gate + opposite-only exit 97 trades, 0.54p/trade, −53 USD
+      (Oct 8–21). Next: M15 / stricter gate; live M5 needs a timeframe
+      setting.
 
 ================================================================================
 4. FORWARD BLUEPRINT — WELL-DEFINED TASKS (design_v1 work plan)
@@ -1904,6 +1984,138 @@ MFE ≈ +28p): exits give back about one swing by design. A restart enters
 the current regime at once (possibly late in a trend). One symbol (USDJPY)
 only; check EURUSD before enabling fxpair 1.
 
+TASK V1-T45:  [REVIEW DONE 2026-11-30; FIXES PENDING]  Strategy_8 swing latch
+              review (TASKS.txt TASK 26)
+
+Report: logs/report_2026-11-30_strategy8_swing.md (evidence: logs/
+trade_2026-11-30.log, trades_2026-11-30.csv, ../ctrader_6.png, chart UTC-5).
+Clear algorithm spec of peak_trough_sig v2 added to §1.7.
+Findings (USDJPY M1): 2 trades, both structure-broken losses that first
+reached about the stop size in profit: SELL 02:02 −8.9p (MFE +8.5),
+BUY 15:51 @159.690 → 19:40 @159.525 −16.5p / −11.04 USD (MFE +10.2,
+MAE −17.2). The BUY fired on the close of a 10-pip, 5-bar push into the
+morning high (double top 159.77 / 159.79); kinetic v2 was SIDEWAYS. th ≈
+14–15p (8 × slow ATR) while the afternoon swings were ≈ 11p and bar ATR
+fell to ≈ 1p, so the 159.654 higher trough never confirmed and the exit
+stayed at the pre-entry trough ≈ 159.53 (16p risk). Alt (structure) was
+SELL from 17:41 at ≈ break-even. Exit came as CLOSE, not SELL (V-turn
+rule). 4 host sleeps / stalls that day (not causal).
+Proposed work (each to be replayed with tools/replay.py vs the swing
+baseline, Aug 5 – Nov 30: net pips, trades, MFE give-back, loss on trades
+with MFE ≥ 1 swing):
+  a. volatility-adaptive swing size (shorter ATR window or min(8·slow,
+     k·fast ATR) with a floor)
+  b. late-arming profit lock: arm at MFE ≥ th, exit on 0.5·th giveback or
+     a confirmed lower high while in profit (must not repeat V1-T38)
+  c. entry risk cap: skip when entry − stop > N × current ATR (or > th);
+     optional pullback / retest entry instead of the break bar
+  d. fresh-flip entries only (no entry into an existing regime when flat)
+  e. veto inputs: kinetic v2 SIDEWAYS blocks entry; alt opposite for K
+     bars while in profit exits
+  f. resistance memory beyond two levels (equal-high / low zones)
+Non-goals: SL/TP orders or policy changes (V1-T18/T19).
+Acceptance: chosen variant beats the swing baseline on net and give-back
+across the plateau, not one day; default change needs user approval.
+
+TASK V1-T46:  [DONE 2026-11-30]  peak_trough_sig_v2 — candle-body vote (TASKS.txt TASK 27)
+
+Spec as built: §1.7 "peak_trough_sig_v2". Code: capp/signals/body_vote.py
+(body_vote, peak_trough_sig_v2), SanSignals.peak_trough_sig_v2 / _pt2,
+pt_mode "candle" (new default in SanSignals, CTraderApp, main.py --pt-mode,
+CTRADER_PT_MODE); T_SIG.peak_trough_sig_v2, pt2_data, peak_trough_mode;
+peak_trough_sig_alt = "swing" when candle is live; trade log label
+"Peak/Trough v2" (ML CSV gains the new columns); journal CLOSE cause
+"candle bodies against trend"; tools/replay.py "S8 candle" (+trail).
+Corrections made to the TASK 27 draft (user informed):
+  1 The upward and downward blocks are the same rules (higher → BUY, lower
+    → SELL for peaks and troughs in both), so the trend cannot change a
+    vote. The trend is used as a gate instead: an agreed vote is traded
+    only in the trend direction; agreement against the trend → CLOSE (exit,
+    never a counter-trend entry). Trend flat → NOSIG.
+  2 w = α(1−α)^k with α = 0.7–0.75: for any α > 0.5 the nearest comparison
+    outweighs all the others combined, so the vote is just "t-1 vs t-2"
+    (checked: decay 0.5 and 0.3 give identical replays). 0.75 is used as
+    the per-candle decay d (w = 1, .75, .56, .42, .32), so two older
+    candles can outvote the nearest one. Scores normalised by Σw.
+  3 Count table: "(1xBUY, 5xSELL)" read as (0xBUY, 5xSELL); trough rows set
+    the trough signal (draft said "Peak"); ties (equal body edges, common
+    with 3-digit JPY quotes) cast no vote; weighted sum 0 → no side.
+  4 "Peak/trough" here is a candle's body edge, not a swing extremum: the
+    signal is a 6-candle momentum vote, much faster than swing structure.
+Verified: synthetic candles (staircase up / down, TASK 27 weighted example
+= 0.3547, outside bar → disagreement, ties, red/green swap invariance,
+short / NaN input); init_sig on real bars matches a manual body_vote of
+the last six closed bars (t-0 excluded); replay Oct 7–21 USDJPY M1
+(costs 0.3p + 0.70 USD): S8 candle 1820 trades, 35 % win, +203.9p gross,
+−1490.55 USD net; S8 candle+trail −1494.76; S8 swing 28 trades +46.49.
+Offline sweep (same policy, independent simulator reproduces 1806 trades
+/ +204.5p): lookback 5–20, decay 0.5–0.9, ima14 / ima30 → 1128–2191
+trades, +48 … +280p gross, 0.04–0.13 p/trade. The vote has a small real
+edge but cannot pay M1 costs at this frequency (G24).
+Follow-up 2026-11-30 — exit only on opposite signal: CStrategies(
+s8_candle_close=False) maps the candle CLOSE (bodies agree against the
+trend) to NOSIG, so a position closes only on a trend-confirmed opposite
+BUY / SELL (default stays True; replay variant "S8 candle opp"). Note the
+default already exits only on opposite body agreement — CLOSE is that
+agreement against the trend — so this variant drops the counter-trend
+exits. Replay Oct 7–21: 586 trades (−68 %), 32 % win, avg hold 24 bars,
++81.8p gross (0.14 p/trade), −469.70 USD net (vs −1490.55); MFE +5.8 /
+MAE −2.9. Fewer trades, same per-trade edge: still cannot pay ≈ 1.4p cost.
+Next: V1-T47 (entry strength gate).
+
+TASK V1-T47:  [DONE 2026-11-30]  Strategy_8 candle entry gate (follow-up to TASK 27)
+
+Request: enter only on strong peak / trough agreement, at least 0.6.
+Built: CStrategies(s8_min_score=0.6, default; 0 = off); evaluate() /
+run_strategy() take position_side (CTraderApp passes
+executor.position_side(sid); replay passes its paper side; None = treated
+as flat). Strategy_8, pt_mode "candle", flat: BUY / SELL pass only when
+min(d·P, d·T) >= 0.6 (d = +1 BUY / −1 SELL; pt2_data val1 / val2), else
+NOSIG. In a position nothing is gated: a weak opposite agreement still
+closes, CLOSE still closes, same side is a no-op. Swing / structure /
+peaks modes are untouched. With weights 1 / .75 / .56 / .42 / .32, 0.6
+means t-1 beats t-2 and t-3 and misses at most one of t-4 … t-6 (single
+misses score .34 / .51 / .63 / .72 / .79).
+Verified: gate truth table (flat strong / weak / exactly 0.6, long with
+weak opposite → closes, long weak same side, swing untouched, unknown
+side → flat, CLOSE passes). Replay Oct 7–21 USDJPY M1, costs 0.3p +
+0.70 USD (variants in tools/replay.py):
+  S8 candle (gate 0.6, default)   1406 tr  36 %  +167.2p  −1145.36 USD
+  S8 candle raw (no gate)         1820 tr  35 %  +203.9p  −1490.55 USD
+  S8 candle opp (gate + opp exit)  515 tr  34 %  +139.7p   −369.87 USD
+  S8 candle opp raw                586 tr  32 %   +81.8p   −469.70 USD
+  S8 swing                          28 tr  46 %  +112.8p    +46.49 USD
+The gate removes only ~23 % of entries (most entries are already strong
+5-candle bursts) and does not raise the per-trade edge alone (0.12p);
+with the opposite-only exit it doubles it to 0.27p/trade — still below
+the ≈ 1.4p round-turn cost. Default s8_candle_close stays True.
+
+TASK V1-T48:  [DONE 2026-11-30]  M5 replay of the candle variants (offline only)
+
+Built: tools/replay.py --resample MIN (exact aggregation of the M1 CSVs to
+MIN-minute bars aligned to UTC multiples: first open, max high, min low,
+last close, summed volume; IndData.period = 60·MIN). Use --warm >= 600
+(ima500). Checked: 3461 M5 bars from 17194 M1, all on :00/:05, sample
+bucket matches its five M1 bars. The live app is still M1-only (M5 live
+needs a timeframe setting: V1-T01 / V1-T20).
+  python tools/replay.py logs/bars/4_M1_2026-10-05_2026-10-21.csv \
+      --resample 5 --warm 600
+Same days, Oct 8–21 (USDJPY, costs 0.3p + 0.70 USD per round turn):
+  variant              M1: tr   gross     net USD   M5: tr  gross   net USD
+  S8 candle (gate)        1299  +163.1p  −1052.74      262   −6.9p  −237.52
+  S8 candle raw           1684  +194.6p  −1375.40      339   +6.5p  −297.57
+  S8 candle opp (gate)     474  +116.3p   −348.20       97  +52.8p   −52.91
+  S8 candle opp raw        543   +51.3p   −450.75      109  +30.7p   −77.56
+  S8 swing                  26   +98.2p    +39.03        6 −205.8p  −135.61
+M5 "candle opp" (gate 0.6 + opposite-only exit): 0.54p/trade gross (M1
+0.25), ~7 trades/day, avg hold 26 M5 bars (~2 h), MFE +14.5 / MAE −6.5p,
+33 % win; 5 of 12 days net positive. Still below the ≈ 1.4p cost.
+Swing on M5 is not meaningful: its 8 × 720-bar ATR scale was tuned on
+M1 (6 trades, a 39-pip MAE).
+Conclusion: each step up in candle span raises the per-trade edge (M1
+raw 0.12 → M1 opp 0.25 → M5 opp 0.54) but none clears costs yet.
+Untested next: M15, or the M5 opp variant with a stricter gate (0.8).
+
 ================================================================================
 10. TASK STATUS BOARD (update as work lands)
 ================================================================================
@@ -1962,6 +2174,14 @@ only; check EURUSD before enabling fxpair 1.
                                HEALTHCHECK via health file, volumes
   V1-T44   B       DONE        peak_trough_sig v2 swing structure (pt_mode
                                "swing") live in S8; ProfitTrail off
+  V1-T45   B       PARTIAL     S8 swing latch review (TASK 26): report +
+                               algorithm spec done; fixes a–f pending (G23)
+  V1-T46   B       DONE        peak_trough_sig_v2 (candle-body vote) live in
+                               S8 (pt_mode "candle"); cost problem → G24
+  V1-T47   B       DONE        S8 candle entry gate (|P|, |T| >= 0.6 when
+                               flat; exits ungated); still loses → G24
+  V1-T48   E       DONE        replay --resample N (M5 from M1); M5 candle
+                               opp −53 USD vs M1 −348 (Oct 8–21) → G24
 
 Legacy design.txt tasks T1–T11: COMPLETE (or LEARNING-only for T5–T6).
 

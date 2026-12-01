@@ -1,5 +1,5 @@
 """
-Swing-structure regime — peak_trough_sig v2 (TASKS.txt TASK 21, V1-T44; not MQ4).
+Swing-structure regime — peak_trough_sig pt_mode="swing" (TASKS.txt TASK 21, V1-T44; not MQ4).
 
 An incremental ATR zigzag turns closed bars into confirmed swing peaks (on
 highs) and troughs (on lows), and a regime state machine reads the market

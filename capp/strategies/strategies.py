@@ -10,11 +10,12 @@ Strategy_7 is an intentional deviation from MQ4 (TASKS.txt TASK 3): it reads
 kinetic_acceleration_sig_v1 and splits CLOSE into flat vs. deceleration.
 Strategy_6 remains the MQ4-parity baseline.
 
-Strategy_8 (V1-T30, not MQ4) trades market structure from peak_trough_sig:
-BUY / SELL enter, SIDEWAYS / CLOSE → CLOSE. Since V1-T44 (TASKS.txt TASK 21)
-the signal runs pt_mode="swing" (peak_trough_sig v2: ATR-zigzag swing
-structure, regime held until its last swing breaks). pt_mode="structure"
-(V1-T31) and "peaks" (V1-T29) stay selectable via CTraderApp.
+Strategy_8 (V1-T30, not MQ4) trades peak_trough_sig: BUY / SELL enter,
+SIDEWAYS / CLOSE → CLOSE. Since V1-T46 (TASKS.txt TASK 27) the signal runs
+pt_mode="candle" (peak_trough_sig_v2: weighted candle-body vote of t-1
+against t-2..t-6, peaks and troughs agreeing, gated by the ima14 slope).
+pt_mode="swing" (V1-T44, ATR-zigzag swing regime), "structure" (V1-T31) and
+"peaks" (V1-T29) stay selectable via CTraderApp / main.py --pt-mode.
 
 Strategy_9 (V1-T32, not MQ4) trades kinetic_acceleration_sig_v2: any CLOSE
 or SIDEWAYS closes (no PnL gate — quick exit), BUY / SELL enter.
@@ -39,6 +40,13 @@ from typing import Dict, Optional, Sequence
 from csys.ctypes import IndData, SIG, T_SIG
 from capp.signals import SanSignals
 
+# Strategy_8 candle entry gate (V1-T47, TASKS.txt follow-up to TASK 27):
+# a flat book opens only when both peak_trough_sig_v2 scores (pt2_data
+# val1 / val2, in [-1, 1]) reach this in the signal's direction. Exits are
+# not gated. 0.6 with weights 1/.75/.56/.42/.32 = t-1 beats t-2 and t-3 and
+# misses at most one of t-4..t-6.
+S8_MIN_SCORE = 0.6
+
 # ProfitTrail defaults (not MQ4; V1-T38). Checked on 2026-10-16 USDJPY M1
 # only: A=3 / K=2 turned the 15:46 BUY from +11.8p into about +33.6p.
 S8_TRAIL_ACTIVATE_ATR = 3.0   # best excursion (ATRs) before the trail arms
@@ -56,6 +64,8 @@ class CStrategies:
         profit_close_threshold: float = 4.0,
         mq4_profit_close_threshold: float = 2.0,
         decel_profit_close_threshold: float = 2.0,
+        s8_candle_close: bool = True,
+        s8_min_score: float = S8_MIN_SCORE,
     ) -> None:
         self.signals = signals or SanSignals()
         self.active = int(active)  # Strategy_1 .. Strategy_9
@@ -64,6 +74,11 @@ class CStrategies:
         self.mq4_profit_close_threshold = float(mq4_profit_close_threshold)
         # Strategy_7: deceleration CLOSE only when avg PnL >= this
         self.decel_profit_close_threshold = float(decel_profit_close_threshold)
+        # Strategy_8, pt_mode="candle": False → ignore CLOSE (counter-trend
+        # agreement); exit only on a trend-confirmed opposite signal (V1-T46)
+        self.s8_candle_close = bool(s8_candle_close)
+        # Strategy_8, pt_mode="candle": entry strength gate (0 = off, V1-T47)
+        self.s8_min_score = float(s8_min_score)
         self.last_t_sig: Optional[T_SIG] = None
         self.last_sig: SIG = SIG.NOSIG
         # Strategy_6 sticky HSIG state per symbol_id (see strategy_6)
@@ -77,17 +92,21 @@ class CStrategies:
         total_trade_profits: float = 0.0,
         strategy: Optional[int] = None,
         shift: Optional[int] = None,
+        position_side: Optional[SIG] = None,
     ) -> SIG:
         """
         Full cycle: init_sig(ind) → Strategy_N(t_sig).
 
         Call once per bar after ``compute_indicators(ind)``.
+        ``position_side`` (BUY / SELL / NOSIG = flat; None = unknown, treated
+        as flat) feeds Strategy_8's entry gate.
         """
         t_sig = self.signals.init_sig(ind, shift=shift)
         self.last_t_sig = t_sig
         n = self.active if strategy is None else int(strategy)
         sig = self.run_strategy(
-            n, t_sig, total_trade_profits, symbol_id=int(getattr(ind, "symbol_id", 0) or 0)
+            n, t_sig, total_trade_profits, symbol_id=int(getattr(ind, "symbol_id", 0) or 0),
+            position_side=position_side,
         )
         t_sig.strategy_sig = sig
         t_sig.open_sig = sig
@@ -101,6 +120,7 @@ class CStrategies:
         total_trade_profits: float = 0.0,
         *,
         symbol_id: int = 0,
+        position_side: Optional[SIG] = None,
     ) -> SIG:
         dispatch = {
             1: self.strategy_1,
@@ -118,6 +138,8 @@ class CStrategies:
             return fn(t_sig)
         if n == 6:
             return fn(t_sig, total_trade_profits, symbol_id=symbol_id)
+        if n == 8:
+            return fn(t_sig, total_trade_profits, position_side=position_side)
         return fn(t_sig, total_trade_profits)
 
     # -------------------------------------------------------------- strategies
@@ -307,20 +329,34 @@ class CStrategies:
 
     Strategy_7 = strategy_7
 
-    def strategy_8(self, t_sig: T_SIG, total_trade_profits: float = 0.0) -> SIG:
+    def strategy_8(
+        self,
+        t_sig: T_SIG,
+        total_trade_profits: float = 0.0,
+        *,
+        position_side: Optional[SIG] = None,
+    ) -> SIG:
         """
-        Peak/trough structure strategy on peak_trough_sig (V1-T29/T30/T44).
+        Peak/trough strategy on peak_trough_sig (V1-T29/T30/T44/T46).
 
-          - BUY / SELL (structure regime / score)          → BUY / SELL
-          - CLOSE (swing: trend broken, no opposite structure yet)
+          - BUY / SELL                                     → BUY / SELL
+          - CLOSE (candle: bodies agree against the trend;
+            swing: trend broken, no opposite structure yet)
             or SIDEWAYS (structure / peaks: flat or conflicting) → CLOSE
-          - otherwise (warm-up, too few extrema, NOSIG)    → NOSIG (hold)
+          - otherwise (warm-up, peaks / troughs disagree, NOSIG) → NOSIG (hold)
 
-        Default pt_mode="swing" (V1-T44): the regime holds a trend through
-        pullbacks and sideways zigzags until its last swing low / high
-        breaks, and a reversal comes as an opposite signal (the executor
-        closes, the next bar re-opens) or CLOSE then a later entry.
-        pt_mode="structure" (V1-T31) / "peaks" (V1-T29) are selectable.
+        Default pt_mode="candle" (V1-T46, peak_trough_sig_v2): enters when
+        t-1's body top and bottom both beat the last five candles' (weighted)
+        in the ima14 trend direction; exits when they both lose against it
+        or on an opposite signal. pt_mode="swing" (V1-T44) / "structure"
+        (V1-T31) / "peaks" (V1-T29) are selectable.
+        CStrategies(s8_candle_close=False) drops the candle CLOSE exit
+        (hold until an opposite BUY / SELL; replay variant "S8 candle opp").
+        Entry gate (V1-T47, candle only): with no open position
+        (``position_side`` not BUY / SELL), BUY / SELL pass only when both
+        pt2 scores are >= s8_min_score (default 0.6) in that direction,
+        else NOSIG. With a position the signal passes unchanged, so a weak
+        opposite agreement still closes and a same-side one is a no-op.
 
         No state here (the swing regime lives in SanSignals). An opposite
         signal closes via the executor policy (no reversal in the same
@@ -329,13 +365,29 @@ class CStrategies:
         """
         _ = total_trade_profits
         pt = t_sig.peak_trough_sig
+        if (pt == SIG.CLOSE and not self.s8_candle_close
+                and t_sig.peak_trough_mode == "candle"):
+            return SIG.NOSIG
         if pt in (SIG.SIDEWAYS, SIG.CLOSE):
             return SIG.CLOSE
+        if (pt in (SIG.BUY, SIG.SELL) and t_sig.peak_trough_mode == "candle"
+                and self.s8_min_score > 0.0
+                and position_side not in (SIG.BUY, SIG.SELL)
+                and not self._s8_strong(t_sig, pt)):
+            return SIG.NOSIG
         if pt in (SIG.BUY, SIG.SELL):
             return pt
         return SIG.NOSIG
 
     Strategy_8 = strategy_8
+
+    def _s8_strong(self, t_sig: T_SIG, side: SIG) -> bool:
+        """Both peak_trough_sig_v2 scores >= s8_min_score toward ``side``."""
+        d = 1.0 if side == SIG.BUY else -1.0
+        p, t = t_sig.pt2_data.val1, t_sig.pt2_data.val2
+        if p != p or t != t:
+            return False
+        return min(d * p, d * t) >= self.s8_min_score - 1e-12
 
     def strategy_9(self, t_sig: T_SIG, total_trade_profits: float = 0.0) -> SIG:
         """
