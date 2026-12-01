@@ -2,7 +2,7 @@
 
 Python trading app that ports an MQ4 / cBot strategy stack onto the **cTrader Open API** (`ctrader-open-api` + Twisted). Migrate only the **current live execution path** (MQ4 `HSIG::initSIG`), not full MQ4 bloat.
 
-Authoritative product notes: **`design_v1.txt`** (blueprint: as-built architecture, signal / strategy specs, gaps G1–G24, tasks `V1-Tnn` + status board, invariants). Project structure, environment setup, env vars and how to run: **`../CLAUDE.md`**. Task requests: **`../TASKS.txt`**. `design.txt` is the historical task log (TASK 1–11) and is kept for provenance only. When docs disagree: code > `design_v1.txt` > this file > `design.txt`.
+Authoritative product notes: **`docs/design_v1.txt`** (blueprint: as-built architecture, signal / strategy specs, gaps G1–G24, tasks `V1-Tnn` + status board, invariants). Project structure, environment setup, env vars and how to run: **`CLAUDE.md`** (repo root). Task requests: **`docs/TASKS.txt`**. `design.txt` is the historical task log (TASK 1–11) and is kept for provenance only. When docs disagree: code > `design_v1.txt` > this file > `design.txt`.
 
 Reference sources (read-only):
 
@@ -43,14 +43,13 @@ capp/
   utils.py             # SanUtils + PositionPnL (pure PnL average)
   physics/             # NumPy math + series metrics (V1-T24, extrema V1-T28)
   tradelog/            # TradeLogAgent: daily trade logs, signal comparison, shadow books, ML CSV (V1-T35)
-main.py                # primary entry (active_strategy=8, --dry-run)
-main_twisted.py        # optional OHLCV HTTP (Twisted)
-main_fastapi.py        # incomplete experiment — do not use
+main.py                # only entry point (active_strategy=8; flags: see CLAUDE.md)
 basic.py               # raw SDK sketch — do not use
-_requirements.txt      # minimal app dependencies
-design_v1.txt          # authoritative blueprint
+CLAUDE.md              # structure, setup, env vars, run (repo root)
+docs/design_v1.txt     # authoritative blueprint
+docs/TASKS.txt         # user task requests
+docs/ctraderapp_flow.txt  # lifecycle call graph
 design.txt             # historical task log
-ctraderapp_flow.txt    # lifecycle call graph
 code_references/       # migration sources only
 .env                   # credentials (never commit / print)
 ```
@@ -122,7 +121,7 @@ Legacy `design.txt` tasks:
 | TASK 10 | Done | PnL wired: `fetch_position_pnls` → `SanUtils` |
 | TASK 11 | Done | Single-flight PnL, sequential reconcile → unrealized PnL, degrade to 0 on failure |
 
-`design_v1.txt` tasks (see its status board for the full list):
+`docs/design_v1.txt` tasks (see its status board for the full list):
 
 | Task | Status | Summary |
 |------|--------|---------|
@@ -224,7 +223,7 @@ python main_twisted.py            # optional: http://localhost:8080/ohlcv?symbol
 Required: `CTRADER_CLIENT_ID`, `CTRADER_CLIENT_SECRET`, `CTRADER_ACCESS_TOKEN`, `CTRADER_ACCOUNT_ID`
 Optional: `CTRADER_REFRESH_TOKEN`, `CTRADER_REDIRECT_URI`, `CTRADER_HOST` (`demo`|`live`), `CTRADER_DRY_RUN` (read by `main.py`)
 
-Loaded by `csys.ctrader_api.config.load_config()`. Full setup, run and troubleshooting: `../CLAUDE.md` (Setup and run).
+Loaded by `csys.ctrader_api.config.load_config()`. Full setup, run and troubleshooting: `CLAUDE.md` (Setup and run).
 
 ---
 
@@ -284,7 +283,7 @@ Loaded by `csys.ctrader_api.config.load_config()`. Full setup, run and troublesh
 
 ## Working rules for agents
 
-1. Read `design_v1.txt` before changing signal or execution behavior.
+1. Read `docs/design_v1.txt` before changing signal or execution behavior.
 2. When porting MQ4/cBot, align with **named functions** on the MQ4 live path.
 3. Preserve once-per-cycle indicator/signal computation.
 4. Honor single-trade / no SL-TP unless a redesign task (V1-T18/T19) says otherwise.

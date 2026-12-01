@@ -32,7 +32,7 @@ CTRADER_ACCESS_TOKEN=
 CTRADER_REFRESH_TOKEN=
 CTRADER_ACCOUNT_ID=
 
-# https://api.spotware.com/connect/tradingaccounts?access_token=lnYBTRpHzpodmk-OUPF0RuqVHEKTo_30HBKG39zf6YI
+# https://api.spotware.com/connect/tradingaccounts?access_token=<ACCESS_TOKEN>
 # https://openapi.ctrader.com/apps/21694/playground
 
 

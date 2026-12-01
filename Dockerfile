@@ -9,7 +9,7 @@
 #   /app/logs   trade logs, trades CSV, ml capture
 #   /app/state  refreshed OAuth tokens + health file
 # Build:  docker build --build-arg BOT_UID=$(id -u) -t ctrader-bot .
-# Run:    see env_setup.txt ("Docker") or compose.yaml.
+# Run:    see CLAUDE.md ("Setup and run" §7) or compose.yaml.
 
 FROM python:3.12-slim AS deps
 

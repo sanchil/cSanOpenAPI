@@ -11,16 +11,19 @@ This document is the project blueprint. Together with ../CLAUDE.md it must
 stay sufficient to bring the whole app back online from scratch and to rebuild
 any module from its contract (sections 1.1–1.13).
 
-Document ownership (2026-12-01, user decision):
-  ../CLAUDE.md   project structure, environment setup, .env / env vars, how to
-                 run, verify and troubleshoot, where the live bot runs
-  design_v1.txt  blueprint: architecture contracts, signal / strategy specs,
-                 invariants, gaps (G#), task specs + status board (V1-T#),
-                 replay results
-  ../TASKS.txt   the user's task requests (TASK N)
-  Each topic has one owner; the others point to it instead of copying. It is derived from the current codebase
-(capp/, csys/), design.txt TASK 1–11, ctraderapp_flow.txt, and comparison to
-the MQ4 / cBot references.
+It is derived from the current codebase (capp/, csys/), design.txt TASK
+1–11, ctraderapp_flow.txt, and comparison to the MQ4 / cBot references.
+
+Document ownership (2026-12-01, user decision). This file lives in docs/;
+paths below are relative to the app / repo root (claudeApp_v1/):
+  CLAUDE.md           project structure, environment setup, .env / env vars,
+                      how to run, verify and troubleshoot, where the live bot
+                      runs (repo root; ../CLAUDE.md from this file)
+  docs/design_v1.txt  blueprint: architecture contracts, signal / strategy
+                      specs, invariants, gaps (G#), task specs + status board
+                      (V1-T#), replay results
+  docs/TASKS.txt      the user's task requests (TASK N)
+  Each topic has one owner; the others point to it instead of copying.
 
 Maintenance rule: any change to indicator parameters, signal/strategy logic,
 execution policy, defaults or startup order must update the matching
@@ -70,9 +73,8 @@ Out of scope (unless a task explicitly reopens them):
 
   Setup, credentials / env vars, symbol ids, offline verification, run
   commands (local, systemd, Docker), the expected startup log and
-  troubleshooting are owned by ../CLAUDE.md, section "Setup and run (from
-  scratch)". Docker / VPS details: env_setup.txt (contains credentials; read
-  masked). This section only records the blueprint-level facts they rely on:
+  troubleshooting (including Docker / VPS) are owned by CLAUDE.md at the
+  repo root, section "Setup and run (from scratch)". This section only records the blueprint-level facts they rely on:
     - entry point main.py → capp.CTraderApp(active_strategy=8); CLI flags
       override CTRADER_* env vars, which override code defaults
     - credentials come only from .env via csys.ctrader_api.config.load_config

@@ -1,0 +1,414 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository. It lives at the **app / repo root** (`claudeApp_v1/`, mirrored as the root of the `cSanOpenAPI` git repo). All paths below are relative to this root unless they start with `../` (the workspace `~/spaces/cTrader/claude/`) or `~`.
+
+**Where each kind of information lives (one owner per topic):**
+- **`CLAUDE.md` (this file):** project structure, environment setup, credentials and env vars, how to run, verify and troubleshoot, where the bot runs, and working conventions. Update it whenever defaults, files, commands or the run location change.
+- **`docs/design_v1.txt`:** the blueprint. Architecture contracts, signal and strategy specs, invariants, gaps (G#), task specs and the status board (V1-T#), and replay results. Don't duplicate specs or results here; point to them.
+- **`docs/TASKS.txt`:** the user's task requests (TASK N). Read-only for Claude unless asked, and never copied into the other two.
+
+Since 2026-12-01 `CLAUDE.md` sits at this root and `TASKS.txt` in `docs/`. One level up, `../CLAUDE.md` is only a pointer to this file, and `../TASKS.txt` is an old, unused copy.
+
+## What this project is
+
+The goal is to port the **live execution path** of an MQ4 trading EA (and its partial C# cBot port) to Python on the **cTrader Open API**. Port the behavior, not every line. MQ4 has a lot of unused code, and only the path that starts at `HSIG::initSIG` matters. Since TASK 21 the live strategy (Strategy_8) is an intentional non-MQ4 design. Strategy_6 remains the MQ4-parity baseline.
+
+- **`docs/TASKS.txt`:** the user's numbered task list (TASK 1 … TASK 27 so far). Requests like "execute TASK N" refer to it. Task inputs and outputs it mentions (`ctrader_*.png`, resume `.docx` files, `kinetic_acceleration_sig_v3*`) live in the workspace `../`, or in `logs/` for trade screenshots and logs. Its older entries name files at their pre-2026-12-01 locations.
+- **The app:** this folder. Its folder name differs from its internal name, "grokApp_v6". The trade label is `cSanOpenAPI` (set by `CTraderApp`, overriding `OrderExecutor`'s own default `GrokApp`).
+- **MQ4 reference:** `code_references/mq4/code_base_v98.txt` (~18k lines, identical to `../code_base/mq4_code_base_v98.txt`). This is the original source and the reference for behavior. Useful anchors: `class SanStrategies`, `class SanSignals`, `class HSIG`, `HSIG::initSIG`, `class MarketMetrics`, `class Stats` (`slopeVal`, `computeStencilKinematics`), `class SanUtils` (`getTotalTradeProfits`), `class CircularBuffer`. Use grep; the file is too large to read whole.
+- **C# reference:** `code_references/cBot/` (`PhyBot.cs`, `CSignal.cs`, `CStrategies.cs`, `CStats.cs`, `CTypes.cs`, `PhysicsEngine.cs`). The concatenated version is `../code_base/cb_v1_v2.txt`.
+- **Git mirror:** `~/spaces/cTrader/cSanOpenAPI/` (`../../cSanOpenAPI` from here) is a separate **git repo with a GitHub remote** that mirrors this folder.
+  - Working branch `feature/f1`. Check `git log -1` and `git status` there before quoting commits.
+  - `CLAUDE.md` and `docs/` are part of the mirror, so sync them like code.
+  - The root `env_setup.txt` here is local only. It holds plaintext credentials and must **never** be copied into the mirror. The scrubbed version is `docs/env_setup.txt`.
+  - Check sync from `~/spaces/cTrader`:
+    ```bash
+    diff -rq claude/claudeApp_v1 cSanOpenAPI -x __pycache__ -x logs -x .env -x '.ctrader_tokens*' -x code_references -x .git -x data -x .gitignore
+    ```
+    Expect only `Only in claude/claudeApp_v1: env_setup.txt`.
+  - Copy to the mirror or commit there only when the user asks.
+
+The reference sources are read-only. This folder is not a git repo; only the mirror is.
+
+## Folder structure
+
+```text
+~/spaces/cTrader/claude/claudeApp_v1/      # THIS root: the app ("grokApp_v6"); all edits go here; the live bot runs here
+├── CLAUDE.md                              # this file (setup, run, structure)
+├── docs/
+│   ├── design_v1.txt                      # authoritative blueprint (spec, gaps, tasks, status board)
+│   ├── TASKS.txt                          # user's task list (TASK 1 … 27)
+│   ├── ctraderapp_flow.txt                # CTraderApp startup / live-loop call graph (2026-10-12)
+│   ├── env_setup.txt                      # scrubbed personal scratch notes (no credentials)
+│   └── tree.txt                           # old layout sketch
+├── main.py                                # entry point (CLI flags, see Commands)
+├── basic.py                               # incomplete experiment, not an entry point
+├── csys/                                  # SYSTEM layer (never imports capp)
+│   ├── ctypes.py                          #   re-export facade of ctrader_api/ctypes.py
+│   ├── ctrader_api/                       #   client.py (Open API + heartbeat/reconnect), execution.py (OrderExecutor),
+│   │                                      #   config.py (load_config), ctypes.py (canonical SIG/DTYPE/T_SIG/IndData), cenums.py
+│   └── cindicators/                       #   ma.py atr.py adx.py stddev.py _utils.py, snapshot.py (compute_indicators)
+├── capp/                                  # BUSINESS layer
+│   ├── ctraderapp.py                      #   CTraderApp orchestrator (lifecycle, per-bar cycle, PnL, trade log)
+│   ├── signals/                           #   signals.py (SanSignals.init_sig), body_vote.py (peak_trough_sig_v2),
+│   │                                      #   swing.py (SwingStructure), stats.py (slope_val, slope_distribution, mql_at)
+│   ├── strategies/                        #   strategies.py (CStrategies Strategy_1..9, ProfitTrail)
+│   ├── tradelog/                          #   agent.py (TradeLogAgent), journal.py (TradeJournal), ml.py (feature CSV)
+│   ├── physics/                           #   metrics.py (MarketMetrics, find_extrema, cov-det), math.py
+│   └── utils.py                           #   SanUtils (pure math)
+├── tools/                                 # offline: replay.py (variant replay, --resample, --fetch), signal_eval.py
+├── deploy/                                # ctrader-bot.service (systemd), healthcheck.py, requirements.docker.txt
+├── Dockerfile, compose.yaml, .dockerignore   # container (V1-T43); compose maps data/logs, data/state
+├── code_references/                       # read-only copies: mq4/code_base_v98.txt, cBot/*.cs (+ .csproj)
+├── logs/                                  # runtime output (UTC): trade_<day>.log, trades_<day>.csv, ml/ (if --ml-capture),
+│                                          #   bars/<sym>_M1_<from>_<to>.csv (replay data), ctrader_*.png, report_*.md
+├── AGENTS.md, design.txt                  # agent conventions; historical task log (TASK 1–11)
+├── env_setup.txt                          # LOCAL ONLY: scratch notes WITH PLAINTEXT SECRETS; never print, never sync
+├── .env                                   # credentials; never print (.ctrader_tokens.json appears here after a token refresh)
+├── _requirements.txt, requirements.txt, environment.yaml   # see Setup §1
+└── Python.gitignore
+
+Around it:
+~/spaces/cTrader/claude/                   # workspace (parent, ../)
+├── CLAUDE.md                            # pointer to claudeApp_v1/CLAUDE.md (2026-12-01)
+├── TASKS.txt                            # OLD copy, no longer used (see ./docs/TASKS.txt)
+├── code_base/                             # read-only references: mq4_code_base_v98.txt, cb_v1_v2.txt
+├── ctrader_6.png, *.docx/.pdf, kinetic_acceleration_sig_v3*   # task inputs/outputs, not code
+└── .claude/settings.local.json            # Claude Code permissions for sessions started in the workspace
+~/spaces/cTrader/cSanOpenAPI/              # git mirror of this root (GitHub remote, branch feature/f1)
+~/spaces/cTrader/code_base/                # superset of ../code_base (+ cb_v1_v1.txt, cb_cTrader_v1.txt)
+~/spaces/cTrader/{cSanBots,grokApp,TradeSpace,ctrader-algo-samples,Interface_1}, signals.py, strategies.py
+                                           # earlier/other projects; not used by this app
+```
+
+## Where the live bot runs
+
+- The live bot runs as `python main.py` with this root as cwd (no container in use). It writes to `logs/`. The account is an FxPro **demo** account. It trades USDJPY M1 only.
+- Python does not reload code, so edits take effect **only after the user restarts it**. Before saying which version is live, compare the process start time (`ps`, `/proc/<pid>`) with file modification times. Never restart or stop it yourself.
+- The host sleeps and drops the connection several times a day. Look for "host sleep / stall detected" and "Reconnected — reseeding history" in the log before judging results. `systemd-inhibit --what=sleep:idle --why="cTrader bot" python main.py` keeps it awake.
+
+## Project docs (read before changing behavior)
+
+- `docs/design_v1.txt`: the **authoritative blueprint**. It covers:
+  - the as-built architecture (§1; §1.0 and §1.2 point to this file)
+  - the signal specs (§1.7, including the exact `peak_trough_sig_v2` and swing algorithms) and the strategies (§1.8)
+  - the gaps (G1–G24) and the invariants (I1–I10)
+  - the task specs `V1-T01..T49` (§9) with a status board (§10)
+  - the "definition of done"
+
+  When a task lands, add or update its §9 entry, the §2 registry line and the §10 status line.
+- `docs/TASKS.txt`: the user's task requests.
+- `docs/ctraderapp_flow.txt`: the startup and live-loop call graph of `CTraderApp` (synced 2026-10-12; does not cover V1-T35+ logging or V1-T42 reconnects).
+- `docs/env_setup.txt`: scrubbed scratch notes (conda export commands, `.env` template). Its setup content now lives in this file.
+- `env_setup.txt` (root, local only): the same notes **with plaintext cTrader credentials** (G18; they are also in the mirror's git history). Never print it, never sync it, and warn before any commit or push that could include it.
+- `AGENTS.md`: agent conventions plus a task table and signal notes (synced through V1-T47). Prefer `docs/design_v1.txt` and the code where they disagree.
+- `design.txt`: historical task log (TASK 1–11) with the original MQ4 function signatures being ported.
+- `logs/`: daily `trade_<UTC day>.log`, `trades_<day>.csv` (real-trade journal), screenshots, `bars/` (M1 bar CSVs for replay) and analysis reports (`report_2026-11-30_strategy8_swing.md`, TASK 26).
+
+## Setup and run (from scratch)
+
+This section owns setup and run, including Docker and VPS (moved from `env_setup.txt` on 2026-12-01).
+
+**Start Claude Code from this root** (`cd ~/spaces/cTrader/claude/claudeApp_v1 && claude`) so this `CLAUDE.md` loads. A session started in the workspace `../` loads the old `../CLAUDE.md` instead, and Claude Code keeps per-folder memory, so memories saved under the workspace don't carry over automatically.
+
+### 0. Rebuild the whole project from scratch
+
+*References:* "§1"–"§7" (one digit) are the subsections of this "Setup and run" section. Dotted numbers ("§1.3", "§1.12") and "§0", "§2", "§6", "§8", "§9", "§10" written after "design_v1.txt" are sections of `docs/design_v1.txt`. In steps 4–6 every dotted number is a `docs/design_v1.txt` section.
+
+**What the documents cover and what they don't.**
+- `CLAUDE.md` gives the structure, environment and run steps.
+- `docs/design_v1.txt` gives the module contracts, signal and strategy specs, invariants and task history.
+- `docs/TASKS.txt` gives the intent behind every change.
+
+All three are in the git mirror. They don't contain the code itself, and four other inputs are needed:
+1. the reference sources (`code_references/` in the repo, and `../code_base/` outside it), needed for MQ4-parity pieces (Strategy_6, kinetic MQ4, indicators)
+2. bar data `logs/bars/*.csv` (not in git), needed to reproduce replay numbers
+3. `.env` credentials
+4. a cTrader Open API app plus a demo account
+
+Back up items 2 and 3 separately.
+
+**Path A — restore (fast, exact).** The code and the documents are in git, so restore them rather than regenerate them.
+1. Clone into the app folder:
+   ```bash
+   mkdir -p ~/spaces/cTrader/claude
+   git clone -b feature/f1 https://github.com/sanchil/cSanOpenAPI.git ~/spaces/cTrader/claude/claudeApp_v1
+   ```
+   Compare against the `docs/design_v1.txt` §10 status board, and finish any task that was never committed with Path B steps 5–6.
+2. Restore `logs/bars/*.csv` (or fetch new bars, Path B step 7) and write `.env` (§2).
+3. Continue with §1–§5 below, then step 8 of Path B.
+
+**Path B — regenerate from the documents (e.g. with Claude Code).**
+1. **Root.** Create this root with `CLAUDE.md` and `docs/` (`design_v1.txt`, `TASKS.txt`) in place, and `code_references/` (`mq4/code_base_v98.txt`, `cBot/*.cs`, from `../code_base/` or a backup).
+2. **Environment.** Create the conda env and install `deploy/requirements.docker.txt` (§1). Write that file first from the pins listed in §1.
+3. **Rules first.** Read `docs/design_v1.txt` §0 (purpose), §1.1 (two layers: `csys` never imports `capp`), §1.4 (indexing: oldest → newest, `mql_at`), §6 (invariants I1–I10), §8 (definition of done), and "Invariants and gotchas" below.
+4. **Build the system layer (`csys/`)** in this order, checking each piece with `python -c` on small series:
+   1. `ctrader_api/ctypes.py` (+ facade `csys/ctypes.py`, `cenums.py`): §1.3
+   2. `cindicators/`: §1.12 "Indicators computed" (MA types, ATR, ADX, StdDev, `snapshot.compute_indicators`)
+   3. `ctrader_api/config.py`: the env var table in §2 below
+   4. `ctrader_api/client.py`: §1.11, plus V1-T42 in §9 (heartbeat, watchdog, session rebuild, token refresh, `NotReadyError` / `ApiError`)
+   5. `ctrader_api/execution.py`: §1.9 (one position, no SL/TP, opposite closes)
+5. **Build the business layer (`capp/`)** in the same check-as-you-go way:
+   1. `signals/stats.py`, then `signals/signals.py` (`init_sig`, kinetic MQ4 / v1 / v2, slope distribution): §1.7 and V1-T25..T34
+   2. `physics/`: V1-T24, T28, T33
+   3. `signals/swing.py` and `signals/body_vote.py`: §1.7 swing and `peak_trough_sig_v2` specs (V1-T44, V1-T46)
+   4. `strategies/strategies.py` (Strategy_1..9, `ProfitTrail`, S8 gate and `s8_candle_close`): §1.8 and V1-T26/T30/T38/T46/T47
+   5. `utils.py`: §1.10
+   6. `tradelog/`: §1.12 "Trade log agent" and V1-T35/T36
+   7. `ctraderapp.py`: §1.5 per-bar pipeline and §1.6 lifecycle, V1-T39/T42/T43
+   8. `main.py`: CLI flags in "Commands"
+6. **Replay the task history.** Use the `docs/design_v1.txt` §2 registry and §10 status board as the checklist. For each DONE task, read its TASK in `docs/TASKS.txt` (the why) and its V1-T entry in §9 (the as-built spec and verification). Implement it, then run that entry's "Verified" checks.
+7. **Tools and deploy.** Build `tools/replay.py` (V1-T40/T48/T49: `--fetch`, `--resample`, variants) and `tools/signal_eval.py` (V1-T37). Then add `deploy/`, the `Dockerfile` and `compose.yaml` (§7, V1-T43). If no bar CSVs were saved, fetch them read-only:
+   ```bash
+   python tools/replay.py --fetch --symbol 4 --days 60
+   ```
+   Do this before any live bot is running, because it uses the same token.
+8. **Acceptance.**
+   1. The offline smoke test (§4 below) prints `cSanOpenAPI 2000 [4] 8 candle`.
+   2. On `logs/bars/4_M1_2026-10-05_2026-10-21.csv`, `tools/replay.py` must reproduce the recorded totals:
+      - S8 swing: 28 trades, +46.49 USD
+      - S8 candle: 1406 trades, −1145.36 USD
+      - S8 candle raw: 1820 trades, −1490.55 USD
+      - S8 candle opp: 515 trades, −369.87 USD
+
+      Any difference points to a spec deviation (`docs/design_v1.txt` §9: V1-T44/T46/T47/T49).
+   3. `--dry-run` follows the startup sequence in §5 below.
+   4. Then go live on demo.
+9. **Keep the documents current.** As code lands, record specs and results in `docs/design_v1.txt` and setup or run changes here, as the ownership note at the top says.
+
+A prompt that works for Claude Code started in a fresh root: *"Read CLAUDE.md, docs/design_v1.txt and docs/TASKS.txt. Rebuild the app following CLAUDE.md 'Setup and run' §0 Path B, one step at a time. Verify each module against its design_v1 section before moving on, and stop for my review after each layer."*
+
+### 1. Python environment (conda)
+
+The app runs in the conda env **`genai`** at `/home/azure/dev/miniconda3/envs/genai`. It currently has Python 3.12.15, Twisted 24.3.0, protobuf 3.20.1, numpy 2.5.2 and scipy 1.18.1.
+
+```bash
+conda activate genai                                   # interactive shells
+/home/azure/dev/miniconda3/envs/genai/bin/python ...   # tool shells (conda activate is unreliable there)
+```
+
+Three dependency files exist. They serve different purposes:
+
+| File | What it is | Use it for |
+|---|---|---|
+| `deploy/requirements.docker.txt` | **Tested minimal pins** for exactly what the bot imports: ctrader-open-api 0.9.2, **protobuf 3.20.1** (must stay 3.x for the SDK's `*_pb2`), Twisted 24.3.0, pyOpenSSL, service-identity, cryptography, requests, inputimeout, numpy, scipy, python-dotenv | **Recommended** for any new env or the container |
+| `_requirements.txt` | Older minimal list (ctrader_open_api, Twisted 26.4.0, numpy, scipy, python-dotenv, fastapi, uvicorn). No protobuf pin, and its Twisted version differs from the tested one | Reference only |
+| `requirements.txt` | Full `pip freeze` of the `genai` ML env, 205 lines (torch ROCm, pandas, …). Made with `pip freeze \| grep -v "@ file://"` | Rebuilding the whole `genai` env, not needed by the bot |
+| `environment.yaml` | `conda env export` of `genai` (240 lines). Stale: it still lists python 3.11.15 | `conda env create -f environment.yaml` to clone the full env |
+
+Fresh lean env (enough to run the bot and the replay), from this root:
+
+```bash
+conda create -n ctrader python=3.12 -y && conda activate ctrader
+pip install -r deploy/requirements.docker.txt
+```
+
+### 2. Credentials and environment variables (`.env`)
+
+`csys.ctrader_api.config.load_config()` loads `.env` from this root (the path is resolved from `config.py`, so it works from any cwd) with python-dotenv. Real environment variables override it, and the container passes it with `env_file`. Keep it at `chmod 600` and never commit or print it. Get the values from the cTrader Open API app (openapi.ctrader.com → app → playground for tokens) and the trading account's `accountId`. That is the ctid account id, not the account number shown in cTrader.
+
+| Variable | Required | Default | Purpose |
+|---|---|---|---|
+| `CTRADER_CLIENT_ID` | yes | – | Open API application id |
+| `CTRADER_CLIENT_SECRET` | yes | – | Open API application secret |
+| `CTRADER_ACCESS_TOKEN` | yes | – | OAuth access token (superseded by the token store once refreshed) |
+| `CTRADER_ACCOUNT_ID` | yes | – | ctid trading account id (int) |
+| `CTRADER_REFRESH_TOKEN` | recommended | – | lets the app refresh expired tokens itself (V1-T42) |
+| `CTRADER_REDIRECT_URI` | no | – | OAuth redirect (only for manual token flows) |
+| `CTRADER_HOST` | no | `demo` | `demo` or `live` endpoint (port 5035) |
+| `CTRADER_TOKEN_STORE` | no | `./.ctrader_tokens.json` (container: `/app/state/.ctrader_tokens.json`) | where refreshed tokens are persisted; keep this file |
+| `CTRADER_HEALTH_FILE` | no | unset (container: `/app/state/health.json`) | watchdog health file for the Docker HEALTHCHECK |
+| `CTRADER_DRY_RUN` | no | off | `1` = simulated orders (same as `--dry-run`) |
+| `CTRADER_LOG_LEVEL` | no | `signals` | `off` / `bar` / `signals` / `debug` (same as `--log-level`) |
+| `CTRADER_ML_CAPTURE` | no | off | `1` = per-bar feature CSV (same as `--ml-capture`) |
+| `CTRADER_PT_MODE` | no | `candle` | Strategy_8 signal: `candle` / `swing` / `structure` / `peaks` |
+| `CTRADER_PROFIT_TRAIL` | no | off | `1` = ProfitTrail over Strategy_8 |
+
+CLI flags override the env vars, which override the defaults. A missing required variable raises `ValueError: Missing required environment variable: …` at startup.
+
+### 3. Symbol ids (per broker)
+
+`fxpair_arr` in `CTraderApp.__init__` holds **broker symbol ids**. On the FxPro demo these are 1 = EURUSD and 4 = USDJPY. The current setting is `[4]`. On another broker, look them up: the startup log prints `symbol <id> <name>: digits=… pipPos=…`, or use `get_symbols`. Then edit `fxpair_arr`; it isn't a setting yet (V1-T01). The account must match `CTRADER_HOST` (demo account ↔ demo host).
+
+### 4. Verify without connecting
+
+From this root:
+
+```bash
+python -c "from csys.ctrader_api.config import CTraderConfig; from capp import CTraderApp; \
+  a=CTraderApp(CTraderConfig('x','y','z',1),active_strategy=8,dry_run=True); \
+  print(a.executor.label, a.bar_count, a.fxpair_arr, a.strategies.active, a.signals.pt_mode)"
+# expected: cSanOpenAPI 2000 [4] 8 candle
+python tools/replay.py logs/bars/4_M1_2026-10-05_2026-10-21.csv     # offline strategy check (~2 min)
+```
+
+### 5. Run
+
+From this root:
+
+```bash
+python main.py --dry-run                 # first run: signals + simulated orders, check logs/trade_<day>.log
+python main.py                           # live (real orders on the account in .env)
+systemd-inhibit --what=sleep:idle --why="cTrader bot" python main.py      # laptop: keep the host awake
+cp deploy/ctrader-bot.service ~/.config/systemd/user/ && systemctl --user enable --now ctrader-bot
+                                         # supervised (Restart=always, RestartSec=15, sleep inhibited;
+                                         # WorkingDirectory=%h/spaces/cTrader/claude/claudeApp_v1)
+loginctl enable-linger $USER             # keep the user service running after logout; logs: journalctl --user -u ctrader-bot -f
+```
+
+Healthy startup:
+- **Console:** `✅ LIVE — orders will be sent` (or `⚠️ DRY RUN`), then `Strategy_8: pt_mode=candle profit_trail=off`, then symbol, meta and history-seed lines (`✅ Loaded <k> historical bars … (capacity=2000)`) and the position reconcile.
+- **Log** (`logs/trade_<UTC day>.log`): `✅ TCP/TLS connected` → `✅ Application authenticated` → `✅ Account <id> authenticated — session ready` → `▶️  Session 1 ready — trading enabled (<n> open position(s))`.
+- **Every closed M1 bar:** `New bar closed: <time> [USDJPY] O=… ATR=… ADX=… avgPnL=… SIG=…`, the `Total Trade Profits: … Active Strategy: 8` line and the `Signals [USDJPY] Strategy_8 (active): … | Peak/Trough: … | Peak/Trough alt: …` line, plus `EXEC` / `FILL` / `TRADE` lines when it trades.
+- **In dry-run:** orders are simulated (`[EXEC] … (dry_run)`), the startup reconcile is skipped and average PnL is 0.
+
+Container and VPS setup: see §7 below.
+
+### 6. Troubleshooting
+
+- **`Missing required environment variable: …`:** `.env` is missing or incomplete.
+- **`❌ Auth failed before ready` / Open API error at startup:** bad client id/secret, an expired token with no refresh token, or an account/host mismatch. Auth failures before the first ready session are fatal and exit with code 1. Later ones retry and become fatal after 5 in a row (`MAX_AUTH_FAILURES`).
+- **`Dropping connection: host sleep / stall detected` or `no inbound data`:** expected after sleep or network drops. The app reconnects, re-authenticates, reseeds and reconciles by itself (V1-T42). Trading pauses until `Session N ready`.
+- **Far fewer than 2000 history bars (Monday morning):** the seed window spans the weekend gap, so long MAs have less warm-up (G16).
+- **No `New bar closed` lines:** the market is closed, or the live trendbar subscribe failed (look for `❌`).
+- **Existing positions not managed:** they were opened under another label (legacy `GrokApp`). Only `cSanOpenAPI` is reconciled (G21).
+
+**Run only one instance per account.** Two bots with the label `cSanOpenAPI` on the same account will both trade, so stop the laptop bot before starting a container or VPS copy.
+
+### 7. Container (Docker, V1-T43) and cloud VPS
+
+Files (all in this root):
+- `Dockerfile`: a dependency layer (python:3.12-slim plus pinned libs), then the app layer (`csys/`, `capp/`, `tools/`, `main.py`, `deploy/healthcheck.py` only, so no docs or secrets). Runs as uid `BOT_UID` (default 10001).
+- `deploy/requirements.docker.txt`: tested pins. **protobuf must stay 3.20.1.**
+- `compose.yaml`: volumes, restart policy, log rotation.
+- `.dockerignore`: keeps `.env`, tokens, logs and `env_setup.txt` out of the build context. The image contains code only; credentials come from `.env` at runtime.
+- `deploy/healthcheck.py`: the HEALTHCHECK. It reads `/app/state/health.json`.
+
+Host → container mapping:
+
+| Host (this root) | Container | Contents |
+|---|---|---|
+| `data/logs/` | `/app/logs` | `trade_<day>.log`, `trades_<day>.csv`, `ml/` |
+| `data/state/` | `/app/state` | `.ctrader_tokens.json` (refreshed tokens, keep), `health.json` |
+| `.env` | process env | `CTRADER_*` credentials and options |
+
+From this root:
+
+```bash
+mkdir -p data/logs data/state && chmod 700 data/state && chmod 600 .env
+# build with your uid so the bind mounts are writable (or: sudo chown -R 10001:10001 data/)
+
+# compose (recommended)
+BOT_UID=$(id -u) docker compose up -d --build     # build + start in background
+docker compose logs -f                            # console (also in data/logs/)
+docker compose ps                                 # STATUS shows (healthy) / (unhealthy)
+docker compose down                               # stop (SIGTERM → clean shutdown)
+docker compose up -d --build                      # redeploy after a code change
+# first run dry: CTRADER_DRY_RUN=1 in .env (or uncomment `command: ["--dry-run"]` in compose.yaml)
+
+# plain docker
+docker build --build-arg BOT_UID=$(id -u) -t ctrader-bot .
+docker run -d --name ctrader-bot --env-file .env \
+  -v "$PWD/data/logs:/app/logs" -v "$PWD/data/state:/app/state" \
+  --restart unless-stopped --init --log-opt max-size=10m --log-opt max-file=5 \
+  ctrader-bot                                     # append args: ctrader-bot --dry-run --log-level debug
+docker logs -f ctrader-bot ; docker stop ctrader-bot && docker rm ctrader-bot
+
+# health
+docker inspect --format '{{.State.Health.Status}}' ctrader-bot
+docker inspect --format '{{range .State.Health.Log}}{{.Output}}{{end}}' ctrader-bot
+cat data/state/health.json
+```
+
+The container turns **unhealthy** when the health file is more than 60 s old (event loop stuck), on a fatal auth error, or after being disconnected for more than 5 minutes. Short drops heal in-app (V1-T42). A fatal auth error exits 1, and `restart` brings the container back. Plain docker doesn't restart an unhealthy container on its own, so add autoheal or an external monitor.
+
+Cloud VPS notes:
+- **One instance per account.** Stop the laptop bot first.
+- **Size:** 1 vCPU / 1 GB RAM is enough (image ≈ 540 MB, process < 300 MB). Add swap on 512 MB machines.
+- **Region:** near the broker (cTrader/FxPro: London / EU). The endpoint is `demo|live.ctraderapi.com:5035`.
+- **Network:** outbound only (TCP 5035, 443 for image pulls). Inbound only SSH, key-based (`ufw allow OpenSSH; ufw enable`).
+- **Time:** keep NTP on (`timedatectl set-ntp true` or chrony). The container runs in UTC.
+- **Secrets:** copy `.env` over SSH (`scp`), `chmod 600`, never commit it. Keep `data/state/`. If it's lost, the bot falls back to the `.env` tokens, which a refresh may have rotated; paste fresh tokens if so.
+- **Boot:** `sudo systemctl enable docker`. `restart: unless-stopped` brings the bot back after a reboot.
+- **Updates:** use unattended-upgrades for the OS. Redeploy the bot with `git pull && docker compose up -d --build` (the mirror repo root is this root).
+- **Disk:** `data/logs` rotates daily but is never pruned. Docker logs are capped at 10 MB × 5. Prune old logs and run `docker image prune` now and then.
+- **Monitoring:** `willfarrell/autoheal`, or an uptime check on `docker compose ps`. Back up `data/state/` and `data/logs/`.
+- **No host sleep on a VPS,** so `systemd-inhibit` and `deploy/ctrader-bot.service` are only for the laptop.
+
+## Commands
+
+Run everything from this root. Imports are top-level `csys` / `capp` and there is no package install. Python 3.11+ (the `genai` env has 3.12). Setup is covered in the section above.
+
+In this tool shell `conda activate` is unreliable, so call the env's interpreter directly: `/home/azure/dev/miniconda3/envs/genai/bin/python` (the base `python` lacks `ctrader_open_api`).
+
+```bash
+pip install -r deploy/requirements.docker.txt   # tested minimal pins (see Setup); _requirements.txt is older, no protobuf pin
+python main.py                          # live trading app (connects to cTrader and places real orders)
+python main.py --dry-run                # orders simulated (or CTRADER_DRY_RUN=1 in env/.env)
+python main.py --log-level debug        # off | bar | signals (default) | debug (debug also logs every T_SIG field, e.g. pt2_data scores)
+python main.py --ml-capture             # per-bar feature rows → logs/ml/features_<day>.csv
+python main.py --pt-mode swing          # Strategy_8 signal: candle (default) | swing | structure | peaks  (env CTRADER_PT_MODE)
+python main.py --profit-trail           # ATR ProfitTrail over Strategy_8 (default off; env CTRADER_PROFIT_TRAIL=1)
+
+# Offline replay (no orders; reads local bar CSVs)
+python tools/replay.py logs/bars/4_M1_2026-10-05_2026-10-21.csv                          # M1, all variants (~2 min)
+python tools/replay.py logs/bars/4_M1_*.csv --resample 5 --warm 600                       # M5 built from M1 (M15: --resample 15 --warm 520)
+python tools/replay.py logs/bars/*.csv --window 2026-10-20T01:00 2026-10-20T05:30         # mark-to-market detail for a window
+python tools/replay.py --fetch --symbol 4 --days 60                                       # read-only M1 download; connects with the live token, so ask first
+python tools/signal_eval.py ...                                                            # forward-return evaluation of logged signals (V1-T37)
+```
+
+Strategy_8 settings that have no CLI flag yet are set only through the `CStrategies` constructor: `s8_min_score` (entry gate, default 0.6) and `s8_candle_close` (default True; False = exit only on an opposite signal). The same goes for `SanSignals(pt2_trend_ma=14, pt2_lookback=5, pt2_decay=0.75)`. Timeframe (M1) and ProfitTrail size (3/2 ATR) are not settings either. Replay variants cover them.
+
+Container (V1-T43): `BOT_UID=$(id -u) docker compose up -d --build` from this root. Full steps and VPS notes: Setup and run §7 above.
+
+`requirements.txt` is a full `pip freeze` of a large ML environment (torch, etc.) and is not the app's minimal set. `basic.py` is an incomplete experiment, so don't treat it as an entry point.
+
+There is **no test suite or linter**. Check pure functions (indicators, signals, stats, utils, physics) directly with `python -c` using small series, and check signal or strategy changes with `tools/replay.py`. Check order logic with `OrderExecutor(..., dry_run=True)`. Smoke-test construction with `CTraderApp(CTraderConfig('x','y','z',1), active_strategy=8, dry_run=True)` (no network). Running `main.py` connects to a real account, so don't run it unless the user asks. `.env` provides the credentials listed in Setup §2, loaded by `csys.ctrader_api.config.load_config()`. Never print its contents.
+
+## Architecture
+
+There are two layers with a strict dependency rule: **`capp` may import `csys`, and `csys` must never import `capp`.**
+
+- `csys/` (system): `ctrader_api/client.py` `CTraderOpenAPI` is the protobuf client built on Twisted Deferreds, with heartbeat, watchdog, reconnect and token refresh (V1-T42). `ctrader_api/execution.py` `OrderExecutor` holds the order policy (`position_side(sid)`). `ctrader_api/config.py` loads settings. `ctrader_api/ctypes.py` holds the **canonical** types `SIG`, `DTYPE`, `T_SIG`, `IndData`, `SymbolMeta`, `decode_trendbar`. `csys/ctypes.py` is only a re-export facade. `cindicators/` holds pure MA/ATR/ADX/StdDev functions plus `snapshot.compute_indicators`, which fills an `IndData`. Never add another types module under `capp`.
+- `capp/` (business):
+  - `ctraderapp.py` `CTraderApp` is the orchestrator (~1100 lines). Defaults: `pt_mode="candle"`, `profit_trail=False`.
+  - `signals/`: `signals.py` `SanSignals.init_sig` builds a `T_SIG` (kinetic MQ4/v1/v2, slope distribution, peak/trough). `body_vote.py` is `peak_trough_sig_v2`. `swing.py` is `SwingStructure`. `stats.py` has `slope_val`, `slope_distribution`, `compute_stencil_kinematics`, `mql_at`.
+  - `strategies/strategies.py`: `CStrategies.evaluate` with Strategy_1..9, plus `ProfitTrail`.
+  - `tradelog/`: `agent.py` `TradeLogAgent` (daily log files, levels, signal comparison line, shadow paper books), `journal.py` `TradeJournal` (real fills, slippage, costs, MFE/MAE, exit reason → `trades_<day>.csv`), `ml.py` (feature CSV).
+  - `utils.py`: `SanUtils.get_total_trade_profits` (pure math only).
+  - `physics/`: NumPy/SciPy helpers: `metrics.py` (MarketMetrics port V1-T33, `find_extrema`, `covariance_matrix_determinant`) and `math.py`.
+- `tools/`: `replay.py` (offline variant replay, `--resample`), `signal_eval.py`.
+
+**Strategy_8 (live default, not MQ4)** reads `T_SIG.peak_trough_sig`, chosen by `pt_mode`:
+- `candle` (default) = `peak_trough_sig_v2` in `body_vote.py`
+- `swing` = `SwingStructure`
+- `structure` / `peaks` are older modes
+
+It has a 0.6 entry gate when flat (`s8_min_score`) and needs `position_side` passed into `evaluate`. Exact algorithms: `docs/design_v1.txt` §1.7 / §1.8. Replay results and open problems: V1-T44..T49, G23, G24.
+
+**Per-bar pipeline** (`CTraderApp._finish_signal_cycle`): `compute_indicators(ind)` → (live only) `fetch_position_pnls()` → `CStrategies.evaluate(ind, total_trade_profits, position_side)` (`init_sig` → `Strategy_N` → `SIG`) → optional `ProfitTrail` → `OrderExecutor.handle_signal` → `_sync_position_state` → `TradeLogAgent.on_cycle`. Indicators and signals are computed **once per bar**. The rest of the cycle only reads `IndData` / `T_SIG`. The history seed runs with `execute=False`, and orders go out only after `_hist_ready`.
+
+**Lifecycle:** auth → `on_init` → subscribe spots → symbols → `get_symbols_by_id` (SymbolMeta) → `init_ind_data` seeds trendbars for each symbol → reconcile positions → subscribe live trendbars → `on_message` loop. A new bar is detected when the live trendbar minute rolls. A bar gap (host sleep) reloads history (V1-T39). Spot mid-price synthetic bars are the fallback until live trendbars flow.
+
+## Invariants and gotchas
+
+- **Series indexing:** `IndData` deques run oldest → newest (`[-1]` is newest). MQ4/cBot `shift` counts from the other end (0 = newest). Always convert with `mql_at` / `mql_index`. Live analysis uses shift=1, the last closed bar. `[-1]` is the forming bar and is never used by signals.
+- **Execution policy:** at most one position per symbol under the trade label, with no pyramiding and **no SL/TP**. A BUY/SELL while flat opens a position. The same side is a no-op. An **opposite signal only closes**, with no reversal in the same cycle. CLOSE closes. Changing any of this requires an explicit redesign task (V1-T18/T19). Exits are therefore signal-driven only: no stop-loss, take-profit, time or PnL exit for Strategy_8.
+- **Async:** the trading path uses Twisted Deferreds, never asyncio. The PnL fetch is single-flight (`reconcile` then `get_unrealized_pnl` in sequence, and concurrent symbols join one in-flight Deferred). Joiner Deferreds must not chain onto the master (`_share_pnl_result`). On failure the average PnL degrades to 0. Network calls belong in `CTraderApp`, never in `utils.py`.
+- **Connection health (V1-T42):**
+  - Every TCP connect rebuilds the whole session (auth → `on_init` → resubscribe → reseed → reconcile). Treat `on_init` as re-entrant and gate its callbacks with the session number (`_stale(gen)`).
+  - `api.send()` fails with `NotReadyError` before auth and raises `ApiError` on `ProtoOAErrorRes`. Handle errbacks and never treat an error reply as data.
+  - Trading (`_hist_ready`) is off from disconnect until reconcile succeeds.
+  - Refreshed tokens live in `.ctrader_tokens.json` (this root). Like `.env`, never print it.
+  - A second connection (e.g. `replay.py --fetch`) uses the same token and can refresh it, so ask before running one while the bot is live.
+- Protobuf fields like `symbolId` can come back as repeated containers. Coerce them to `int` before using them as dict keys. The SDK also forwards every RPC response and event to `on_message`, so `on_tick` only handles `ProtoOASpotEvent` (`is_spot_event`); keep that gate in any new handler (V1-T03, partial).
+- `IndData.period` is in **seconds** (M1 → 60), via `period_seconds()`.
+- **Hardcoded defaults** (not yet config-driven, V1-T01):
+  - `fxpair_arr=[4]` (USDJPY only; `[1, 4]` with EURUSD is commented out in `ctraderapp.py`)
+  - M1, 2000-bar capacity/seed (`DEFAULT_HISTORY_BARS`), 10000 volume
+  - Strategy 8: `pt_mode="candle"`, `s8_min_score=0.6`, `s8_candle_close=True`, ProfitTrail off
+  - `decel_profit_close_threshold=2.0` (Strategy_7), `mq4_profit_close_threshold=2.0` (Strategy_6), `profit_close_threshold=4.0` (Strategy_2..5)
+- **Log times:** `trade_*.log` and `trades_*.csv` are in UTC. The user's cTrader screenshots are in UTC-5.
+- **Judging strategies:** use `tools/replay.py` over many days with costs (0.3 pip spread + 0.70 USD per round turn ≈ 1.4 pips on 10k USDJPY), not one day of live P&L. Report gross pips, trade count and net USD.
+- Style: `from __future__ import annotations`, dataclasses and type hints, snake_case with camelCase aliases kept for MQ4 parity (`fastSlowSIG`, `slopeVal`). Logs use ✅/❌/⚠️ prefixes. Document any intentional deviation from MQ4/cBot in the module docstring.

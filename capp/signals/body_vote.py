@@ -30,7 +30,7 @@ Output:
     sides agree against the trend                      → CLOSE  (counter-trend
                                                          push: exit, no entry)
 
-Corrections to the TASK 27 draft (see design_v1.txt V1-T46):
+Corrections to the TASK 27 draft (see docs/design_v1.txt V1-T46):
 - The upward and downward blocks give identical votes (higher → BUY, lower →
   SELL in both), so the trend cannot change the vote. Its job here is a
   gate: an agreed vote is only traded in the trend's direction.

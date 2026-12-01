@@ -1,0 +1,686 @@
+# Paths are relative to the app / repo root (claudeApp_v1/, the cSanOpenAPI repo root);
+# ../ is the workspace ~/spaces/cTrader/claude/. Layout and setup: CLAUDE.md. Blueprint: docs/design_v1.txt.
+
+TASK 1:
+
+Read the mq4_code_base_v98.txt and cb_v1_v2.txt code base. mq4 is the original code base and c# code was in process of getting ported from mq4 to c#.
+Now the the objective is to use cTrader openapi to port all of the mq4 functionality to python code.
+
+open api lacks many of mq4 built in indicators. luckily it needs only a handful of indicator (simple, exponential, smoothening moving averages), standard deviation (cp, op) or just about any series of data. So on so forth. It also needs support for some datastructures such class CircularBuffer.
+
+the code in claudeApp_v1 folder is an attempt to create a layered approach towards mq4_code_base in function and not an exact replica. mq4 lacks built in support for advanced statistical calculations and various other ML libraries.
+
+Read both the code base files and evaluate the app in claudeApp_v1. This task is plan task mode for creation of memory for execution of future tasks.
+
+TASK 2: 
+
+Please keep docs/design_v1.txt updated as an app design blue print so that the entire app may brought back up online
+on the basis of docs/design_v1.txt.
+
+TASK 3:
+
+
+Evaluation of kinetic_acceleration_sig:
+
+The Python port matches MQ4 SanSignals::kineticAccelerationSIG (line 3537) exactly. So everything below is about the design itself, not about translation errors.
+
+What it actually computes
+The inputs are slopes of ima240 in pips per bar: f over 5 bars and s over 21 bars (slope_val, SLOPE_DENOM=5/21). The ratio is r = (f − s)/s = f/s − 1, so every gate is really a test on f/s:
+
+Condition	f/s	Output
+|s| ≤ 0.015	n/a	CLOSE (flat filter)
+r ≥ −0.05	≥ 0.95	BUY or SELL, by the sign of s
+r < close_limit	< 0.94 (base), < 0.80 (slope30)	CLOSE
+between the two	0.94–0.95	NOSIG (hold)
+Where it matches your intent
+Convexity relative to the trend is handled correctly. Dividing by s makes the test direction-relative. For a BUY, f > s means the curve is convex seen from below. For a SELL it means the curve is accelerating downward. One formula covers both sides.
+Opposite-sign slopes can't trigger an entry. f/s ≥ 0.95 requires f and s to have the same sign. A reversal or a zero fast slope gives r ≤ −1, which is CLOSE.
+Flat markets produce CLOSE, so the signal itself never enters a flat market.
+Where it diverges from your intent
+Entries are allowed on concave curves. The open gate is f/s ≥ 0.95, so a curve that is already decelerating by up to 5% still gives BUY. A flat account can therefore enter a trend that is already rolling over. "Only enter when convex" would need the open limit at or above 0.
+
+There is almost no room for concavity on the base signal. The open limit is −0.05 and the close limit is −0.06, so the hold band is 1 percentage point wide. A decline of just over 6% in the 5-bar slope relative to the 21-bar slope triggers CLOSE (probe: f=0.187, s=0.20 → CLOSE). That is not "a reasonable concavity". Combined with point 1, entering and holding use the same condition, so the signal will chatter between BUY and CLOSE around f/s ≈ 0.94–0.95. Slope30's band (−0.05 to −0.20) is much more reasonable.
+
+The ratio becomes unstable just above the flat filter. When s sits just over 0.015, tiny changes in f swing the ratio across both gates. With s=0.016, f=0.0165 gives BUY and f=0.0149 gives CLOSE, a difference of 0.0016 pips per bar.
+
+The flat filter uses a fixed pip threshold. 0.015 pips per bar on an MA240 is about 0.3 pips over 21 bars. It applies the same cutoff to every symbol (fxpair_arr=[1,4]) and ignores volatility. A low-volatility pair and a JPY cross get identical treatment. Dividing s by ATR (which T_SIG already has) would make "flat" mean the same thing on every symbol.
+
+The flat filter ignores a surging fast slope. If |s| ≤ 0.015, the output is CLOSE even when f is large (probe: f=0.30 → CLOSE). That blocks breakouts that start from a range. It is consistent with your "trending only" rule, but it is a choice to make knowingly.
+
+Minor: the abs_slow < 1e-6 guard is dead code whenever trade_zone_check ≥ 1e-6. Also, r exactly at −0.05 drops to NOSIG because of float error (0.19/0.20 − 1 = −0.05000000000000002).
+
+The bigger issue is in Strategy_6, not the signal
+Your intent says flat markets should close existing trades. Strategy_6 (strategies.py:226) only acts on base_slope_sig == CLOSE when the average PnL is at least 2.0. Otherwise no branch matches and the sticky state keeps the previous BUY or SELL.
+
+The result: in a flat or decelerating market, profitable trades close and losing trades are held until base produces a new direction. That reverses the "prune losses on flat" note in the MQ4 comments ("definitely close trades on flat. That must be prune all losses"). This is faithful to MQ4, but it is probably the biggest gap between the code and what you described.
+
+Suggested direction (not applied)
+Separate entry from hold. Use open_limit ≥ 0 (convex only) and keep close_limit around −0.15 to −0.30. NOSIG already means "hold" downstream, so the signal doesn't need to know about positions to get this hysteresis.
+Make the flat check volatility-relative, for example |s|/ATR, and give it its own hysteresis.
+Split CLOSE into two reasons in the strategy: a flat-market CLOSE that always closes, and a deceleration CLOSE that is gated by profit. Today one CLOSE value carries both meanings, which is why Strategy_6 can't tell them apart.
+All of these change MQ4 behavior, so under CLAUDE.md they need a design task in docs/design_v1.txt (V1-T18/T19 cover the execution-policy side). I can draft that task and a variant behind a flag so you can compare it with the baseline.
+
+Fix: kinetic_acceleration_sig to -> kinetic_acceleration_sig_v1
+Create a cleaner Strategy_7 and apply it. Change from Strategy_6 to Strategy_7
+
+
+
+TASK 4:
+
+Read the following review and recommendation and improve kinetic_acceleration_sig_v1.
+
+Review:
+
+Remaining weaknesses in v1
+The ratio f/s - 1 is unstable when s is small. Just above the 0.02 ATR/bar gate, a small noise in f swings the ratio by ±1, so the -0.20 exit and 0 entry become noise-dominated in weak trends. A fix is to measure acceleration in ATR units instead of as a ratio:
+python
+  d = 1.0 if slow_slope > 0 else -1.0
+  acc = d * (fast_slope - slow_slope) / atr_pips   # ATR/bar, signed by trend direction
+  if acc >= open_acc and fast_slope * slow_slope > 0: ...
+  if acc < -close_acc or fast_slope * slow_slope <= 0: ...
+
+This has no division by a near-zero denominator, and the thresholds mean the same thing at every slope magnitude.
+
+The “hysteresis” is really a dead band. The function is stateless, so it only behaves like hysteresis if the caller treats NOSIG as “keep the current state”. Real hysteresis needs the previous regime passed in.
+Entry at exactly ratio >= 0 is a knife-edge. In a steady trend, f ≈ s, so the signal will flicker between BUY and NOSIG. That’s harmless if the caller holds on NOSIG, but a small positive margin (e.g. +0.05) would make entries more deliberate.
+The fast and slow windows (5 and 21) overlap heavily, so f - s is essentially a smoothed second derivative of the SMA. That’s fine, but SMA lag (about (n-1)/2 bars) means every signal arrives late. No gating logic can fix that.
+Minor performance point: any(math.isnan(x) for x in ...) builds a generator on every call. In a million-bar backtest, fast_slope != fast_slope or ... is noticeably faster, or you can vectorize the whole thing in numpy.
+
+Recommendation:
+
+Keep v1’s structure (ATR-normalized flat band, separate SIDEWAYS, convex entry, wide hold band) and consider swapping the ratio for an ATR-normalized difference. Since all the thresholds are untuned, I’d compare the two versions in a walk-forward backtest on signals per 1000 bars, whipsaw rate (BUY→CLOSE within N bars), and average trade expectancy, before trusting either.
+
+TASK 5: 
+
+Let's evaluate the following and add the following to metrics.
+The signals in signal layer can then make use of it later.
+
+Also in consideration is scipy.signal.find_peaks and scipy.signal.peak_prominences, peak_widths.
+
+The idea is to find maxima and minima within a series of data. The maxima and minima act as support resistances for buy and sell. 
+Maxima for buy and minima for sell if I am not mistaken. This is just a helper function. It will not
+directly create an impact unless we use it in a signal generator and then in a strategy.
+
+It can be used by a new signal which outs BUY if is creating higher peaks, flat its latest peak equaled previous peak
+and sell it is making lower peaks. Ofcourse each peak is actually a zone and not an actual value point.
+
+First lets evaluate and then add the following method. The peak and trough signal generator can then have a choice of
+find_extrema or an existing library to use.
+
+import numpy as np
+
+def find_extrema(series, order=1, pip_size=None):
+    """Local maxima/minima: a bar must be strictly higher (lower) than the
+    `order` distinct-valued neighbours on each side. Flat plateaus are
+    collapsed first and reported at their leftmost bar."""
+    if order < 1:
+        raise ValueError("order must be >= 1")
+    data = np.asarray(series, dtype=float)
+    if data.ndim != 1:
+        raise ValueError("expected 1D input")
+
+    # Collapse runs of equal values; pos maps compressed -> original index
+    keep = np.r_[True, data[1:] != data[:-1]]
+    pos = np.flatnonzero(keep)
+    d = data[pos]
+    m = len(d)
+    if m < 2 * order + 1:
+        return [], []
+
+    s, e = order, m - order
+    c = d[s:e]
+    is_max = np.ones(len(c), dtype=bool)
+    is_min = np.ones(len(c), dtype=bool)
+    for k in range(1, order + 1):
+        left, right = d[s - k:e - k], d[s + k:e + k]
+        is_max &= (c > left) & (c > right)
+        is_min &= (c < left) & (c < right)
+
+    scale = 1.0 if pip_size is None else 1.0 / pip_size
+    base = 0.0 if pip_size is None else data[0]
+
+    def out(mask):
+        orig = pos[np.flatnonzero(mask) + s]
+        return [(int(i), float((data[i] - base) * scale)) for i in orig]
+
+    return out(is_max), out(is_min)
+
+
+
+TASK 6: 
+
+Create the peak/trough signal generator using find_extrema
+
+TASK 7:
+
+ Create Strategy_8 using peak_trough_sig and activate it.
+
+TASK 8: 
+
+Rework the Peaks and trough sig. Both peaks and trough are equally important.
+peaks and trough must be lower ..lower peaks and lower troughs for a sell
+higher peaks and higher troughs for a buy.
+if peaks are lower and trough are flat or sideways then sell
+if peaks are flat and troughs are higher then buy
+
+Evaluate the logic above and make appropriate corrections if the logic is flawed or faulty.
+
+TASK 9:
+
+Comparing both these 2 signals, peaks and trough with kinematic v1 it appears that kinematic v1 
+is far more  conservative and very slow in picking up signals. It does not give you losses which 
+is a positive. The peak and trough is far more proactive and appears to be quick to get in and get 
+out of the market. Often times I do take a comparison of one or more signals which is why I also have 
+a fuse SIG. But in my honest opinion keeping it single and simple always wins and and 
+keeping a strategy as simple as possible is its core strength.
+
+The kinematic signal is based on a very core simple premise that on slower signals is a sum total of 
+all the faster signals before it. So the behaviour of all the faster signal is imprinted on it any ways.
+
+Kinematic specifically looks at the tail end of the slope and tries to measure the current energy 
+of the market via the current small or fast slope and compares it with historical slopes.
+
+Can this logic of kinematic v1 be somehow improved without complicating a simple premise?
+
+Following is proposed version. Please review and improve it. Note it does perform well enough currently
+but is quite conservative and misses the bus more often than not.
+
+If need be make improvements to the new version and add it.
+
+```python
+
+# proposed improvement for kinematic v1, for faster entries and quicker exits without
+# compromising the core simplicity of the algorithm
+
+KIN_V2_FLAT  = 0.02   # ATR/bar: below this a slope has "no energy"
+KIN_V2_OPEN  = 0.01   # tail must beat history by this much to enter
+KIN_V2_CLOSE = -0.03  # tail slower than history by this much → CLOSE
+
+@staticmethod
+def kinetic_acceleration_sig_v2(fast_slope, slow_slope, atr_pips,
+                                n_fast=SLOPE_DENOM, n_slow=SLOPE_DENOM_WIDE, *,
+                                flat=KIN_V2_FLAT, open_=KIN_V2_OPEN, close_=KIN_V2_CLOSE) -> SIG:
+    if any(math.isnan(x) for x in (fast_slope, slow_slope, atr_pips)) or atr_pips <= 0.0:
+        return SIG.NOSIG
+    old = (n_slow * slow_slope - n_fast * fast_slope) / (n_slow - n_fast)  # history before the tail
+    f, o = fast_slope / atr_pips, old / atr_pips                           # ATR per bar
+
+    if abs(f) < flat:                       # tail has no energy
+        return SIG.SIDEWAYS if abs(o) < flat else SIG.CLOSE  # dead market vs stalled after a move
+    d = 1.0 if f > 0 else -1.0
+    accel = d * (f - o)                     # |f|-|o| if same direction, |f|+|o| if tail flipped
+    if accel >= open_:
+        return SIG.BUY if d > 0 else SIG.SELL
+    if accel <= close_:
+        return SIG.CLOSE
+    return SIG.NOSIG                        # steady trend: hold
+```
+
+
+TASK 10: 
+Import MarketMetrics.mqh and class MarketMetrics into metrics.py. Refer code_references/mq4/code_base_v98.txt (= ../code_base/mq4_code_base_v98.txt)
+
+MarketMetrics class contains a lot of unit truths of market that may be resusable. Import all the useful and 
+beneficial metrics into metrics.py. Some may be redundant and so may not be imported
+
+Use math and scipy libraries to simplify tasks. MetaTrader lacks builtin math and algebra libraries and 
+so had to invent a lot of math and stats for its use. Python may use its powerful libraries instead.
+
+These metrics are reusable atomic truths relating to markets and generally useful across but mainly in signals and
+strategies. The import should not impact any of the current functionality.
+
+
+TASK 11: 
+A new signal based on the distribution of slope values.
+- Let's say we have a seq of 20 candles. 20 candles will generate 19 slope values 
+- These 19 slope values can be placed in say 5 buckets (count of buckets proportional to the number of candles or sequences)
+- If the distribution of slopes of a series has a left skew then its a buy and right skew then it is likely a sell.
+- Normal is distribution is a no trade or maybe nosig or maybe exit trade (or maybe simply nosig and do nothing)
+- Extremly high peaked kurtosis market is to be generally avoided to prevent entering a whipsaw trades.
+ 
+Please evaluate the idea of the distribution and signal based on the distribution shape. 
+
+If the idea is a good one then proceed to generate a new signal. 
+Add it to T_SIG data strutucture as a ready to use signal in any strategy that desires to use it.
+However do not create a new strategy as of yet just a signal and init it in t_sig
+
+
+TASK 12: 
+
+Create a logging agent that creates a new log file each day or rotatabable based on a specified time period.
+Default being start and end of a day.
+Should take in a bunch of trade signals to compare performance. For instance peak_trough_sig, slope ditribution 
+or a set of strategies (Strategy_7, Strategy_8 ... etc)
+The logging agent should be switchable and log various details depending on a few log levels.
+Create it in a separate layer perhaps capp because it will be configurable and extensible
+The same agent or an extension should be able to capture data for ML algorithms next.
+
+Log lines to capture for now:
+Total Trade Profits: 3.01 Active Strategy: 8 
+Strategy 8: Peak/Trough Signal: BUY, Strategy 7 Signal: NOSIG, Slope Distribution Signal: NOSIG
+New bar closed: (needs close time date-time here) [USDJPY] O=157.91200 H=157.91200 L=157.89500 C=157.89500 V=150 ATR=0.02819 ADX=19.56 avgPnL=3.01 SIG=BUY
+
+Please let me know if there are other bits and pieces of information that can be used to capture for perfomance analysis
+
+TASK 13:
+
+use plan mode. make no changes
+
+Following is a critque from another reading for the three main signals
+- kinetic v2
+- peak  trough
+- slope dist
+Go over it review the critique and let me know if you need to make any adjustments.
+
+#####################################################################
+Those results fit the design: v2's entries and exits improve because the signal now reads the tail against the history instead of against itself.
+
+## kinetic v2
+
+- **The algebra holds.** `f - old = n_slow/(n_slow-n_fast)·(f - s)`, so `accel` is just `(f - s)` scaled by 21/16 ≈ 1.31. That is a feature, since it means v2 is v1's premise without the ratio blow-up. It also means `open_` and `close_` are in the same units as the slope difference, so you can tune them directly.
+- **The stall/flat band** is the right fix for chatter. Two bands plus the history check separate "dead market" from "stalled after a move".
+- **Watch for pullbacks in strong trends.** If `o` is +0.3 ATR/bar and a pullback drives `f` to -0.05, then `d = -1` and `accel` is about 0.35, which gives SELL. That is correct at a real reversal and wrong at a shallow dip. When you review live trades, look at SELLs that fire right after a run and see how often price resumes. If it's frequent, add a guard on flips (for example `|f| >= 0.25·|o|`, or the same flipped reading on two consecutive bars) rather than a new signal.
+- **The MA choice matters more than the gates,** as your docstring says. Whichever period `kin_v2_period` points to sets your entry speed.
+
+## peak_trough_sig
+
+- **Delay.** Extrema confirm `order` bars late. The close-break override handles the fast case, but only for breaks beyond the last confirmed extremum. A slow roll-over still waits for confirmation.
+- **Zone.** Make sure `zone` is volatility-scaled (a fraction of ATR). A fixed pip zone behaves very differently across sessions.
+- **Stale extrema.** `maxima[-1]` can be far in the past in a long trend, so a break of it is weaker evidence. Cap the age of the extremum you compare against, or log how old it is.
+
+## slope_distribution_sig
+
+- **Overlapping slopes.** Consecutive n-bar slopes overlap by n-1 bars, so 59 slopes with 3-bar spans carry roughly 20 independent observations, not 59. Your noise-rate argument for 59 over 19 is weaker than the synthetic test suggests. Check the false-signal rate again with the real overlap structure, or use non-overlapping spans.
+- **No magnitude floor on the median.** `median > 0.0` passes on noise-level medians. A floor in ATR per bar, like kinematic's `flat`, would stop skew in a dead market from firing.
+- **Low activity is expected.** It needs both a skew threshold and a median sign agreeing, so it will fire rarely. I'd log `kelly`, `upper`, `lower` and `median` on every bar and look at their distributions after a week or two. That lets you pick `skew_th` from the data (say, a given percentile of |kelly|) instead of guessing.
+- **Use it as a gate.** It is scale-free, so it works well as a veto: `NOTRADE` from the whipsaw check can suppress entries from the other two without adding weights.
+
+## Evaluating without a big sample
+
+Live-only observation will mislead you at low trade counts. A cheap fix is to log every bar's output from all three signals along with the next 5, 15 and 30 bar returns in ATR units. Then compare each signal's average forward return when it says BUY/SELL against the baseline, and measure how often each signal is wrong in its first 5 bars. That gives you hundreds of samples per signal per week, instead of the dozens of closed trades.
+
+I can write the logger and a small comparison script if you want.
+
+
+TASK 14:
+
+Read the files in logs folder. A screenshot, a log file and a trades csv file containing the trades. Evaluate the
+performance of Strategy_8 and peaks and trough signal.
+Do so in plan mode and make no changes.
+
+
+TASK 15:
+
+Read the files in logs folder. A screenshot logs/ctrader_3.png, a log file and a trades csv file containing the trades. Evaluate the
+performance of Strategy_8 and peaks and trough signal.
+Do so in plan mode and make no changes.
+Why did Strategy_8 miss out on so much profit. It made a correct entry byut missed out big time on the exit.
+
+TASK 16:
+
+Read the files in logs folder. A screenshot ctrader_4.png, a log file and a trades csv file containing the trades. 
+Evaluate theperformance of Strategy_8 and peaks and trough signal and compare it with the performance of strategy_7
+Do so in plan mode and make no changes.
+Why did Strategy_8 was not able to pick up a huge slide down and completely missed out the opportunity. 
+The earlier version of this strategy was very profitable. I think the performance degraded drastically after 
+the previous take profit or stop loss setup. Can we revert back to the simpler version of this signal and 
+check out its performance.
+
+TASK 17:
+
+Please switch back to oct 19 code, structure (peaks+trough) + trail. 
+Let me also know if you are making changes in claude/claudeApp_v1 only. Use cSanOpenAPI only for reference
+
+TASK 18:
+
+One of the reasons for strategy failures is that the code has no 
+health check heartbeat check, reauth and reconnect layers for network health.
+
+Implement a heartbeat, reauth and reconnect to keep the connection alive. 
+
+Please read the report below for guidance
+
+########################################################################################
+Report
+########################################################################################
+Yes, but keep expectations realistic: no connection can be made permanent. The goal is to detect drops quickly, and rebuild the session fully and automatically every time.
+
+## 1. Heartbeats
+
+The cTrader Open API expects you to send `ProtoHeartbeatEvent` (payloadType 51) roughly every 10 seconds. Without it, idle connections get closed server-side or silently killed by a NAT or router. Check whether your `ctrader-open-api` version sends these for you. I believe the Twisted-based `Client` does, but I haven't verified that for 0.9.2, so look in its source for "heartbeat". If not, add your own `LoopingCall`.
+
+## 2. Treat reconnects as normal
+
+The library's `Client` is a Twisted `ClientService`, so it should retry the TCP connection on its own. The problem is that a new TCP connection is a blank session. On every connect you must redo, in order:
+
+1. `ProtoOAApplicationAuthReq`
+2. `ProtoOAAccountAuthReq` for each account
+3. Re-subscribe to spots, depth and any trendbar streams
+4. Re-sync open positions and orders (`ProtoOAReconcileReq`) before acting on any state
+
+Put all of that in the connected callback, not in startup code. If your code only authenticates once at startup, it will "work" until the first drop and then behave erratically, which matches what you describe.
+
+```python
+client.setConnectedCallback(on_connected)        # run the full auth + subscribe sequence here
+client.setDisconnectedCallback(on_disconnected)  # mark state stale, pause trading logic
+```
+
+## 3. Gate trading on connection state
+
+While disconnected or re-authenticating, don't compute signals from stale prices or place orders. A simple `ready` flag set at the end of the connect sequence and cleared on disconnect prevents most of the erratic behavior.
+
+## 4. Watchdog for silent drops
+
+Sometimes a socket dies without a disconnect event. Track the time of the last received message (spots or heartbeat replies). If nothing arrives for about 30 seconds, force a disconnect and reconnect.
+
+## 5. Tokens
+
+Access tokens expire. Refresh them before expiry using the refresh token and persist the new pair. Otherwise auth fails after a reconnect that happens to land after expiry.
+
+## 6. Local machine causes
+
+These are the usual culprits on a desktop or laptop:
+
+- **Sleep or suspend:** disable it, or the socket dies on wake.
+- **Wi-Fi power saving:** use Ethernet if you can, or disable power management on the adapter.
+- **Router NAT timeouts:** heartbeats address this.
+- **Optional:** enable TCP keepalive on the socket as a second layer.
+
+## 7. Run it supervised
+
+Run the process under `systemd` with `Restart=always`, or `supervisor`, so a crash becomes a restart rather than silence. Log every connect, disconnect, auth and reconnect with timestamps, which will show you whether drops are the network or the server.
+
+A VPS removes the local causes in section 6, but items 1 to 5 apply there too. If you share your `client.py` connection and callback code, I can point to where the re-auth and resubscribe logic should go.
+
+Long term strategy is to run a container version of this on cloud.
+
+TASK 19: 
+
+Plan mode:
+
+The plan is to eventually run this code as container on cloud with health checks and heart beats.
+I will need to create a dockerfile. I suppose we can easily create a docker file with basic needed libraries and then 
+add the application layer and run it.
+
+
+TASK 20: 
+
+Create a Dockerfile for the application. 
+Update env_setup.txt with information on how to set up local folders to map to the container 
+and instructions how to set up the container and run it.
+Things to note when spinning this up on a cloud vps.
+
+TASK 21: 
+
+Read the files in logs folder. A screenshot logs/ctrader_5.png, a log file and a trades csv file containing the trades. 
+Evaluate the performance of Strategy_8 and peaks and trough signal.
+
+Create an entirely new version of peak and trough signals and apply in Strategy_8.
+
+W.r.t the diagram in logs/ctrader_5.png. It is clear where the peak and trough signals ought to have fired into for a trade 
+and where it should have closed the trade.
+
+- Higher peaks and higher troughs is BUY
+- Lower peaks and lower troughs is SELL
+- Peaks flatlining and higher troughs -> BUY (You may use your better judgement)
+- Lower peaks and flatlining troughs -> SELL (You may use your better judgement)
+- Lower peaks and lower troughs followed by higher peaks and higher troughs -> reversal SELL->BUY
+- Higher peaks and higher troughs followed by lower peaks and lower troughs -> reversal BUY->SELL
+- Lower peaks and lower troughs followed by flat sideways zigzag followed higher peaks and higher troughs -> reversal SELL->BUY
+- Higher peaks and higher troughs followed by flat sideways zigzag by lower peaks and lower troughs -> reversal BUY->SELL
+
+- Gentle U shaped curves with a sideways are strong trend reversals.
+- Peaks flatlining or troughs flatlining are strong resistance points. If a bar breaks that flatline 
+or resistance then trade moves in the direction of the bar.
+
+The image logs/ctrader_5.png sums up that sentiment pretty much. 
+Please capture this sentiment in a new version of peaks and trough signal and apply it in Strategy_8
+Avoid trail cover knocks you out of a trend increasing losses. 
+Refer to the logs/ctrader_5.png and the log files to fine tune the algorithm
+
+TASK 22:
+
+plan mode only and make no changes. evaluate the following idea for new peaks and trough alogrithm
+kinetic v2 signal is a conservative signal that gives a very good sideways signal. perhaps it may do a better job than 
+an atr based sideways
+
+TASK 23:
+
+Input file: ../Sandeep_Chiluveru_Resume_v5.11.docx
+Output file: ../Sandeep_Chiluveru_Resume_v5.12.docx
+
+Read the resume ../Sandeep_Chiluveru_Resume_v5.11.docx. 
+Read the code base once and refer to the previous tasks if needed
+Read and update section "AntrixTek Limited | Machine Learning & Quantitative Infrastructure Engineer | Mar 2023 – May 2026"
+The mq4 prject has been migrated to cTrader. Convert this para to a cTrader project para (There is only one reference)
+Update the section to add and reflect the cTrader prject work, content and experience. 
+A small and short para similar to the current size that captures the essence of the cTrader work
+Create a new resume file with v12 version
+
+TASK 24:
+
+Input file: ../Sandeep_Chiluveru_Resume_v5.12.docx
+Output file: ../Sandeep_Chiluveru_Resume_v5.12.docx
+
+Consider adding the mathematical models built and used in mt4 but currently not being used in cTrader
+Eventually some models may find usage at a later stage.
+Combine Multi-Stage Consensus Architecture, Mathematical Utility Functions, Signal Phase Extraction and Volatility-Adaptive Risk & Governance
+models under a separate section for mathematical models. Not too verbose mention the ones that will most likely see usage in near immediate future.
+
+
+TASK 25:
+
+Fix broken links in Professional Certifications secion
+
+Input file: ../Sandeep_Chiluveru_Resume_v5.12.docx
+Output file: ../Sandeep_Chiluveru_Resume_v5.12.docx
+
+Links as below
+
+### **Professional Certifications**
+
+* **AWS Certified Solutions Architect – Associate** | *ID:* 08ce1fc45a014db18e945967c2203377 | [Verify Platform](https://aws.amazon.com/verification) | [Credly Badge](https://www.credly.com/badges/04d66cb3-1f5c-4991-923f-29c058edc1da/public_url)
+* **AWS Certified Cloud Practitioner** | *ID:* G7NSTRV2WEE114GF | [Verify Platform](https://aws.amazon.com/verification) | [Credly Badge](https://www.credly.com/badges/c3f4290c-56ca-493c-b047-da461f719942/public_url)
+* **Certified Kubernetes Application Developer (CKAD)** | *ID:* LF-fvitmw6zmy | [Verify Platform](https://training.linuxfoundation.org/certification/verify/) | [Credly Badge](https://www.credly.com/badges/3804712e-3044-47df-b675-5123e754a14c/public_url)
+* **OpenJS Node.js Application Developer (JSNAD)** | *ID:* LF-c268rwjsyc | [Verify Platform](https://training.linuxfoundation.org/certification/verify/) | [Credly Badge](https://www.credly.com/badges/0286dcc6-88ee-469c-8dde-8bbbf41eca8e/public_url)
+* **OpenJS Node.js Services Developer (JSNSD)** | *ID:* LF-3nupgex115 | [Verify Platform](https://training.linuxfoundation.org/certification/verify/) | [Credly Badge](https://www.credly.com/badges/d023335f-d844-4958-9ce0-8e512e18746d/public_url)
+* **MITx Professional Certificate in Linear Regression** | [Verify Certificate](https://learn.mit.edu/certificate/course/339fc787-888a-4b8c-8095-f1e3e8e4b7ed)
+* **MITx Professional Certificate in Probability** | [Verify Certificate](https://learn.mit.edu/certificate/course/7da6d96e-9c82-4655-8b6f-09d959460399)
+
+
+TASK 26: 
+
+Refer to the following information, market snapshot and signal log:
+
+fx pair: USDJPY
+
+Current market snapshot: ../ctrader_6.png
+
+Signal log:
+Signals [USDJPY] Strategy_8 (active): BUY | Strategy_7: NOSIG | Strategy_9: NOSIG | Peak/Trough: BUY | Peak/Trough alt: SELL | Slope Distribution: NOSIG | Kinetic v2: NOSIG
+New bar closed: 2026-11-30 19:38:00 [USDJPY] O=159.53600 H=159.53700 L=159.52700 C=159.52700 V=122 ATR=0.00910 ADX=38.89 avgPnL=-10.50 SIG=BUY
+Total Trade Profits: -10.50 Active Strategy: 8
+
+Analyse Strategy_8 and highlight which version of peaktrough signal is getting used.  Why is Strategy_8 stuck?
+The current behavior is that a trade is entered into when it has exhausted its trend. Once a trade is entered it does see some profit but that profit is rarely booked.
+Instead it waits for the profit to become a huge loss and a reversal of trend occurs causing in large losses and then closes teh trade.
+
+Please analyse Strategy_8 and the signal it is using and why this may be an issue. Create a short summary report and 
+also the causes in bullet points. What are the flaws of the current peak trough signal.
+
+Add a clear version of the current peak trough algorithm and update it in docs/design_v1.txt and save the analysis output as a separate report file.
+
+TASK 27:
+
+Algorithm for a new signal: peak_trough_sig_v2
+
+Peaks -> open price in red candle and close price in green candle
+Trough -> close price in red candle and open price in green candle
+
+Upper portion of candle is peak
+Lower portion  of candle is trough
+
+Candles are counted as current live candle at time
+
+t-0 -> 0 (Current candle)
+t-1 -> 1
+t-2 -> 2
+t-3 -> 3
+
+Leave out the current live candle and always start from 1 previous candle.
+
+# UPWARD Block
+In upward or a positive trend, for example if the slope ima 14 (it could be ima 30 as well) is up
+
+  ## handleing peaks in upward trend
+
+    IF a current candle peak 1 at t-1,  is higher than previous peak, 2 at t-2 then -> BUY
+    ELSE IF a current candle peak 1 at t-1,  is lower than previous peak, 2 at t-2 then -> SELL
+
+    IF a current candle peak 1 at t-1,  is higher than previous peak, 3 at t-3 then -> BUY
+    ELSE IF a current candle peak 1 at t-1,  is lower than previous peak, 3 at t-3 then -> SELL
+
+    IF a current candle peak 1 at t-1,  is higher than previous peak, 4 at t-4 then -> BUY
+    ELSE IF a current candle peak 1 at t-1,  is lower than previous peak, 4 at t-4 then -> SELL
+
+    IF a current candle peak 1 at t-1,  is higher than previous peak, 5 at t-5 then -> BUY
+    ELSE IF a current candle peak 1 at t-1,  is lower than previous peak, 5 at t-5 then -> SELL
+
+    IF a current candle peak 1 at t-1,  is higher than previous peak, 6 at t-6 then -> BUY
+    ELSE IF a current candle peak 1 at t-1,  is lower than previous peak, 6 at t-6 then -> SELL
+
+  ## handleing troughs in upward trend
+
+    IF a current candle trough 1 at t-1,  is higher than previous trough, 2 at t-2 then -> BUY
+    ELSE IF a current candle trough 1 at t-1,  is lower than previous trough, 2 at t-2 then -> SELL
+
+    IF a current candle trough 1 at t-1,  is higher than previous trough, 3 at t-3 then -> BUY
+    ELSE IF a current candle trough 1 at t-1,  is lower than previous trough, 3 at t-3 then -> SELL
+
+    IF a current candle trough 1 at t-1,  is higher than previous trough, 4 at t-4 then -> BUY
+    ELSE IF a current candle trough 1 at t-1,  is lower than previous trough, 4 at t-4 then -> SELL
+
+    IF a current candle trough 1 at t-1,  is higher than previous trough, 5 at t-5 then -> BUY
+    ELSE IF a current candle trough 1 at t-1,  is lower than previous trough, 5 at t-5 then -> SELL
+
+    IF a current candle trough 1 at t-1,  is higher than previous trough, 6 at t-6 then -> BUY
+    ELSE IF a current candle trough 1 at t-1,  is lower than previous trough, 6 at t-6 then -> SELL
+
+
+# DOWNWARD Block
+In downward trend or a negative trend, for example if the slope ima 14 (it could be ima 30 as well) is down
+
+  ## handleing troughs in downward trend
+
+    IF a current candle trough 1 at t-1,  is lower than previous trough, 2 at t-2 then -> SELL
+    ELSE IF a current candle trough 1 at t-1,  is higher than previous trough, 2 at t-2 then -> BUY
+
+    IF a current candle trough 1 at t-1,  is lower than previous trough, 3 at t-3 then -> SELL
+    ELSE IF a current candle trough 1 at t-1,  is higher than previous trough, 3 at t-3 then -> BUY
+
+    IF a current candle trough 1 at t-1,  is lower than previous trough, 4 at t-4 then -> SELL
+    ELSE IF a current candle trough 1 at t-1,  is higher than previous trough, 4 at t-4 then -> BUY
+
+    IF a current candle trough 1 at t-1,  is lower than previous trough, 5 at t-5 then -> SELL
+    ELSE IF a current candle trough 1 at t-1,  is higher than previous trough, 5 at t-5 then -> BUY
+
+    IF a current candle trough 1 at t-1,  is lower than previous trough, 6 at t-6 then -> SELL
+    ELSE IF a current candle trough 1 at t-1,  is higher than previous trough, 6 at t-6 then -> BUY
+
+  ## handleing peaks in downward trend
+
+    IF a current candle peak 1 at t-1,  is lower than previous peak, 2 at t-2 then -> SELL
+    ELSE IF a current candle peak 1 at t-1,  is higher than previous peak, 2 at t-2 then -> BUY
+
+    IF a current candle peak 1 at t-1,  is lower than previous peak, 3 at t-3 then -> SELL
+    ELSE IF a current candle peak 1 at t-1,  is higher than previous peak, 3 at t-3 then -> BUY
+
+    IF a current candle peak 1 at t-1,  is lower than previous peak, 4 at t-4 then -> SELL
+    ELSE IF a current candle peak 1 at t-1,  is higher than previous peak, 4 at t-4 then -> BUY
+
+    IF a current candle peak 1 at t-1,  is lower than previous peak, 5 at t-5 then -> SELL
+    ELSE IF a current candle peak 1 at t-1,  is higher than previous peak, 5 at t-5 then -> BUY
+
+    IF a current candle peak 1 at t-1,  is lower than previous peak, 6 at t-6 then -> SELL
+    ELSE IF a current candle peak 1 at t-1,  is higher than previous peak, 6 at t-6 then -> BUY
+
+
+# COUNTS Block
+
+Count of BUYS and of SELLS for peaks and troughs for signal generation
+
+IF Peaks -> (5xBUY) THEN Peak -> BUY
+IF Peaks -> (4xBUY,1xSELL) THEN Peak -> BUY
+IF Peaks -> (3xBUY,2xSELL) THEN Peak -> BUY
+IF Peaks -> (2xBUY,3xSELL) THEN Peak -> SELL
+IF Peaks -> (1xBUY,4xSELL) THEN Peak -> SELL
+IF Peaks -> (1xBUY,5xSELL) THEN Peak -> SELL
+
+IF Trough -> (5xBUY) THEN Peak -> BUY
+IF Trough -> (4xBUY,1xSELL) THEN Peak -> BUY
+IF Trough -> (3xBUY,2xSELL) THEN Peak -> BUY
+IF Trough -> (2xBUY,3xSELL) THEN Peak -> SELL
+IF Trough -> (1xBUY,4xSELL) THEN Peak -> SELL
+IF Trough -> (1xBUY,5xSELL) THEN Peak -> SELL
+
+
+IF PEAK Signal == Trough Signal -> Return PEAK Signal (BUY or SELL)
+IF PEAK Signal != Trough Signal -> Return NO SIG # This is weakening or uncertanity or loss in trend momentum or a possiblity of trend reversal
+
+
+
+# A Better count version with position weights
+The most recent candle Signal BUY has a higher weight than a candle signal from position 6
+
+Candle position weight at 0: t-0 = 1-(0/10) = 1.0
+Candle position weight at 1: t-1 = 1-(1/10) = 0.9
+Candle position weight at 2: t-2 = 1-(2/10) = 0.8
+Candle position weight at 3: t-3 = 1-(3/10) = 0.7
+Candle position weight at 4: t-4 = 1-(4/10) = 0.6
+Candle position weight at 5: t-5 = 1-(5/10) = 0.5
+Candle position weight at 6: t-6 = 1-(6/10) = 0.4
+
+For example in an upward trend
+If Peak at t-1 > Peak at t-2 then BUY*(position weight at t-2) = 0.8*BUY
+If Peak at t-1 > Peak at t-3 then BUY*(position weight at t-3) = 0.7*BUY
+If Peak at t-1 < Peak at t-4 then SELL*(position weight at t-4) = 0.6*SELL
+If Peak at t-1 < Peak at t-5 then SELL*(position weight at t-5) = 0.5*SELL
+If Peak at t-1 > Peak at t-6 then BUY*(position weight at t-6) = 0.4*BUY
+
+(0.8+0.7+0.4) BUY > (0.6+0.5) SELL -> Signal for upward trend is BUY
+Similarly calculate for troughs
+
+Same for a downward trend
+
+Note: Better math algo may be used for calculating latest position weight to accord the most recent events the most importance
+
+Exponential weight method is a better option with an alpha value of 0.7-0.75 for weight calculation
+w = alpha(1-alpha)^k wherek is a position
+
+Establish the trend direction first and then calculate the number of SELLS and BUYs for Peaks and number of SELLS and BUYS for troughs.
+the max of Signal strength of PEAK and max Signal strengh of troughs is exablished. If peak signal equal trough then the signal is returned else it can be construed as a market the is
+either losing momentum or preparig for a trend reversal
+
+#######################################################################################################3
+Please note the above algorithm is a general guide line and not an exhaustive representation of all states.
+Evaluate the algorithm and correct it where applicable after informing about the corrections.
+Establish the clear diorection of trend first and then apply one of the two blocks for signal generation Upward block or downward block.
+Create an exponential weigh based scale based on candle position. Use it to count for Peaks and Troughs separately
+REturn a signal only of Peak signal and trough signal are in agreement
+Review the algorithm for signal generation and picking up of trades
+Require a minimum score before acting, for example peak and trough scores both at least 0.6, 
+so only strong agreement trades.
+
+When all is satisfied
+Switch the current strategy_8 to use peak_trough_sig_v2
+
+Let us leave out atr and other indicators based scaling and and first test out the mathematical accuracy of the peak_trough_sig_v2 only.
+
+
+
+
+
+
+
+
+
