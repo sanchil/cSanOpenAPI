@@ -1,5 +1,5 @@
 ================================================================================
-grokApp_v6 (folder: claudeApp_v1) — design_v1.txt
+claudeApp_v1 (folder: claudeApp_v1) — design_v1.txt
 Blueprint: as-built architecture + bring-up runbook + forward work plan
 ================================================================================
 Status date: 2026-11-30
