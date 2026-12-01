@@ -1,5 +1,5 @@
 ================================================================================
-claudeApp_v1 (folder: claudeApp_v1) — design_v1.txt
+cSanOpenAPI (formerly claudeApp_v1, internal name grokApp_v6) — design_v1.txt
 Blueprint: as-built architecture + specs + gaps + forward work plan
 ================================================================================
 Status date: 2026-12-01
@@ -15,7 +15,8 @@ It is derived from the current codebase (capp/, csys/), design.txt TASK
 1–11, ctraderapp_flow.txt, and comparison to the MQ4 / cBot references.
 
 Document ownership (2026-12-01, user decision). This file lives in docs/;
-paths below are relative to the app / repo root (claudeApp_v1/):
+paths below are relative to the repo root (~/spaces/cTrader/cSanOpenAPI; the
+working folder until 2026-12-01 was ~/spaces/cTrader/claude/claudeApp_v1):
   CLAUDE.md           project structure, environment setup, .env / env vars,
                       how to run, verify and troubleshoot, where the live bot
                       runs (repo root; ../CLAUDE.md from this file)
@@ -628,6 +629,7 @@ Out of scope (unless a task explicitly reopens them):
   V1-T50 DONE        capp/tick_volume.py: tick-volume heuristics + metrics, offline evaluation (2026-12-01)
   V1-T51 DONE        TickPressure fed from live quotes; TickVol log line + tickvol_<day>.csv; tools/tick_volume_eval.py (2026-12-01)
   V1-T52 DONE        merged the user's TickVolumeTracker into capp/tick_volume.py (strict + tick-rule pressure, TodRVOL) (2026-12-01)
+  (2026-12-01)       working folder moved: claudeApp_v1 retired → cSanOpenAPI repo is the only root (see CLAUDE.md)
 
 Notes on T11 residual (resolved 2026-10-12):
   The design.txt crash "TypeError: unhashable type 'RepeatedScalarFieldContainer'"
@@ -675,6 +677,10 @@ Notes on T11 residual (resolved 2026-10-12):
   G18 env_setup.txt in the app folder contains plaintext credentials (client
       secret, access/refresh tokens, account id). It must not be shared or
       committed; move secrets to .env only and rotate if exposed.
+      2026-12-01: the repo's docs/env_setup.txt is scrubbed and a root
+      env_setup.txt is git-ignored; the plaintext copy survives only in the
+      retired ~/spaces/cTrader/claude/claudeApp_v1 archive and in git
+      history (rotation still advised).
   G19 [RESOLVED 2026-10-12, V1-T02] ctraderapp_flow.txt now covers strategy 6,
       dry-run CLI, is_spot_event gate, symbol meta, PnL path, 2000-bar seed.
   G20 Strategy_6 runs once per closed bar; MQ4 re-evaluates every tick, so

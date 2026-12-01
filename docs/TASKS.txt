@@ -1,5 +1,7 @@
-# Paths are relative to the app / repo root (claudeApp_v1/, the cSanOpenAPI repo root);
-# ../ is the workspace ~/spaces/cTrader/claude/. Layout and setup: CLAUDE.md. Blueprint: docs/design_v1.txt.
+# Paths are relative to the repo root (~/spaces/cTrader/cSanOpenAPI). Task inputs are in docs/inputs/
+# (resumes there are git-ignored). Layout and setup: CLAUDE.md. Blueprint: docs/design_v1.txt.
+# "claudeApp_v1" in older tasks is the former working folder (~/spaces/cTrader/claude/claudeApp_v1),
+# retired 2026-12-01; this repo is its continuation.
 
 TASK 1:
 
@@ -446,10 +448,10 @@ an atr based sideways
 
 TASK 23:
 
-Input file: ../Sandeep_Chiluveru_Resume_v5.11.docx
-Output file: ../Sandeep_Chiluveru_Resume_v5.12.docx
+Input file: docs/inputs/Sandeep_Chiluveru_Resume_v5.11.docx
+Output file: docs/inputs/Sandeep_Chiluveru_Resume_v5.12.docx
 
-Read the resume ../Sandeep_Chiluveru_Resume_v5.11.docx. 
+Read the resume docs/inputs/Sandeep_Chiluveru_Resume_v5.11.docx. 
 Read the code base once and refer to the previous tasks if needed
 Read and update section "AntrixTek Limited | Machine Learning & Quantitative Infrastructure Engineer | Mar 2023 – May 2026"
 The mq4 prject has been migrated to cTrader. Convert this para to a cTrader project para (There is only one reference)
@@ -459,8 +461,8 @@ Create a new resume file with v12 version
 
 TASK 24:
 
-Input file: ../Sandeep_Chiluveru_Resume_v5.12.docx
-Output file: ../Sandeep_Chiluveru_Resume_v5.12.docx
+Input file: docs/inputs/Sandeep_Chiluveru_Resume_v5.12.docx
+Output file: docs/inputs/Sandeep_Chiluveru_Resume_v5.12.docx
 
 Consider adding the mathematical models built and used in mt4 but currently not being used in cTrader
 Eventually some models may find usage at a later stage.
@@ -472,8 +474,8 @@ TASK 25:
 
 Fix broken links in Professional Certifications secion
 
-Input file: ../Sandeep_Chiluveru_Resume_v5.12.docx
-Output file: ../Sandeep_Chiluveru_Resume_v5.12.docx
+Input file: docs/inputs/Sandeep_Chiluveru_Resume_v5.12.docx
+Output file: docs/inputs/Sandeep_Chiluveru_Resume_v5.12.docx
 
 Links as below
 
@@ -494,7 +496,7 @@ Refer to the following information, market snapshot and signal log:
 
 fx pair: USDJPY
 
-Current market snapshot: ../ctrader_6.png
+Current market snapshot: docs/inputs/ctrader_6.png
 
 Signal log:
 Signals [USDJPY] Strategy_8 (active): BUY | Strategy_7: NOSIG | Strategy_9: NOSIG | Peak/Trough: BUY | Peak/Trough alt: SELL | Slope Distribution: NOSIG | Kinetic v2: NOSIG

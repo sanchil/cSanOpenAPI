@@ -16,13 +16,13 @@
 # Edit the two paths below if your checkout / conda env differ.
 
 [Unit]
-Description=cTrader Open API trading bot (claudeApp_v1)
+Description=cTrader Open API trading bot (cSanOpenAPI)
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-WorkingDirectory=%h/spaces/cTrader/claude/claudeApp_v1
+WorkingDirectory=%h/spaces/cTrader/cSanOpenAPI
 Environment=PYTHONUNBUFFERED=1
 ExecStart=/usr/bin/systemd-inhibit --what=sleep:idle --who=ctrader-bot --why="live trading" \
     %h/dev/miniconda3/envs/genai/bin/python main.py

@@ -210,7 +210,7 @@ Indicators (`compute_indicators`, MQ4 `RefreshPhysicsData` parity): `ima5..ima50
 - Conda env on this host: `genai`
 
 ```bash
-cd claudeApp_v1
+cd ~/spaces/cTrader/cSanOpenAPI
 pip install -r _requirements.txt
 python main.py --dry-run          # signals + simulated orders (or CTRADER_DRY_RUN=1)
 python main.py                    # LIVE: sends real orders

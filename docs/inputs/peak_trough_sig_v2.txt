@@ -1,0 +1,164 @@
+peak_trough_sig_v2:
+
+Peaks -> open price in red candle and close price in green candle
+Trough -> close price in red candle and open price in green candle
+
+Upper portion of candle is peak
+Lower portion  of candle is trough
+
+Candles are counted as current live candle at time
+
+t-0 -> 0
+t-1 -> 1
+t-2 -> 2
+t-3 -> 3
+
+# UPWARD Block
+In upward or a positive trend, for example if the slope ima 14 (it could be ima 30 as well) is up
+
+  ## handleing peaks in upward trend
+
+    IF a current candle peak 1 at t-1,  is higher than previous peak, 2 at t-2 then -> BUY
+    ELSE IF a current candle peak 1 at t-1,  is lower than previous peak, 2 at t-2 then -> SELL
+
+    IF a current candle peak 1 at t-1,  is higher than previous peak, 3 at t-3 then -> BUY
+    ELSE IF a current candle peak 1 at t-1,  is lower than previous peak, 3 at t-3 then -> SELL
+
+    IF a current candle peak 1 at t-1,  is higher than previous peak, 4 at t-4 then -> BUY
+    ELSE IF a current candle peak 1 at t-1,  is lower than previous peak, 4 at t-4 then -> SELL
+
+    IF a current candle peak 1 at t-1,  is higher than previous peak, 5 at t-5 then -> BUY
+    ELSE IF a current candle peak 1 at t-1,  is lower than previous peak, 5 at t-5 then -> SELL
+
+    IF a current candle peak 1 at t-1,  is higher than previous peak, 6 at t-6 then -> BUY
+    ELSE IF a current candle peak 1 at t-1,  is lower than previous peak, 6 at t-6 then -> SELL
+
+  ## handleing troughs in upward trend
+
+    IF a current candle trough 1 at t-1,  is higher than previous trough, 2 at t-2 then -> BUY
+    ELSE IF a current candle trough 1 at t-1,  is lower than previous trough, 2 at t-2 then -> SELL
+
+    IF a current candle trough 1 at t-1,  is higher than previous trough, 3 at t-3 then -> BUY
+    ELSE IF a current candle trough 1 at t-1,  is lower than previous trough, 3 at t-3 then -> SELL
+
+    IF a current candle trough 1 at t-1,  is higher than previous trough, 4 at t-4 then -> BUY
+    ELSE IF a current candle trough 1 at t-1,  is lower than previous trough, 4 at t-4 then -> SELL
+
+    IF a current candle trough 1 at t-1,  is higher than previous trough, 5 at t-5 then -> BUY
+    ELSE IF a current candle trough 1 at t-1,  is lower than previous trough, 5 at t-5 then -> SELL
+
+    IF a current candle trough 1 at t-1,  is higher than previous trough, 6 at t-6 then -> BUY
+    ELSE IF a current candle trough 1 at t-1,  is lower than previous trough, 6 at t-6 then -> SELL
+
+
+# DOWNWARD Block
+In downward trend or a negative trend, for example if the slope ima 14 (it could be ima 30 as well) is down
+
+  ## handleing troughs in downward trend
+
+    IF a current candle trough 1 at t-1,  is lower than previous trough, 2 at t-2 then -> SELL
+    ELSE IF a current candle trough 1 at t-1,  is higher than previous trough, 2 at t-2 then -> BUY
+
+    IF a current candle trough 1 at t-1,  is lower than previous trough, 3 at t-3 then -> SELL
+    ELSE IF a current candle trough 1 at t-1,  is higher than previous trough, 3 at t-3 then -> BUY
+
+    IF a current candle trough 1 at t-1,  is lower than previous trough, 4 at t-4 then -> SELL
+    ELSE IF a current candle trough 1 at t-1,  is higher than previous trough, 4 at t-4 then -> BUY
+
+    IF a current candle trough 1 at t-1,  is lower than previous trough, 5 at t-5 then -> SELL
+    ELSE IF a current candle trough 1 at t-1,  is higher than previous trough, 5 at t-5 then -> BUY
+
+    IF a current candle trough 1 at t-1,  is lower than previous trough, 6 at t-6 then -> SELL
+    ELSE IF a current candle trough 1 at t-1,  is higher than previous trough, 6 at t-6 then -> BUY
+
+  ## handleing peaks in downward trend
+
+    IF a current candle peak 1 at t-1,  is lower than previous peak, 2 at t-2 then -> SELL
+    ELSE IF a current candle peak 1 at t-1,  is higher than previous peak, 2 at t-2 then -> BUY
+
+    IF a current candle peak 1 at t-1,  is lower than previous peak, 3 at t-3 then -> SELL
+    ELSE IF a current candle peak 1 at t-1,  is higher than previous peak, 3 at t-3 then -> BUY
+
+    IF a current candle peak 1 at t-1,  is lower than previous peak, 4 at t-4 then -> SELL
+    ELSE IF a current candle peak 1 at t-1,  is higher than previous peak, 4 at t-4 then -> BUY
+
+    IF a current candle peak 1 at t-1,  is lower than previous peak, 5 at t-5 then -> SELL
+    ELSE IF a current candle peak 1 at t-1,  is higher than previous peak, 5 at t-5 then -> BUY
+
+    IF a current candle peak 1 at t-1,  is lower than previous peak, 6 at t-6 then -> SELL
+    ELSE IF a current candle peak 1 at t-1,  is higher than previous peak, 6 at t-6 then -> BUY
+
+
+# COUNTS Block
+
+Count of BUYS and of SELLS for peaks and troughs for signal generation
+
+IF Peaks -> (5xBUY) THEN Peak -> BUY
+IF Peaks -> (4xBUY,1xSELL) THEN Peak -> BUY
+IF Peaks -> (3xBUY,2xSELL) THEN Peak -> BUY
+IF Peaks -> (2xBUY,3xSELL) THEN Peak -> SELL
+IF Peaks -> (1xBUY,4xSELL) THEN Peak -> SELL
+IF Peaks -> (1xBUY,5xSELL) THEN Peak -> SELL
+
+IF Trough -> (5xBUY) THEN Peak -> BUY
+IF Trough -> (4xBUY,1xSELL) THEN Peak -> BUY
+IF Trough -> (3xBUY,2xSELL) THEN Peak -> BUY
+IF Trough -> (2xBUY,3xSELL) THEN Peak -> SELL
+IF Trough -> (1xBUY,4xSELL) THEN Peak -> SELL
+IF Trough -> (1xBUY,5xSELL) THEN Peak -> SELL
+
+
+IF PEAK Signal == Trough Signal -> Return PEAK Signal (BUY or SELL)
+IF PEAK Signal != Trough Signal -> Return NO SIG # This is weakening or uncertanity or loss in trend momentum or a possiblity of trend reversal
+
+
+
+# A Better count version with position weights
+The most recent candle Signal BUY has a higher weight than a candle signal from position 6
+
+Candle position weight at 0: t-0 = 1-(0/10) = 1.0
+Candle position weight at 1: t-1 = 1-(1/10) = 0.9
+Candle position weight at 2: t-2 = 1-(2/10) = 0.8
+Candle position weight at 3: t-3 = 1-(3/10) = 0.7
+Candle position weight at 4: t-4 = 1-(4/10) = 0.6
+Candle position weight at 5: t-5 = 1-(5/10) = 0.5
+Candle position weight at 6: t-6 = 1-(6/10) = 0.4
+
+For example in an upward trend
+If Peak at t-1 > Peak at t-2 then BUY*(position weight at t-2) = 0.8*BUY
+If Peak at t-1 > Peak at t-3 then BUY*(position weight at t-3) = 0.7*BUY
+If Peak at t-1 < Peak at t-4 then SELL*(position weight at t-4) = 0.6*SELL
+If Peak at t-1 < Peak at t-5 then SELL*(position weight at t-5) = 0.5*SELL
+If Peak at t-1 > Peak at t-6 then BUY*(position weight at t-6) = 0.4*BUY
+
+(0.8+0.7+0.4) BUY > (0.6+0.5) SELL -> Signal for upward trend is BUY
+Similarly calculate for troughs
+
+Same for a downward trend
+
+Note: Better math algo may be used for calculating latest position weight to accord the most recent events the most importance
+
+Exponential weight method is a better option with an alpha value of 0.7-0.75 for weight calculation
+w = alpha(1-alpha)^k wherek is a position
+
+Establish the trend direction first and then calculate the number of SELLS and BUYs for Peaks and number of SELLS and BUYS for troughs.
+the max of Signal strength of PEAK and max Signal strengh of troughs is exablished. If peak signal equal trough then the signal is returned else it can be construed as a market the is
+either losing momentum or preparig for a trend reversal
+
+#######################################################################################################3
+Please note the above algorithm is a general guide line and not an exhaustive representation of all states.
+Evaluate the algorithm and correct it where applicable after informing about the corrections.
+Establish the clear diorection of trend first and then apply one of the two blocks for signal generation Upward block or downward block.
+Create an exponential weigh based scale based on candle position. Use it to count for Peaks and Troughs separately
+REturn a signal only of Peak signal and trough signal are in agreement
+Review the algorithm for signal generation and picking up of trades
+
+When all is satisfied
+Switch the current strategy_8 to use peak_trough_sig_v2
+
+Let us leave out atr and other indicators based scaling and and first test out the mathematical accuracy of the peak_trough_sig_v2 only.
+
+
+
+
+

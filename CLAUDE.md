@@ -1,43 +1,41 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository. It lives at the **app / repo root** (`claudeApp_v1/`, mirrored as the root of the `cSanOpenAPI` git repo). All paths below are relative to this root unless they start with `../` (the workspace `~/spaces/cTrader/claude/`) or `~`.
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository. The repository is **`~/spaces/cTrader/cSanOpenAPI`**: a git repo with a GitHub remote, and the only working folder. All paths below are relative to this root unless they start with `~`.
 
 **Where each kind of information lives (one owner per topic):**
 - **`CLAUDE.md` (this file):** project structure, environment setup, credentials and env vars, how to run, verify and troubleshoot, where the bot runs, and working conventions. Update it whenever defaults, files, commands or the run location change.
 - **`docs/design_v1.txt`:** the blueprint. Architecture contracts, signal and strategy specs, invariants, gaps (G#), task specs and the status board (V1-T#), and replay results. Don't duplicate specs or results here; point to them.
 - **`docs/TASKS.txt`:** the user's task requests (TASK N). Read-only for Claude unless asked, and never copied into the other two.
 
-Since 2026-12-01 `CLAUDE.md` sits at this root and `TASKS.txt` in `docs/`. One level up, `../CLAUDE.md` is only a pointer to this file, and `../TASKS.txt` is an old, unused copy.
+**History.** Until 2026-12-01 the work happened in `~/spaces/cTrader/claude/claudeApp_v1`, and this repo was a mirror kept in sync by copying. That folder is now a **retired, read-only archive**: don't edit it or sync to it. The workspace `~/spaces/cTrader/claude/` keeps only a pointer `CLAUDE.md`, an old `TASKS.txt` copy and `code_base/`. "claudeApp_v1" in older tasks and design entries means this code base.
 
 ## What this project is
 
 The goal is to port the **live execution path** of an MQ4 trading EA (and its partial C# cBot port) to Python on the **cTrader Open API**. Port the behavior, not every line. MQ4 has a lot of unused code, and only the path that starts at `HSIG::initSIG` matters. Since TASK 21 the live strategy (Strategy_8) is an intentional non-MQ4 design. Strategy_6 remains the MQ4-parity baseline.
 
-- **`docs/TASKS.txt`:** the user's numbered task list (TASK 1 … TASK 28 so far). Requests like "execute TASK N" refer to it. Task inputs and outputs it mentions (`ctrader_*.png`, resume `.docx` files, `kinetic_acceleration_sig_v3*`) live in the workspace `../`, or in `logs/` for trade screenshots and logs. Its older entries name files at their pre-2026-12-01 locations.
-- **The app:** this folder. Its folder name differs from its internal name, "grokApp_v6". The trade label is `cSanOpenAPI` (set by `CTraderApp`, overriding `OrderExecutor`'s own default `GrokApp`).
-- **MQ4 reference:** `code_references/mq4/code_base_v98.txt` (~18k lines, identical to `../code_base/mq4_code_base_v98.txt`). This is the original source and the reference for behavior. Useful anchors: `class SanStrategies`, `class SanSignals`, `class HSIG`, `HSIG::initSIG`, `class MarketMetrics`, `class Stats` (`slopeVal`, `computeStencilKinematics`), `class SanUtils` (`getTotalTradeProfits`), `class CircularBuffer`. Use grep; the file is too large to read whole.
-- **C# reference:** `code_references/cBot/` (`PhyBot.cs`, `CSignal.cs`, `CStrategies.cs`, `CStats.cs`, `CTypes.cs`, `PhysicsEngine.cs`). The concatenated version is `../code_base/cb_v1_v2.txt`.
-- **Git mirror:** `~/spaces/cTrader/cSanOpenAPI/` (`../../cSanOpenAPI` from here) is a separate **git repo with a GitHub remote** that mirrors this folder.
-  - Working branch `feature/f1`. Check `git log -1` and `git status` there before quoting commits.
-  - `CLAUDE.md` and `docs/` are part of the mirror, so sync them like code.
-  - The root `env_setup.txt` here is local only. It holds plaintext credentials and must **never** be copied into the mirror. The scrubbed version is `docs/env_setup.txt`.
-  - Check sync from `~/spaces/cTrader`:
-    ```bash
-    diff -rq claude/claudeApp_v1 cSanOpenAPI -x __pycache__ -x logs -x .env -x '.ctrader_tokens*' -x code_references -x .git -x data -x .gitignore
-    ```
-    Expect only `Only in claude/claudeApp_v1: env_setup.txt`.
-  - Copy to the mirror or commit there only when the user asks.
+- **`docs/TASKS.txt`:** the user's numbered task list (TASK 1 … TASK 28 so far). Requests like "execute TASK N" refer to it. Task inputs live in `docs/inputs/`; trade screenshots and logs live in `logs/`.
+- **The app:** this folder. Its internal name is "grokApp_v6". The trade label is `cSanOpenAPI` (set by `CTraderApp`, overriding `OrderExecutor`'s own default `GrokApp`).
+- **MQ4 reference:** `code_references/mq4/code_base_v98.txt` (~18k lines; also `~/spaces/cTrader/code_base/mq4_code_base_v98.txt`). This is the original source and the reference for behavior. Useful anchors: `class SanStrategies`, `class SanSignals`, `class HSIG`, `HSIG::initSIG`, `class MarketMetrics`, `class Stats` (`slopeVal`, `computeStencilKinematics`), `class SanUtils` (`getTotalTradeProfits`), `class CircularBuffer`. Use grep; the file is too large to read whole.
+- **C# reference:** `code_references/cBot/` (`PhyBot.cs`, `CSignal.cs`, `CStrategies.cs`, `CStats.cs`, `CTypes.cs`, `PhysicsEngine.cs`). The concatenated version is `~/spaces/cTrader/code_base/cb_v1_v2.txt`.
+- **Git:**
+  - Working branch `feature/f1`, remote `origin` = github.com/sanchil/cSanOpenAPI.
+  - Check `git log -1` and `git status` before quoting commits.
+  - Commit or push only when the user asks.
+  - Ignored, so never committed: `.env`, `logs/`, `data/`, `env_setup.txt`, `.claude/settings.local.json`, `docs/inputs/*.docx`, `docs/inputs/*.pdf` (personal resumes).
+  - Before any commit, scan staged files for credentials.
 
-The reference sources are read-only. This folder is not a git repo; only the mirror is.
+The reference sources are read-only.
 
 ## Folder structure
 
 ```text
-~/spaces/cTrader/claude/claudeApp_v1/      # THIS root: the app ("grokApp_v6"); all edits go here; the live bot runs here
+~/spaces/cTrader/cSanOpenAPI/              # THIS root: git repo + working folder; the live bot runs here
 ├── CLAUDE.md                              # this file (setup, run, structure)
 ├── docs/
 │   ├── design_v1.txt                      # authoritative blueprint (spec, gaps, tasks, status board)
 │   ├── TASKS.txt                          # user's task list (TASK 1 … 28)
+│   ├── inputs/                            # task inputs: ctrader_6.png, peak_trough_sig_v2.txt (TASK 27 draft),
+│   │                                      #   resume .docx / .pdf (git-ignored, personal)
 │   ├── ctraderapp_flow.txt                # CTraderApp startup / live-loop call graph (2026-10-12)
 │   ├── env_setup.txt                      # scrubbed personal scratch notes (no credentials)
 │   └── tree.txt                           # old layout sketch
@@ -55,36 +53,33 @@ The reference sources are read-only. This folder is not a git repo; only the mir
 │   ├── strategies/                        #   strategies.py (CStrategies Strategy_1..9, ProfitTrail)
 │   ├── tradelog/                          #   agent.py (TradeLogAgent), journal.py (TradeJournal), ml.py (feature CSV)
 │   ├── physics/                           #   metrics.py (MarketMetrics, find_extrema, cov-det), math.py
-│   ├── tick_volume.py                     #   tick-volume metrics: RVOL, time-of-day RVOL, CLV pressure, VPA, tick rule (V1-T50/T51; logged, not traded)
+│   ├── tick_volume.py                     #   tick-volume metrics: RVOL, TodRVOL, CLV pressure, VPA, quote pressure (V1-T50..T52; logged, not traded)
 │   └── utils.py                           #   SanUtils (pure math)
 ├── tools/                                 # offline: replay.py (variant replay, --resample, --fetch), signal_eval.py, tick_volume_eval.py
 ├── deploy/                                # ctrader-bot.service (systemd), healthcheck.py, requirements.docker.txt
 ├── Dockerfile, compose.yaml, .dockerignore   # container (V1-T43); compose maps data/logs, data/state
 ├── code_references/                       # read-only copies: mq4/code_base_v98.txt, cBot/*.cs (+ .csproj)
-├── logs/                                  # runtime output (UTC): trade_<day>.log, trades_<day>.csv, tickvol_<day>.csv, ml/ (if --ml-capture),
-│                                          #   bars/<sym>_M1_<from>_<to>.csv (replay data), ctrader_*.png, report_*.md
+├── logs/                                  # runtime output (UTC, git-ignored): trade_<day>.log, trades_<day>.csv, tickvol_<day>.csv,
+│                                          #   ml/ (if --ml-capture), bars/<sym>_M1_<from>_<to>.csv (replay data), ctrader_*.png, report_*.md
 ├── AGENTS.md, design.txt                  # agent conventions; historical task log (TASK 1–11)
-├── env_setup.txt                          # LOCAL ONLY: scratch notes WITH PLAINTEXT SECRETS; never print, never sync
 ├── .env                                   # credentials; never print (.ctrader_tokens.json appears here after a token refresh)
+├── .claude/settings.local.json            # Claude Code permissions (git-ignored)
 ├── _requirements.txt, requirements.txt, environment.yaml   # see Setup §1
-└── Python.gitignore
+├── .gitignore, Python.gitignore
+└── .git/
 
-Around it:
-~/spaces/cTrader/claude/                   # workspace (parent, ../)
-├── CLAUDE.md                            # pointer to claudeApp_v1/CLAUDE.md (2026-12-01)
-├── TASKS.txt                            # OLD copy, no longer used (see ./docs/TASKS.txt)
-├── code_base/                             # read-only references: mq4_code_base_v98.txt, cb_v1_v2.txt
-├── ctrader_6.png, *.docx/.pdf, kinetic_acceleration_sig_v3*   # task inputs/outputs, not code
-└── .claude/settings.local.json            # Claude Code permissions for sessions started in the workspace
-~/spaces/cTrader/cSanOpenAPI/              # git mirror of this root (GitHub remote, branch feature/f1)
-~/spaces/cTrader/code_base/                # superset of ../code_base (+ cb_v1_v1.txt, cb_cTrader_v1.txt)
+Around it (not part of the repo):
+~/spaces/cTrader/code_base/                # read-only references: mq4_code_base_v98.txt, cb_v1_v2.txt (+ cb_v1_v1.txt, cb_cTrader_v1.txt)
+~/spaces/cTrader/claude/                   # old workspace: pointer CLAUDE.md, old TASKS.txt, code_base/, .claude/
+~/spaces/cTrader/claude/claudeApp_v1/      # RETIRED archive of the former working folder (read-only; its root env_setup.txt
+                                           #   still holds plaintext credentials)
 ~/spaces/cTrader/{cSanBots,grokApp,TradeSpace,ctrader-algo-samples,Interface_1}, signals.py, strategies.py
                                            # earlier/other projects; not used by this app
 ```
 
 ## Where the live bot runs
 
-- The live bot runs as `python main.py` (no container in use). Since 2026-11-30 22:43 (UTC-5) it runs **from the mirror `~/spaces/cTrader/cSanOpenAPI`**, not from this folder, and writes to `cSanOpenAPI/logs/`. Before 2026-11-30 it ran from this root, so older logs are in `logs/` here. Check with `for p in $(pgrep -x python); do readlink /proc/$p/cwd; done`. Don't use `pgrep -f "python main.py"`: it also matches the shell running the check. The account is an FxPro **demo** account. It trades USDJPY M1 only.
+- The live bot runs as `python main.py` from this root (no container in use), and writes to `logs/` here. It has run from here since 2026-11-30 22:43 (UTC-5). Earlier logs are also copied into `logs/`. Check with `for p in $(pgrep -x python); do readlink /proc/$p/cwd; done`. Don't use `pgrep -f "python main.py"`: it also matches the shell running the check. The account is an FxPro **demo** account. It trades USDJPY M1 only.
 - Python does not reload code, so edits take effect **only after the user restarts it**. Before saying which version is live, compare the process start time (`ps`, `/proc/<pid>`) with file modification times. Never restart or stop it yourself.
 - The host sleeps and drops the connection several times a day. Look for "host sleep / stall detected" and "Reconnected — reseeding history" in the log before judging results. `systemd-inhibit --what=sleep:idle --why="cTrader bot" python main.py` keeps it awake.
 
@@ -100,8 +95,8 @@ Around it:
   When a task lands, add or update its §9 entry, the §2 registry line and the §10 status line.
 - `docs/TASKS.txt`: the user's task requests.
 - `docs/ctraderapp_flow.txt`: the startup and live-loop call graph of `CTraderApp` (synced 2026-10-12; does not cover V1-T35+ logging or V1-T42 reconnects).
-- `docs/env_setup.txt`: scrubbed scratch notes (conda export commands, `.env` template). Its setup content now lives in this file.
-- `env_setup.txt` (root, local only): the same notes **with plaintext cTrader credentials** (G18; they are also in the mirror's git history). Never print it, never sync it, and warn before any commit or push that could include it.
+- `docs/env_setup.txt`: scrubbed scratch notes (conda export commands, `.env` template). Its setup content now lives in this file. Old credentials remain in the repo's git history (G18), so rotating them is the only real fix. A root `env_setup.txt` would be git-ignored; never create one with secrets.
+- `docs/inputs/`: task inputs referenced by `docs/TASKS.txt`.
 - `AGENTS.md`: agent conventions plus a task table and signal notes (synced through V1-T47). Prefer `docs/design_v1.txt` and the code where they disagree.
 - `design.txt`: historical task log (TASK 1–11) with the original MQ4 function signatures being ported.
 - `logs/`: daily `trade_<UTC day>.log`, `trades_<day>.csv` (real-trade journal), screenshots, `bars/` (M1 bar CSVs for replay) and analysis reports (`report_2026-11-30_strategy8_swing.md`, TASK 26).
@@ -110,7 +105,7 @@ Around it:
 
 This section owns setup and run, including Docker and VPS (moved from `env_setup.txt` on 2026-12-01).
 
-**Start Claude Code from this root** (`cd ~/spaces/cTrader/claude/claudeApp_v1 && claude`) so this `CLAUDE.md` loads. A session started in the workspace `../` loads the old `../CLAUDE.md` instead, and Claude Code keeps per-folder memory, so memories saved under the workspace don't carry over automatically.
+**Start Claude Code from this root** (`cd ~/spaces/cTrader/cSanOpenAPI && claude`) so this `CLAUDE.md` loads. Claude Code keeps memory per starting folder; this folder's memory is `~/.claude/projects/-home-azure-spaces-cTrader-cSanOpenAPI/memory/`. It was copied from the claudeApp_v1 sessions on 2026-12-01. A session started in `~/spaces/cTrader/claude/` only sees a pointer to this file.
 
 ### 0. Rebuild the whole project from scratch
 
@@ -121,8 +116,8 @@ This section owns setup and run, including Docker and VPS (moved from `env_setup
 - `docs/design_v1.txt` gives the module contracts, signal and strategy specs, invariants and task history.
 - `docs/TASKS.txt` gives the intent behind every change.
 
-All three are in the git mirror. They don't contain the code itself, and four other inputs are needed:
-1. the reference sources (`code_references/` in the repo, and `../code_base/` outside it), needed for MQ4-parity pieces (Strategy_6, kinetic MQ4, indicators)
+All three are in git. They don't contain the code itself, and four other inputs are needed:
+1. the reference sources (`code_references/` in the repo; `~/spaces/cTrader/code_base/` outside it), needed for MQ4-parity pieces (Strategy_6, kinetic MQ4, indicators)
 2. bar data `logs/bars/*.csv` (not in git), needed to reproduce replay numbers
 3. `.env` credentials
 4. a cTrader Open API app plus a demo account
@@ -130,17 +125,17 @@ All three are in the git mirror. They don't contain the code itself, and four ot
 Back up items 2 and 3 separately.
 
 **Path A — restore (fast, exact).** The code and the documents are in git, so restore them rather than regenerate them.
-1. Clone into the app folder:
+1. Clone:
    ```bash
-   mkdir -p ~/spaces/cTrader/claude
-   git clone -b feature/f1 https://github.com/sanchil/cSanOpenAPI.git ~/spaces/cTrader/claude/claudeApp_v1
+   mkdir -p ~/spaces/cTrader
+   git clone -b feature/f1 https://github.com/sanchil/cSanOpenAPI.git ~/spaces/cTrader/cSanOpenAPI
    ```
    Compare against the `docs/design_v1.txt` §10 status board, and finish any task that was never committed with Path B steps 5–6.
-2. Restore `logs/bars/*.csv` (or fetch new bars, Path B step 7) and write `.env` (§2).
+2. Restore `logs/bars/*.csv` (or fetch new bars, Path B step 7), write `.env` (§2), and copy any personal `docs/inputs/` files (git-ignored).
 3. Continue with §1–§5 below, then step 8 of Path B.
 
 **Path B — regenerate from the documents (e.g. with Claude Code).**
-1. **Root.** Create this root with `CLAUDE.md` and `docs/` (`design_v1.txt`, `TASKS.txt`) in place, and `code_references/` (`mq4/code_base_v98.txt`, `cBot/*.cs`, from `../code_base/` or a backup).
+1. **Root.** Create this root with `CLAUDE.md` and `docs/` (`design_v1.txt`, `TASKS.txt`) in place, and `code_references/` (`mq4/code_base_v98.txt`, `cBot/*.cs`, from `~/spaces/cTrader/code_base/` or a backup).
 2. **Environment.** Create the conda env and install `deploy/requirements.docker.txt` (§1). Write that file first from the pins listed in §1.
 3. **Rules first.** Read `docs/design_v1.txt` §0 (purpose), §1.1 (two layers: `csys` never imports `capp`), §1.4 (indexing: oldest → newest, `mql_at`), §6 (invariants I1–I10), §8 (definition of done), and "Invariants and gotchas" below.
 4. **Build the system layer (`csys/`)** in this order, checking each piece with `python -c` on small series:
@@ -253,7 +248,7 @@ python main.py                           # live (real orders on the account in .
 systemd-inhibit --what=sleep:idle --why="cTrader bot" python main.py      # laptop: keep the host awake
 cp deploy/ctrader-bot.service ~/.config/systemd/user/ && systemctl --user enable --now ctrader-bot
                                          # supervised (Restart=always, RestartSec=15, sleep inhibited;
-                                         # WorkingDirectory=%h/spaces/cTrader/claude/claudeApp_v1)
+                                         # WorkingDirectory=%h/spaces/cTrader/cSanOpenAPI)
 loginctl enable-linger $USER             # keep the user service running after logout; logs: journalctl --user -u ctrader-bot -f
 ```
 
@@ -337,7 +332,7 @@ Cloud VPS notes:
 - **Time:** keep NTP on (`timedatectl set-ntp true` or chrony). The container runs in UTC.
 - **Secrets:** copy `.env` over SSH (`scp`), `chmod 600`, never commit it. Keep `data/state/`. If it's lost, the bot falls back to the `.env` tokens, which a refresh may have rotated; paste fresh tokens if so.
 - **Boot:** `sudo systemctl enable docker`. `restart: unless-stopped` brings the bot back after a reboot.
-- **Updates:** use unattended-upgrades for the OS. Redeploy the bot with `git pull && docker compose up -d --build` (the mirror repo root is this root).
+- **Updates:** use unattended-upgrades for the OS. Redeploy the bot with `git pull && docker compose up -d --build`.
 - **Disk:** `data/logs` rotates daily but is never pruned. Docker logs are capped at 10 MB × 5. Prune old logs and run `docker image prune` now and then.
 - **Monitoring:** `willfarrell/autoheal`, or an uptime check on `docker compose ps`. Back up `data/state/` and `data/logs/`.
 - **No host sleep on a VPS,** so `systemd-inhibit` and `deploy/ctrader-bot.service` are only for the laptop.
