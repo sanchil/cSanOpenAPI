@@ -13,7 +13,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 The goal is to port the **live execution path** of an MQ4 trading EA (and its partial C# cBot port) to Python on the **cTrader Open API**. Port the behavior, not every line. MQ4 has a lot of unused code, and only the path that starts at `HSIG::initSIG` matters. Since TASK 21 the live strategy (Strategy_8) is an intentional non-MQ4 design. Strategy_6 remains the MQ4-parity baseline.
 
-- **`docs/TASKS.txt`:** the user's numbered task list (TASK 1 … TASK 32 so far). Requests like "execute TASK N" refer to it. Task inputs live in `docs/inputs/`; trade screenshots and logs live in `logs/`.
+- **`docs/TASKS.txt`:** the user's numbered task list (TASK 1 … TASK 33 so far). Requests like "execute TASK N" refer to it. Task inputs live in `docs/inputs/`; trade screenshots and logs live in `logs/`.
 - **The app:** this folder. Its internal name is "grokApp_v6". The trade label is `cSanOpenAPI` (set by `CTraderApp`, overriding `OrderExecutor`'s own default `GrokApp`).
 - **MQ4 reference:** `code_references/mq4/code_base_v98.txt` (~18k lines; also `~/spaces/cTrader/code_base/mq4_code_base_v98.txt`). This is the original source and the reference for behavior. Useful anchors: `class SanStrategies`, `class SanSignals`, `class HSIG`, `HSIG::initSIG`, `class MarketMetrics`, `class Stats` (`slopeVal`, `computeStencilKinematics`), `class SanUtils` (`getTotalTradeProfits`), `class CircularBuffer`. Use grep; the file is too large to read whole.
 - **C# reference:** `code_references/cBot/` (`PhyBot.cs`, `CSignal.cs`, `CStrategies.cs`, `CStats.cs`, `CTypes.cs`, `PhysicsEngine.cs`). The concatenated version is `~/spaces/cTrader/code_base/cb_v1_v2.txt`.
@@ -42,7 +42,7 @@ The reference sources are read-only.
 ├── CLAUDE.md                              # this file (setup, run, structure)
 ├── docs/
 │   ├── design_v1.txt                      # authoritative blueprint (spec, gaps, tasks, status board)
-│   ├── TASKS.txt                          # user's task list (TASK 1 … 32)
+│   ├── TASKS.txt                          # user's task list (TASK 1 … 33)
 │   ├── current_report.md                  # TASK 31 status report: ideas, replay results, open decisions, next steps (2026-12-02)
 │   ├── metrics_math_review.md             # TASK 32: MQ4 metrics / math → Python table (ported, import, library, drop), MQ4 defects
 │   ├── inputs/                            # task inputs, all git-ignored (own .gitignore): screenshots, TASK 27 draft,
@@ -66,7 +66,7 @@ The reference sources are read-only.
 │   │                                      #   firewall.py (MarketFirewall: spread → regime TRADE / NOTRADE, V1-T55),
 │   │                                      #   profiles.py (StrategyProfile registry: strategy + exit + firewall, V1-T57)
 │   ├── tradelog/                          #   agent.py (TradeLogAgent), journal.py (TradeJournal), ml.py (feature CSV)
-│   ├── physics/                           #   metrics.py (MarketMetrics, find_extrema, cov-det, V1-T58 metrics), math.py (det, acf)
+│   ├── physics/                           #   metrics.py (MarketMetrics, find_extrema, cov-det, V1-T58/T59 metrics), math.py (det, acf, pacf)
 │   ├── tick_volume.py                     #   tick-volume metrics: RVOL, TodRVOL, CLV pressure, VPA, quote pressure (V1-T50..T52; read by the regime "activity" lens, V1-T56)
 │   └── utils.py                           #   SanUtils (pure math)
 ├── tools/                                 # offline: replay.py (variant replay, --resample, --fetch, --regime-er), signal_eval.py,
@@ -104,7 +104,7 @@ Around it (not part of the repo):
   - the as-built architecture (§1; §1.0 and §1.2 point to this file)
   - the signal specs (§1.7, including the exact `peak_trough_sig_v2` and swing algorithms) and the strategies (§1.8)
   - the gaps (G1–G25) and the invariants (I1–I10)
-  - the task specs `V1-T01..T58` (§9; V1-T58 MQ4 metrics/math import is built, not wired; V1-T57 strategy profiles are built, default profile `s8_candle` = unchanged live behaviour; V1-T54 market regime panel is built and logged, gate off; V1-T55 market firewall is built, default off; V1-T56 tick-volume "activity" lens + firewall volume stage is built, volume stage off by default) with a status board (§10)
+  - the task specs `V1-T01..T59` (§9; V1-T59 PACF metric is built, not wired; V1-T58 MQ4 metrics/math import is built, not wired; V1-T57 strategy profiles are built, default profile `s8_candle` = unchanged live behaviour; V1-T54 market regime panel is built and logged, gate off; V1-T55 market firewall is built, default off; V1-T56 tick-volume "activity" lens + firewall volume stage is built, volume stage off by default) with a status board (§10)
   - the "definition of done"
 
   When a task lands, add or update its §9 entry, the §2 registry line and the §10 status line.
@@ -162,7 +162,7 @@ Back up items 2 and 3 separately.
    5. `ctrader_api/execution.py`: §1.9 (one position, no SL/TP, opposite closes)
 5. **Build the business layer (`capp/`)** in the same check-as-you-go way:
    1. `signals/stats.py`, then `signals/signals.py` (`init_sig`, kinetic MQ4 / v1 / v2, slope distribution): §1.7 and V1-T25..T34
-   2. `physics/`: V1-T24, T28, T33, T58
+   2. `physics/`: V1-T24, T28, T33, T58, T59
    3. `signals/swing.py` and `signals/body_vote.py`: §1.7 swing and `peak_trough_sig_v2` specs (V1-T44, V1-T46)
    4. `strategies/strategies.py` (Strategy_1..9, `ProfitTrail`, S8 gate and `s8_candle_close`): §1.8 and V1-T26/T30/T38/T46/T47
    5. `utils.py`: §1.10
@@ -444,7 +444,7 @@ There are two layers with a strict dependency rule: **`capp` may import `csys`, 
   - `strategies/strategies.py`: `CStrategies.evaluate` with Strategy_1..9, plus `ProfitTrail`.
   - `tradelog/`: `agent.py` `TradeLogAgent` (daily log files, levels, signal comparison line, shadow paper books), `journal.py` `TradeJournal` (real fills, slippage, costs, MFE/MAE, exit reason → `trades_<day>.csv`), `ml.py` (feature CSV).
   - `utils.py`: `SanUtils.get_total_trade_profits` (pure math only).
-  - `physics/`: NumPy/SciPy helpers: `metrics.py` (MarketMetrics port V1-T33, `find_extrema`, `covariance_matrix_determinant`; V1-T58: `candle_character`, `slope_peak_retention`, `zscore_band`, `return_autocorr`, `variance_ratio`, `ma_cluster_spread`, `linreg_fit`, all in pips, not wired) and `math.py` (determinants, `acf`). Review table: `docs/metrics_math_review.md`.
+  - `physics/`: NumPy/SciPy helpers: `metrics.py` (MarketMetrics port V1-T33, `find_extrema`, `covariance_matrix_determinant`; V1-T58: `candle_character`, `slope_peak_retention`, `zscore_band`, `return_autocorr`, `variance_ratio`, `ma_cluster_spread`, `linreg_fit`; V1-T59: `return_pacf`; all in pips, not wired) and `math.py` (determinants, `acf`, `pacf`). Review table: `docs/metrics_math_review.md`.
   - `signals/regime.py`: market regime panel (V1-T54).
     - **Lenses:** structure (reuses the swing tracker), efficiency, atr_slope, volatility, adx, ma, kinetic, distribution, trend (EMA15 slope in pips/bar, V1-T55 rev 3), activity (tick volume, V1-T56). Trend and activity are not part of the consensus. Each returns a `RegimeView` (verdict, direction, strength, energy, reason, values in pips).
     - **Consensus:** a policy from `POLICIES` (default `structure_eff_veto`) gives `T_SIG.market_regime`; the full panel is in `T_SIG.regime`.

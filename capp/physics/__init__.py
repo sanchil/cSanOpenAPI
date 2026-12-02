@@ -14,11 +14,12 @@ aliases live in capp.physics.metrics.
 V1-T58: candle anatomy, slope peak retention, σ bands, return
 autocorrelation / variance ratio, MA cluster spread, linear-regression fit,
 acf (MQ4 truths outside MarketMetrics, in pips).
+V1-T59: pacf / return_pacf (partial autocorrelation of returns, in pips).
 """
 
 from __future__ import annotations
 
-from capp.physics.math import acf, covariance_matrix_2x2, matrix_determinant
+from capp.physics.math import acf, covariance_matrix_2x2, matrix_determinant, pacf
 from capp.physics.metrics import (
     covariance_matrix_determinant,
     find_extrema,
@@ -83,7 +84,9 @@ from capp.physics.metrics import (
     candle_character,
     linreg_fit,
     ma_cluster_spread,
+    PacfProfile,
     return_autocorr,
+    return_pacf,
     slope_peak_retention,
     variance_ratio,
     zscore_band,
@@ -161,4 +164,8 @@ __all__ = [
     "slope_peak_retention",
     "variance_ratio",
     "zscore_band",
+    # V1-T59
+    "pacf",
+    "PacfProfile",
+    "return_pacf",
 ]

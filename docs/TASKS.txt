@@ -811,6 +811,10 @@ import only the useful ones that do not have any library counter part in python.
 
 Create and generate a table of metrics and math components before we pull the trigger to migrate.
 
+TASK 33:
+
+Add a metric for PACF. Partial ACF in metrics.
+
 
 
 

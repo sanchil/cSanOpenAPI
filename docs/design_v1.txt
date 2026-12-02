@@ -636,6 +636,7 @@ Out of scope (unless a task explicitly reopens them):
   V1-T56 BUILT       tick volume as regime lens "activity" (not a signal input) + firewall volume stage (fw_quiet); TodRVOL in SanSignals with a 7-day live seed (2026-12-01)
   V1-T57 BUILT       strategy profiles: firewall + exit rule (close_when) owned by CStrategies; --profile; replay variants = profiles (2026-12-02)
   V1-T58 BUILT       MQ4 metrics + math (TASK 32): 3 bugs fixed in V1-T33 ports; 6 metrics + acf imported into capp/physics in pips; review docs/metrics_math_review.md; not wired (2026-12-02)
+  V1-T59 BUILT       PACF metric (TASK 33): math.pacf (Durbin–Levinson over acf) + metrics.return_pacf (PacfProfile, pips, 95 % band); not wired (2026-12-02)
   (2026-12-01)       working folder moved: claudeApp_v1 retired → cSanOpenAPI repo is the only root (see CLAUDE.md)
   (2026-12-02)       TASK 31 status report: docs/current_report.md (ideas TASK 26–30 + follow-ups, results, open decisions, next steps)
 
@@ -3348,6 +3349,40 @@ Verified (2026-12-02):
 Next (not started): use slope_peak_retention / candle_character in an
 exit rule (close_when) and replay it as a profile.
 
+TASK V1-T59:  [BUILT 2026-12-02; nothing wired]  PACF metric (TASKS.txt TASK 33)
+
+Purpose: partial autocorrelation of returns. ACF at lag k mixes the direct
+lag-k link with the chain through lags 1..k−1; PACF keeps only the direct
+part, so it says how many bars of memory returns carry (AR(p) → PACF ≈ 0
+beyond lag p). Complements return_autocorr / variance_ratio (V1-T58).
+No MQ4 original.
+As built:
+  - capp/physics/math.py pacf(x, nlags=5) → array lags 0..nlags (out[0]=1):
+    Durbin–Levinson over math.acf (Box–Jenkins, whole-window mean), i.e.
+    Yule–Walker MLE (statsmodels method "ywm"; statsmodels is not pinned).
+    Non-finite values dropped; lags with < k+2 values, a flat window or a
+    singular recursion → NaN; nlags < 1 raises ValueError.
+  - capp/physics/metrics.py return_pacf(series, nlags=5, n=60, shift=1,
+    pip_size=1.0) → PacfProfile(pacf: lags 1..nlags, band = 1.96/√n,
+    significant: lags with |pacf| > band, n: returns used; .at(lag)).
+    Bar-to-bar returns in pips from the closed bars (same window as
+    return_autocorr; lag 1 equals it). Too short / bad pip → n=0, NaNs.
+  - Exported from capp.physics. Not wired into any signal or strategy.
+Verified (2026-12-02, 2111 checks):
+  - pacf[k] = last coefficient of the order-k Toeplitz Yule–Walker solve
+    (scipy.linalg.solve_toeplitz) on 300 random series, ≤ 1e-9; lag 1 = acf.
+  - AR(1) φ=0.6 → 0.60, lags 2–4 ≈ 0; AR(2) 0.5/−0.3 → lag 1 0.39
+    (theory 0.385), lag 2 −0.30, lags 3–5 ≈ 0 (20 000 samples).
+  - Edges: short / flat → NaN, nlags 0 raises; metric scale-free in pips
+    (price ×100 with pip 1.0 = same profile), shift excludes the forming bar.
+  - Smoke test unchanged (nothing wired, replay not affected).
+  - USDJPY M1 Oct 5–21, 3399 windows of 60 returns (p10 / p50 / p90):
+    lag 1 −0.22 / −0.03 / 0.16, lags 2–5 about −0.18 / −0.03 / 0.13.
+    Significant: lag 1 7.2 %, lags 2–5 3.6–4.2 %; any of 5 lags 20.9 %
+    (chance under white noise ≈ 5 % per lag, 22.6 % for any of 5).
+    → M1 returns over 60 bars show no memory beyond noise, apart from a
+    slight lag-1 mean reversion; consistent with V1-T58 (VR 0.89).
+
 ================================================================================
 10. TASK STATUS BOARD (update as work lands)
 ================================================================================
@@ -3452,6 +3487,8 @@ exit rule (close_when) and replay it as a profile.
   V1-T58   B       BUILT       MQ4 metrics / math (TASK 32): bugs fixed
                                (spread limit pips, accel floor, _at wrap);
                                6 metrics + acf in capp/physics; not wired
+  V1-T59   B       BUILT       PACF metric (TASK 33): math.pacf +
+                               return_pacf (PacfProfile); not wired
 
 Legacy design.txt tasks T1–T11: COMPLETE (or LEARNING-only for T5–T6).
 

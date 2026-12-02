@@ -25,6 +25,9 @@ EURUSD point (the unused ``point`` argument is gone from it and from
 bayesian_hold_score / neuron_hold_score); _at raises on a too-short series
 instead of wrapping to the newest value. Nothing here is wired into a signal.
 
+V1-T59 (TASKS.txt TASK 33): return_pacf (PacfProfile) — partial
+autocorrelation of bar returns in pips, via capp.physics.math.pacf. Not wired.
+
 Series convention
 -----------------
 Inputs are **oldest → newest** (IndData / project standard). The analysis
@@ -44,7 +47,7 @@ import numpy as np
 
 from csys.ctypes import SIG, DataPointStats
 
-from capp.physics.math import acf, covariance_matrix_2x2, matrix_determinant
+from capp.physics.math import acf, covariance_matrix_2x2, matrix_determinant, pacf
 
 ArrayLike = Union[Sequence[float], np.ndarray]
 
@@ -1311,6 +1314,42 @@ def variance_ratio(series: ArrayLike, q: int = 5, n: int = 60, shift: int = 1,
         return float("nan")
     rq = np.convolve(r, np.ones(q), mode="valid")
     return float(rq.var()) / (q * v1)
+
+
+# -------------------------------------------------------------------------
+# return_pacf — partial autocorrelation of returns (TASK 33, V1-T59)
+#
+#   No MQ4 original. ACF at lag k mixes the direct lag-k link with the
+#   chain through lags 1..k−1; PACF keeps only the direct part, so it shows
+#   how many bars of memory the returns really carry (an AR(p) process has
+#   PACF ≈ 0 beyond lag p). Bar-to-bar returns in pips, like
+#   return_autocorr. A lag is "significant" when |pacf| > 1.96 / √n (the
+#   approximate 95 % band under white noise).
+# -------------------------------------------------------------------------
+@dataclass(frozen=True)
+class PacfProfile:
+    pacf: Tuple[float, ...] = ()        # lags 1..nlags (NaN where not computable)
+    band: float = float("nan")          # 1.96 / √(returns used)
+    significant: Tuple[int, ...] = ()   # lags with |pacf| > band
+    n: int = 0                          # returns used
+
+    def at(self, lag: int) -> float:
+        """PACF at ``lag`` (1-based); NaN when out of range."""
+        return self.pacf[lag - 1] if 1 <= lag <= len(self.pacf) else float("nan")
+
+
+def return_pacf(series: ArrayLike, nlags: int = 5, n: int = 60, shift: int = 1,
+                pip_size: float = 1.0) -> PacfProfile:
+    """Partial autocorrelation of the last ``n`` bar returns (pips) at lags
+    1..``nlags`` (capp.physics.math.pacf, Yule–Walker / Durbin–Levinson).
+    Empty profile when the series is too short or the pip size is bad."""
+    r = _returns_pips(series, n, shift, pip_size)
+    if r.size < 3:
+        return PacfProfile(pacf=tuple(float("nan") for _ in range(max(nlags, 0))))
+    vals = tuple(float(v) for v in pacf(r, nlags)[1:])
+    band = 1.96 / math.sqrt(r.size)
+    sig = tuple(k for k, v in enumerate(vals, 1) if math.isfinite(v) and abs(v) > band)
+    return PacfProfile(pacf=vals, band=band, significant=sig, n=int(r.size))
 
 
 # -------------------------------------------------------------------------
