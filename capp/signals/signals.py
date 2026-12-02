@@ -50,7 +50,9 @@ from .body_vote import (
     peak_trough_sig_v2 as _peak_trough_sig_v2,
 )
 from .stats import mql_at, resolve_pip, slope_distribution, slope_val
-from .regime import DEFAULT_POLICY, REG_ER_OFF, REG_ER_ON, RegimeContext, RegimeTracker, default_lenses
+from capp.tick_volume import TodRVOL
+from .regime import (DEFAULT_POLICY, REG_ER_OFF, REG_ER_ON, REG_TREND_EMA, REG_TREND_MIN, REG_TREND_SPAN,
+                     RegimeContext, RegimeTracker, default_lenses)
 from .swing import SwingStructure
 
 # MQ4 SS::update slope windows (fast, wide) for baseSlope / slope30
@@ -114,6 +116,7 @@ class SanSignals:
         pt2_decay: float = PT2_DECAY,
         regime_policy: str = DEFAULT_POLICY,
         regime_er: Tuple[float, float] = (REG_ER_ON, REG_ER_OFF),
+        regime_trend: Tuple[int, float, int] = (REG_TREND_EMA, REG_TREND_MIN, REG_TREND_SPAN),
     ) -> None:
         # MQL SHIFT for closed-bar analysis (1 = previous bar if [0] is forming)
         self.default_shift = int(default_shift)
@@ -133,7 +136,13 @@ class SanSignals:
         self.pt2_lookback = int(pt2_lookback)
         self.pt2_decay = float(pt2_decay)
         # market regime panel (V1-T54): stateless lenses; structure reads _swing
-        self.regime = RegimeTracker(default_lenses(*regime_er), policy=regime_policy)
+        # trend lens (V1-T55 rev 3): (EMA period, min |slope| pips/bar, span bars)
+        self.regime = RegimeTracker(default_lenses(*regime_er, trend=tuple(regime_trend)),
+                                    policy=regime_policy)
+        # V1-T56: streaming time-of-day RVOL per symbol (fed once per closed
+        # bar in init_sig; seed_tod() adds older history) + last value
+        self._tod: Dict[int, TodRVOL] = {}
+        self._tod_val: Dict[int, Tuple[object, float]] = {}
         # kinetic_acceleration_sig_v1 flat regime per (symbol_id, series label)
         self._kin_v1_flat: Dict[Tuple[int, str], bool] = {}
         # pt_mode="swing" swing structure per symbol_id
@@ -544,6 +553,55 @@ class SanSignals:
     fuseSIG = fuse_sig
 
     # ------------------------------------------------------------------ init path
+    # ------------------------------------------------ time-of-day RVOL (V1-T56)
+    def _feed_tod(self, ind: IndData, sh: int, sid: int) -> float:
+        """Feed closed bars not yet seen to the symbol's TodRVOL; return the
+        RVOL of the bar at ``sh`` (NaN until 3 days per slot exist). Re-fed
+        bars are ignored (last_ts), so reseeds and repeated calls are safe."""
+        try:
+            times, ticks = ind.time, ind.tick_volume
+            n = len(times)
+            if n <= sh or len(ticks) != n:
+                return float("nan")
+            tod = self._tod.setdefault(sid, TodRVOL())
+            target = times[n - 1 - sh]
+            cached = self._tod_val.get(sid)
+            if cached is not None and cached[0] == target:
+                return cached[1]
+            val = float("nan")
+            start = n - sh
+            if tod.last_ts is not None:          # only bars after the last fed one
+                while start > 0 and times[start - 1] > tod.last_ts:
+                    start -= 1
+            else:
+                start = 0
+            for i in range(start, n - sh):
+                r = tod.update(times[i], float(ticks[i]))
+                if times[i] == target:
+                    val = r
+            if val != val and cached is not None and cached[0] == target:
+                val = cached[1]
+            self._tod_val[sid] = (target, val)
+            return val
+        except Exception:  # noqa: BLE001 — activity must never stop signals
+            return float("nan")
+
+    def seed_tod(self, sid: int, times, ticks) -> Tuple[int, int]:
+        """Rebuild the symbol's TodRVOL from closed bars (any order, may
+        overlap; deduplicated by time). Pass the seed history merged with the
+        bars already fed. Returns (bars fed, distinct dates)."""
+        bars = {}
+        for t_, v in zip(times, ticks):
+            bars[t_] = float(v)
+        tod = TodRVOL()
+        last = float("nan")
+        for t_ in sorted(bars):
+            last = tod.update(t_, bars[t_])
+        self._tod[sid] = tod
+        if bars:
+            self._tod_val[sid] = (max(bars), last)
+        return len(bars), len({t_.date() for t_ in bars})
+
     def init_sig(
         self,
         ind: IndData,
@@ -641,7 +699,7 @@ class SanSignals:
         self._swing_regime(ind, sh)                 # no-op if this bar is already fed
         t.regime = self.regime.update(ind, t, RegimeContext(
             shift=sh, pip=resolve_pip(pip, point), atr_pips=atr_pips,
-            swing=self._swing.get(sid),
+            swing=self._swing.get(sid), rvol_tod=self._feed_tod(ind, sh, sid),
         ))
         t.market_regime = t.regime.consensus
 

@@ -24,15 +24,18 @@ from csys.cindicators.snapshot import compute_indicators
 
 # Application layer
 from capp.signals import SanSignals
-from capp.strategies import CStrategies, MarketFirewall, ProfitTrail
-from capp.strategies.firewall import atr_pips_of, spread_pips_of
+from capp.strategies import (DEFAULT_PROFILE, CStrategies, ProfitTrail, StrategyProfile, get_profile,
+                             with_overrides)
+from capp.strategies.firewall import spread_pips_of
 from capp.signals.stats import resolve_pip
 from capp.tradelog import TradeLogAgent, TradeLogConfig
-from capp.tick_volume import TickPressure, TodRVOL, tick_volume_fields, tick_volume_snapshot
+from capp.tick_volume import (TICK_FIELDS, TickPressure, TickVolumeSnapshot, tick_volume_fields,
+                              tick_volume_snapshot)
 from capp.utils import PositionPnL, SanUtils
 
 
 RECONCILE_ATTEMPTS = 3      # reconcile tries per session before reconnecting
+TOD_SEED_DAYS = 7           # V1-T56: calendar days of M1 history to seed TodRVOL
 RECONCILE_RETRY_S = 5.0
 
 
@@ -52,7 +55,7 @@ class CTraderApp:
         → fetch_position_pnls (single-flight reconcile + unrealized PnL)
         → SanUtils.get_total_trade_profits
         → strategies.evaluate
-        → MarketFirewall (V1-T55: TRADE / NOTRADE on entries; off by default)
+          (V1-T57: inside, the profile's MarketFirewall + close_when rule)
         → OrderExecutor.handle_signal
 
     Account PnL is serialized: concurrent symbol bar cycles join one in-flight
@@ -62,17 +65,19 @@ class CTraderApp:
     def __init__(
         self,
         config,
-        active_strategy: int = 1,
+        active_strategy: Optional[int] = None,
         *,
         trade_volume: float = 10000.0,
         trade_label: str = "cSanOpenAPI",
         trading_enabled: bool = True,
         dry_run: bool = False,
         trade_log: Optional[TradeLogConfig] = None,
-        pt_mode: str = "candle",
-        profit_trail: bool = False,
-        firewall: str = "off",
+        pt_mode: Optional[str] = None,
+        profit_trail: Optional[bool] = None,
+        firewall: Optional[str] = None,
         firewall_policy: Optional[str] = None,
+        firewall_volume_policy: Optional[str] = None,
+        profile: Union[str, StrategyProfile, None] = None,
     ):
         self.api = CTraderOpenAPI(config)
         self.api.on_ready = self.on_init
@@ -101,10 +106,9 @@ class CTraderApp:
         # per closed bar with the tick-volume metrics; no trading effect)
         self.tick_pressure: Dict[int, TickPressure] = {}
         self._tick_pressure_warned: set = set()
-        # V1-T52: streaming time-of-day RVOL per symbol (seeded from history,
-        # then fed each closed bar once; works across days unlike IndData's
-        # 2000-bar window)
-        self.tod_rvol: Dict[int, TodRVOL] = {}
+        # V1-T56: time-of-day RVOL lives in SanSignals (fed in init_sig);
+        # symbols whose TodRVOL got the TOD_SEED_DAYS history seed
+        self._tod_seeded: set = set()
         self.bar_interval = 60  # seconds between synthetic bars (M1)
         self.bar_period = "M1"
         # Long window so SMMA ima240/ima500 converge (MQ4 MAs see full history)
@@ -129,21 +133,24 @@ class CTraderApp:
         # design.txt: signals → strategies (once per cycle)
         # peak_trough_sig mode for Strategy_8 (V1-T46: "candle" =
         # peak_trough_sig_v2 default; "swing" = V1-T44)
-        self.signals = SanSignals(default_shift=1, pt_mode=pt_mode)
-        self.strategies = CStrategies(self.signals, active=active_strategy)
+        # V1-T57: a strategy profile bundles strategy, signal mode, exit rule,
+        # market firewall and trail; the legacy kwargs override its fields
+        # (no profile → the default profile, so CTraderApp(cfg,
+        # active_strategy=8) still means S8 candle with firewall off)
+        base = profile if isinstance(profile, StrategyProfile) else get_profile(profile or DEFAULT_PROFILE)
+        self.profile = with_overrides(
+            base, strategy=active_strategy, pt_mode=pt_mode, profit_trail=profit_trail,
+            firewall=firewall, firewall_policy=firewall_policy,
+            firewall_volume_policy=firewall_volume_policy,
+        )
+        self.signals = SanSignals(default_shift=1, pt_mode=self.profile.pt_mode)
+        self.strategies = CStrategies.from_profile(self.profile, self.signals)
         self.last_t_sig: Dict[int, T_SIG] = {}
         self.last_trade_sig: Dict[int, SIG] = {}
         self.last_total_trade_profits: float = 0.0
-        # V1-T38: ATR trailing profit lock over these strategies' output
-        # (off by default since V1-T44: it cut swing trends short; opt in)
-        self.profit_trail = ProfitTrail()
-        self.trail_strategies = {8} if profit_trail else set()
-        # V1-T55: market firewall (spread → regime) over the strategy output;
-        # only drops flat entries, never closes. "off" still computes the
-        # would-be decision for logging / the paper book.
-        self.firewall = (MarketFirewall(firewall, firewall_policy) if firewall_policy
-                         else MarketFirewall(firewall))
-        self.last_raw_sig: Dict[int, SIG] = {}
+        # V1-T38: ATR trailing profit lock over the strategy output (profile)
+        self.profit_trail = ProfitTrail(*self.profile.trail_atr)
+        self.trail_strategies = {self.profile.strategy} if self.profile.profit_trail else set()
 
         # TASK 11: at most one account PnL fetch in flight (multi-symbol bars join it)
         self._pnl_fetch_inflight: Optional[defer.Deferred] = None
@@ -396,9 +403,51 @@ class CTraderApp:
                 f"ATR={atr_last:.5f} SIG={trade_sig}"
             )
 
+        if loaded and symbol_id not in self._tod_seeded:
+            self._seed_tod_history(symbol_id, gen)      # V1-T56, async; never blocks trading
+
         self._hist_pending -= 1
         if self._hist_pending <= 0:
             self._on_all_historical_loaded(gen)
+
+    @defer.inlineCallbacks
+    def _seed_tod_history(self, symbol_id: int, gen: int):
+        """V1-T56: fetch TOD_SEED_DAYS of M1 bars (2-day chunks) only to seed
+        the time-of-day RVOL (IndData stays bar_count bars). Session-gated;
+        failure leaves TodRVOL in warm-up (logged), trading is unaffected."""
+        name = self.symbol_map.get(symbol_id, f"ID_{symbol_id}")
+        try:
+            data = self.hist_bars[symbol_id]
+            digits = self.symbol_digits.get(symbol_id, getattr(data, "digits", None))
+            end = datetime.now(timezone.utc)
+            frm_all = end - timedelta(days=TOD_SEED_DAYS)
+            got = {}
+            to = end
+            while to > frm_all:
+                frm = max(to - timedelta(days=2), frm_all)
+                resp = yield self.api.get_trendbars(
+                    symbol_id=symbol_id, period=self.bar_period, count=2 * 1440 + 10,
+                    from_timestamp=int(frm.timestamp() * 1000), to_timestamp=int(to.timestamp() * 1000),
+                    client_msg_id=f"todseed_{symbol_id}_{int(frm.timestamp())}",
+                )
+                if self._stale(gen):
+                    return
+                for b in getattr(resp, "trendbar", []) or []:
+                    d = decode_trendbar(b, digits=digits)
+                    got[d["time"]] = float(d["volume"])
+                to = frm
+            data = self.hist_bars[symbol_id]             # may have been replaced meanwhile
+            last_closed = data.time[-2] if len(data.time) >= 2 else None
+            times = [t for t in got if last_closed is None or t <= last_closed]
+            ticks = [got[t] for t in times]
+            times += list(data.time)[:-1]                # bars already fed (closed only)
+            ticks += list(data.tick_volume)[:-1]
+            n, days = self.signals.seed_tod(symbol_id, times, ticks)
+            self._tod_seeded.add(symbol_id)
+            self._note(f"✅ TodRVOL seeded [{name}]: {n} bars, {days} days")
+        except Exception as e:  # noqa: BLE001
+            if not self._stale(gen):
+                self._note(f"⚠️  TodRVOL seed failed [{name}]: {e} — time-of-day RVOL stays in warm-up")
 
     def on_historical_error(self, failure, symbol_id: int, gen: int = 0):
         if self._stale(gen):
@@ -964,6 +1013,10 @@ class CTraderApp:
         log_tag: str = "",
     ) -> SIG:
         """Strategy + optional order after indicators (and PnL if live) are ready."""
+        data.quote_bar = self._quote_bar(data, sid)     # V1-T56: activity lens context
+        # V1-T57: spread for the strategy's firewall (live quote; unknown on seed)
+        data.spread_pips = (spread_pips_of(self.quotes.get(sid), float(data.pip_size or 0.0))
+                            if execute else float("nan"))
         trade_sig = self.strategies.evaluate(
             data,
             total_trade_profits=total_trade_profits,
@@ -973,7 +1026,6 @@ class CTraderApp:
         t_sig = self.strategies.last_t_sig
         if t_sig is not None:
             self.last_t_sig[sid] = t_sig
-        trade_sig = self._apply_firewall(data, sid, t_sig, trade_sig, live=execute)
         self.last_trade_sig[sid] = trade_sig
         self.last_total_trade_profits = float(total_trade_profits)
 
@@ -990,7 +1042,7 @@ class CTraderApp:
                         f"after >= {self.profit_trail.activate_atr:g} ATR profit)"
                     )
             if self.trade_log.enabled:
-                fw = self.firewall.last.get(sid)
+                fw = self.strategies.last_fw.get(sid)
                 self.trade_log.on_decision(
                     data=data,
                     symbol_id=sid,
@@ -1009,21 +1061,6 @@ class CTraderApp:
             self._log_cycle_result(data, sid, trade_sig, total_trade_profits, log_tag)
 
         return trade_sig
-
-    def _apply_firewall(self, data: IndData, sid: int, t_sig: Optional[T_SIG],
-                        trade_sig: SIG, *, live: bool) -> SIG:
-        """V1-T55: one firewall decision per closed bar; NOTRADE drops only a
-        flat BUY / SELL. Spread from the cached quote (ask − bid, pips) on
-        live cycles only (seed bars → unknown); ATR of the closed bar in pips."""
-        self.last_raw_sig[sid] = trade_sig
-        try:
-            pip = resolve_pip(getattr(data, "pip_size", 0.0), getattr(data, "point", 0.0))
-            spread = spread_pips_of(self.quotes.get(sid), pip) if live else None
-            d = self.firewall.decide(t_sig, spread, atr_pips_of(data, 1), sid)
-            return self.firewall.apply(trade_sig, d, self.executor.position_side(sid))
-        except Exception as e:  # noqa: BLE001 — a firewall bug must not stop exits
-            print(f"⚠️  firewall failed for {sid}: {e} — signal passed unchanged")
-            return trade_sig
 
     def _apply_profit_trail(self, data: IndData, sid: int, trade_sig: SIG) -> SIG:
         """V1-T38: ATR trail on the last closed bar ([-2]; [-1] is forming)."""
@@ -1068,8 +1105,8 @@ class CTraderApp:
                 if self.executor.has_position(sid) else None,
                 tag=log_tag,
                 tick_volume=self._tick_volume_row(data, sid),
-                firewall=self.firewall.last.get(sid),
-                raw_sig=self.last_raw_sig.get(sid),
+                firewall=self.strategies.last_fw.get(sid),
+                raw_sig=self.strategies.last_raw_sig.get(sid),
             )
             return
         tag = f" ({log_tag})" if log_tag else ""
@@ -1126,25 +1163,46 @@ class CTraderApp:
                 self._tick_pressure_warned.add(symbol_id)
                 print(f"⚠️  tick pressure update failed for {symbol_id}: {e}")
 
+    def _quote_bar(self, data: IndData, sid: int) -> Optional[Dict[str, float]]:
+        """V1-T56: live quote counts (q_* fields) of the bar that just closed,
+        or None when no quotes were seen for it."""
+        try:
+            tp = self.tick_pressure.get(sid)
+            if tp is None or len(data.time) < 2:
+                return None
+            tb = tp.bar_at(data.time[-2])
+            if tb is None:
+                return None
+            pip = float(getattr(data, "pip_size", 0.0) or 0.0)
+            f = tick_volume_fields(None, tb, tp.pressure_ema, pip)
+            return {k: f[k] for k in TICK_FIELDS}
+        except Exception:  # noqa: BLE001 — metrics must never affect trading
+            return None
+
     def _tick_volume_row(self, data: IndData, sid: int) -> Optional[Dict[str, float]]:
-        """V1-T51: tick-volume metrics + tick-rule counts of the bar that just
-        closed ([-2]; [-1] is forming). None when too few bars or on error."""
+        """V1-T51 / V1-T56: tick-volume metrics + quote counts of the bar that
+        just closed ([-2]; [-1] is forming). Bar metrics come from the regime
+        panel's activity lens (computed once per bar, tv_rvol_tod = seeded
+        TodRVOL); recomputed here only if the lens is missing."""
         if len(data.close) < 3 or len(data.time) != len(data.close):
             return None
         try:
-            times, ticks = list(data.time), list(data.tick_volume)
-            snap = tick_volume_snapshot(
-                times, list(data.high), list(data.low), list(data.close), ticks, shift=1,
-            )
-            tod = self.tod_rvol.setdefault(sid, TodRVOL())
-            live_tod = float("nan")
-            for t, v in zip(times[:-1], ticks[:-1]):      # closed bars not yet fed
-                if tod.last_ts is None or t > tod.last_ts:
-                    r = tod.update(t, v)
-                    if t == times[-2]:
-                        live_tod = r
-            if live_tod == live_tod:
-                snap.rvol_tod = live_tod
+            t_sig = self.last_t_sig.get(sid)
+            mr = getattr(t_sig, "regime", None)
+            av = mr.views.get("activity") if mr is not None else None
+            if av is not None and av.values:
+                g = av.values.get
+                snap = TickVolumeSnapshot(
+                    ticks=g("ticks"), rvol5=g("rvol5"), rvol15=g("rvol15"), rvol30=g("rvol30"),
+                    rvol_tod=g("rvol_tod"), spike=g("spike"), imbalance=g("clv_imbalance"),
+                    delta_ema=g("delta_ema"), effort_ratio=g("effort_ratio"),
+                    effort_state=g("effort_state"), vpa=g("vpa"),
+                )
+            else:
+                snap = tick_volume_snapshot(
+                    [], list(data.high)[-302:], list(data.low)[-302:], list(data.close)[-302:],
+                    list(data.tick_volume)[-302:], shift=1,
+                )
             tp = self.tick_pressure.get(sid)
             tb = tp.bar_at(data.time[-2]) if tp is not None else None
             ema = tp.pressure_ema if tp is not None else float("nan")

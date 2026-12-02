@@ -30,6 +30,12 @@ does not re-buy the top. It only ever emits CLOSE (no SL/TP, policy I1–I10
 unchanged). Off by default since V1-T44: on the swing regime it cut replay
 net from +909 to +56 pips (Aug 5 – Oct 21) by exiting trends on pullbacks;
 CTraderApp(profit_trail=True) opts in.
+
+V1-T57: the market firewall and the exit rule belong to the strategy layer.
+CStrategies.from_profile(profile, signals) builds a strategy with its own
+MarketFirewall and close_when rule; decide() = run_strategy → firewall
+(entries only) → close_when; evaluate() = init_sig + decide. The
+orchestrator only selects a profile (capp/strategies/profiles.py).
 """
 
 from __future__ import annotations
@@ -39,6 +45,10 @@ from typing import Dict, Optional, Sequence
 
 from csys.ctypes import IndData, SIG, T_SIG
 from capp.signals import SanSignals
+from capp.signals.stats import mql_at, resolve_pip
+
+from .firewall import FirewallDecision, MarketFirewall, atr_pips_of
+from .profiles import CLOSE_WHEN, StrategyProfile
 
 # Strategy_8 candle entry gate (V1-T47, TASKS.txt follow-up to TASK 27):
 # a flat book opens only when both peak_trough_sig_v2 scores (pt2_data
@@ -67,6 +77,12 @@ class CStrategies:
         s8_candle_close: bool = True,
         s8_min_score: float = S8_MIN_SCORE,
         regime_gate: str = "off",
+        firewall: Optional[MarketFirewall] = None,
+        close_when: Optional[str] = None,
+        close_slope_ma: int = 30,
+        close_slope_min: float = 0.10,
+        close_slope_span: int = 5,
+        profile: Optional[StrategyProfile] = None,
     ) -> None:
         self.signals = signals or SanSignals()
         self.active = int(active)  # Strategy_1 .. Strategy_9
@@ -87,6 +103,34 @@ class CStrategies:
         self.last_sig: SIG = SIG.NOSIG
         # Strategy_6 sticky HSIG state per symbol_id (see strategy_6)
         self._hsig_state: Dict[int, _HSigState] = {}
+        # V1-T57: the strategy's own market firewall (entries only) and exit
+        # rule; default = firewall off, act on every CLOSE (pre-V1-T57)
+        self.firewall = firewall if firewall is not None else MarketFirewall("off")
+        cw = close_when if close_when is not None else ("always" if self.s8_candle_close else "never")
+        if cw not in CLOSE_WHEN:
+            raise ValueError(f"close_when must be one of {CLOSE_WHEN}")
+        if cw == "firewall" and not self.firewall.enabled:
+            raise ValueError("close_when='firewall' needs an enabled firewall")
+        self.close_when = cw
+        self.close_slope_ma, self.close_slope_min = int(close_slope_ma), float(close_slope_min)
+        self.close_slope_span = int(close_slope_span)
+        self.profile = profile
+        self.last_raw_sig: Dict[int, SIG] = {}
+        self.last_fw: Dict[int, FirewallDecision] = {}
+        self.last_close_slope: Dict[int, float] = {}
+
+    @classmethod
+    def from_profile(cls, profile: StrategyProfile, signals: Optional[SanSignals] = None,
+                     **kw) -> "CStrategies":
+        """Strategy with the profile's firewall, exit rule and gates
+        (V1-T57). ``signals`` should run pt_mode = profile.pt_mode."""
+        fw = MarketFirewall(profile.firewall, profile.firewall_policy,
+                            volume_policy=profile.firewall_volume_policy)
+        return cls(signals, active=profile.strategy, s8_candle_close=profile.s8_candle_close,
+                   s8_min_score=profile.s8_min_score, regime_gate=profile.regime_gate,
+                   firewall=fw, close_when=profile.close_when,
+                   close_slope_ma=profile.close_slope_ma, close_slope_min=profile.close_slope_min,
+                   close_slope_span=profile.close_slope_span, profile=profile, **kw)
 
     # ------------------------------------------------------------------ API
     def evaluate(
@@ -107,15 +151,62 @@ class CStrategies:
         """
         t_sig = self.signals.init_sig(ind, shift=shift)
         self.last_t_sig = t_sig
-        n = self.active if strategy is None else int(strategy)
-        sig = self.run_strategy(
-            n, t_sig, total_trade_profits, symbol_id=int(getattr(ind, "symbol_id", 0) or 0),
-            position_side=position_side,
-        )
+        sig = self.decide(ind, t_sig, total_trade_profits=total_trade_profits, strategy=strategy,
+                          position_side=position_side)
         t_sig.strategy_sig = sig
         t_sig.open_sig = sig
         self.last_sig = sig
         return sig
+
+    def decide(
+        self,
+        ind: IndData,
+        t_sig: T_SIG,
+        *,
+        total_trade_profits: float = 0.0,
+        strategy: Optional[int] = None,
+        position_side: Optional[SIG] = None,
+        spread_pips: Optional[float] = None,
+    ) -> SIG:
+        """Strategy_N → market firewall (entries only) → close_when (V1-T57).
+        Call once per closed bar per symbol (the firewall keeps a per-symbol
+        open-bar count). ``spread_pips`` defaults to ind.spread_pips (NaN =
+        unknown). last_raw_sig / last_fw hold the pre-firewall output and the
+        decision for logging."""
+        sid = int(getattr(ind, "symbol_id", 0) or 0)
+        n = self.active if strategy is None else int(strategy)
+        raw = self.run_strategy(n, t_sig, total_trade_profits, symbol_id=sid,
+                                position_side=position_side)
+        self.last_raw_sig[sid] = raw
+        sig, d = raw, None
+        try:
+            sp = getattr(ind, "spread_pips", float("nan")) if spread_pips is None else spread_pips
+            d = self.firewall.decide(t_sig, sp, atr_pips_of(ind, 1), sid)
+            self.last_fw[sid] = d
+            sig = MarketFirewall.apply(raw, d, position_side)
+        except Exception as e:  # noqa: BLE001 — a firewall bug must not stop exits
+            print(f"⚠️  firewall failed for {sid}: {e} — signal passed unchanged")
+        if sig == SIG.CLOSE and position_side in (SIG.BUY, SIG.SELL):
+            if self.close_when == "never":
+                sig = SIG.NOSIG              # exit on an opposite signal only
+            elif self.close_when == "sloping":
+                slope = self._close_slope(ind)
+                self.last_close_slope[sid] = slope
+                if not (slope == slope and abs(slope) > self.close_slope_min):
+                    sig = SIG.NOSIG          # sideways: hold through the counter-candle CLOSE
+            elif self.close_when == "firewall" and d is not None and d.sig == SIG.TRADE:
+                sig = SIG.NOSIG              # market still tradable: hold
+        return sig
+
+    def _close_slope(self, ind: IndData) -> float:
+        """ima<close_slope_ma> slope of the closed bar in pips per bar."""
+        try:
+            pip = resolve_pip(getattr(ind, "pip_size", 0.0), getattr(ind, "point", 0.0))
+            s = getattr(ind, f"ima{self.close_slope_ma}")
+            k = self.close_slope_span
+            return (float(mql_at(s, 1)) - float(mql_at(s, 1 + k))) / k / pip
+        except (IndexError, TypeError, ValueError, ZeroDivisionError, AttributeError):
+            return float("nan")
 
     def run_strategy(
         self,

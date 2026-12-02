@@ -26,6 +26,19 @@ Lenses (v1; constants REG_* are untuned starting points; "slope" =
   ma            ima30 / ima60 / ima120 slopes agree; stack; alignment
   kinetic       T_SIG.base_slope_sig_v2 (ima120 tail vs history)
   distribution  T_SIG.slope_dist_sig (skew + whipsaw veto)
+  trend         EMA(REG_TREND_EMA = 15) slope of closes in pips per bar over
+                REG_TREND_SPAN bars: |slope| > REG_TREND_MIN → UP / DOWN,
+                otherwise SIDEWAYS (flat). V1-T55 rev 3: the firewall needs
+                a trend to EXIST (either side), never to match the signal.
+                Computed here (IndData's ima* are SMMA); not in
+                DIRECTION_LENSES, so the V1-T54 consensus policies are
+                unchanged.
+  activity      tick volume (V1-T56): time-of-day RVOL (TodRVOL, owned by
+                SanSignals, passed in the context) < ACT_QUIET → SIDEWAYS
+                "quiet", otherwise abstains; energy quiet / normal / active
+                / spike. Bar metrics (capp.tick_volume) over the last
+                ACT_TAIL bars; live quote counts (IndData.quote_bar) as
+                values only. Never UP / DOWN; not in DIRECTION_LENSES.
 
 Firewall policies (V1-T55, FIREWALL_POLICIES, also in POLICIES): direction-
 blind verdicts for capp.strategies.firewall.MarketFirewall — SIG.TRADE
@@ -47,10 +60,13 @@ from dataclasses import dataclass, fields
 from typing import Callable, Dict, List, Optional, Protocol, Sequence, Tuple
 
 import numpy as np
+from scipy.signal import lfilter
 
 from csys.ctypes import DTYPE, IndData, MarketRegime, RegimeView, SIG, T_SIG
 
 from capp.physics.metrics import adx_kinetic, efficiency_ratio, fractal_alignment
+
+from capp.tick_volume import TV_SPIKE, tick_volume_snapshot
 
 from .stats import mql_at
 
@@ -70,6 +86,14 @@ REG_ADX_LIMIT = 20.0        # MQ4 adxSIG ADXLIMIT
 REG_ADX_PROX = 6.0          # MQ4 adxSIG PROXIMITYLIMIT
 REG_MA_FLAT = 0.0           # |slope| <= this (pips/bar) counts as flat for "agree"
 REG_KIN_FULL = 0.10         # |tail| (ATR per bar) giving kinetic strength 1
+REG_TREND_EMA = 15          # trend lens EMA period (bars, closes)
+REG_TREND_MIN = 0.10        # |EMA slope| above this (pips per bar) → a trend exists
+REG_TREND_SPAN = 1          # bars the trend slope is measured over (1 = bar to bar)
+REG_TREND_TAIL = 300        # closes the EMA is computed over (0.875^300 ≈ 4e-18: converged)
+ACT_QUIET = 0.70            # time-of-day RVOL below this → quiet (V1-T53: upside −37 %)
+ACT_ACTIVE = 1.50           # time-of-day RVOL above this → active
+ACT_TAIL = 300              # bars the activity bar metrics are computed over
+ACT_MIN_BARS = 40           # fewer bars → warm-up
 DIRECTION_LENSES = ("structure", "efficiency", "atr_slope", "adx", "ma", "kinetic", "distribution")
 
 _SIDE = {1: SIG.BUY, -1: SIG.SELL}
@@ -110,6 +134,7 @@ class RegimeContext:
     pip: float = 0.0            # pip size (price units per pip)
     atr_pips: float = _NAN      # ATR of the closed bar, in pips
     swing: object = None        # capp.signals.swing.SwingStructure (fed this bar) or None
+    rvol_tod: float = _NAN      # TodRVOL of the closed bar (SanSignals, V1-T56)
 
 
 class RegimeLens(Protocol):
@@ -399,9 +424,101 @@ class DistributionLens:
         return v
 
 
-def default_lenses(er_on: float = REG_ER_ON, er_off: float = REG_ER_OFF) -> List[RegimeLens]:
+class TrendLens:
+    """EMA slope of closes (pips per bar): does a trend exist? (V1-T55 rev 3)"""
+
+    name = "trend"
+
+    def __init__(self, period: int = REG_TREND_EMA, min_slope: float = REG_TREND_MIN,
+                 span: int = REG_TREND_SPAN, tail: int = REG_TREND_TAIL) -> None:
+        if period < 1 or span < 1 or min_slope < 0:
+            raise ValueError("trend lens: period >= 1, span >= 1, min_slope >= 0")
+        self.period, self.min_slope, self.span, self.tail = int(period), float(min_slope), int(span), int(tail)
+
+    def update(self, ind: IndData, t: T_SIG, ctx: RegimeContext) -> RegimeView:
+        v = RegimeView(lens=self.name)
+        sh, pip = ctx.shift, ctx.pip
+        c = np.asarray(ind.close, dtype=float)
+        c = c[: len(c) - sh] if sh > 0 else c                 # closed bars only
+        c = c[-self.tail:]
+        if pip <= 0 or len(c) < max(3 * self.period, self.span + 2) or not np.all(np.isfinite(c)):
+            v.reason = "warmup"
+            return v
+        a = 2.0 / (self.period + 1.0)                          # e[0] = c[0], then EMA
+        e, _ = lfilter([a], [1.0, a - 1.0], c, zi=[(1.0 - a) * c[0]])
+        slope = (e[-1] - e[-1 - self.span]) / self.span / pip
+        s1 = (e[-1] - e[-2]) / pip
+        s5 = (e[-1] - e[-6]) / 5.0 / pip if len(e) > 5 else _NAN
+        v.values = {"ema": float(e[-1]), "slope_pips": float(slope), "slope1_pips": float(s1),
+                    "slope5_pips": float(s5), "min_slope_pips": self.min_slope}
+        v.strength = min(abs(slope) / (2.0 * self.min_slope), 1.0) if self.min_slope > 0 else 1.0
+        if abs(slope) > self.min_slope:
+            v.direction = _sign(slope)
+            v.state, v.reason = _SIDE[v.direction], ("up" if slope > 0 else "down")
+        else:
+            v.state, v.reason = SIG.SIDEWAYS, "flat"
+        return v
+
+
+_Q_KEYS = ("q_n", "q_imb", "q_imb_rule", "q_pressure_ema")
+
+
+class ActivityLens:
+    """Tick-volume activity (V1-T56). Direction-blind: quiet for this time
+    of day → SIDEWAYS, otherwise abstains. Flags for exits / analysis only."""
+
+    name = "activity"
+
+    def __init__(self, quiet: float = ACT_QUIET, active: float = ACT_ACTIVE,
+                 tail: int = ACT_TAIL) -> None:
+        self.quiet, self.active, self.tail = float(quiet), float(active), int(tail)
+
+    def update(self, ind: IndData, t: T_SIG, ctx: RegimeContext) -> RegimeView:
+        v = RegimeView(lens=self.name)
+        sh, n = ctx.shift, len(ind.tick_volume)
+        if n < ACT_MIN_BARS + sh or not (len(ind.high) == len(ind.low) == len(ind.close) == n):
+            v.reason = "warmup"
+            return v
+        m = min(n, self.tail + sh)
+        tail = lambda s: np.asarray(s, dtype=float)[-m:]  # noqa: E731
+        snap = tick_volume_snapshot([], tail(ind.high), tail(ind.low), tail(ind.close),
+                                    tail(ind.tick_volume), shift=sh)
+        tod = _f(ctx.rvol_tod)
+        v.values = {
+            "ticks": snap.ticks, "rvol5": snap.rvol5, "rvol15": snap.rvol15,
+            "rvol30": snap.rvol30, "rvol_tod": tod, "spike": snap.spike,
+            "effort_ratio": snap.effort_ratio, "effort_state": snap.effort_state,
+            "vpa": snap.vpa, "clv_imbalance": snap.imbalance, "delta_ema": snap.delta_ema,
+            "absorption": float(snap.effort_state == -1.0) if snap.effort_state == snap.effort_state else _NAN,
+            "thin": float(snap.effort_state == 1.0) if snap.effort_state == snap.effort_state else _NAN,
+        }
+        q = getattr(ind, "quote_bar", None) or {}
+        for k in _Q_KEYS:
+            v.values[k] = _f(q.get(k, _NAN))
+        v.values["q_mid_range_pips"] = _f(q.get("q_mid_range", _NAN))
+        qn, tk = v.values["q_n"], snap.ticks
+        v.values["q_coverage"] = qn / tk if qn == qn and tk == tk and tk > 0 else _NAN
+        if snap.rvol30 == snap.rvol30 and snap.rvol30 >= TV_SPIKE:
+            v.energy = "spike"
+        elif tod != tod:
+            v.reason = "warmup"
+            return v
+        else:
+            v.energy = "quiet" if tod < self.quiet else ("active" if tod > self.active else "normal")
+        v.reason = v.energy
+        if tod == tod:
+            v.strength = min(tod / (2.0 * self.active), 1.0)
+        if v.energy == "quiet":
+            v.state = SIG.SIDEWAYS
+        return v
+
+
+def default_lenses(er_on: float = REG_ER_ON, er_off: float = REG_ER_OFF,
+                   trend: Tuple[int, float, int] = (REG_TREND_EMA, REG_TREND_MIN, REG_TREND_SPAN)
+                   ) -> List[RegimeLens]:
     return [StructureLens(), EfficiencyLens(er_on, er_off), AtrSlopeLens(), VolatilityLens(),
-            AdxLens(), MaLens(), KineticLens(), DistributionLens()]
+            AdxLens(), MaLens(), KineticLens(), DistributionLens(), TrendLens(*trend),
+            ActivityLens()]
 
 
 # ============================================================ policies
@@ -469,7 +586,28 @@ def firewall_sideways(conditions: Sequence[Tuple[str, str]]) -> PolicyFn:
     return fn
 
 
-# Firewall policies (V1-T55; direction-blind, used by
+def firewall_trend(alive: Sequence[Tuple[str, str]] = ()) -> PolicyFn:
+    """Firewall policy (V1-T55 rev 3): a trend must EXIST, either side —
+    trend lens UP / DOWN → SIG.TRADE ("up" / "down"), flat → SIDEWAYS. The
+    side is not compared with the inner signal (user decision). ``alive``
+    conditions (lens, reason) are checked first and give SIDEWAYS."""
+    def fn(mr: MarketRegime) -> Tuple[SIG, str]:
+        if alive:
+            if _view(mr, "volatility").reason in ("warmup", "") or not mr.views:
+                return SIG.NOSIG, "warmup"
+            for lens, reason in alive:
+                if _view(mr, lens).reason == reason:
+                    return SIG.SIDEWAYS, reason
+        tv = _view(mr, "trend")
+        if tv.state in (SIG.BUY, SIG.SELL):
+            return SIG.TRADE, tv.reason
+        if tv.state == SIG.SIDEWAYS:
+            return SIG.SIDEWAYS, tv.reason or "flat"
+        return SIG.NOSIG, "warmup"
+    return fn
+
+
+# Firewall policies (V1-T55; never aligned with the signal, used by
 # capp.strategies.firewall.MarketFirewall, not as consensus):
 #   dead    = volatility lens: ATR < REG_VOL_DEAD × slow ATR (pips)
 #   whipsaw = distribution lens: heavy slope tails both sides
@@ -477,8 +615,26 @@ FIREWALL_POLICIES: Dict[str, PolicyFn] = {
     "fw_dead_or_whipsaw": firewall_sideways((("volatility", "dead"), ("distribution", "whipsaw"))),
     "fw_whipsaw": firewall_sideways((("distribution", "whipsaw"),)),
     "fw_dead": firewall_sideways((("volatility", "dead"),)),
+    # rev 3: a trend must exist (|EMA15 slope| > 0.1 pips/bar, either side)
+    "fw_trend": firewall_trend(),
+    "fw_trend_alive": firewall_trend((("volatility", "dead"), ("distribution", "whipsaw"))),
 }
 DEFAULT_FIREWALL_POLICY = "fw_dead_or_whipsaw"
+
+
+def fw_quiet(mr: MarketRegime) -> Tuple[SIG, str]:
+    """Firewall VOLUME stage policy (V1-T56): activity lens quiet →
+    SIDEWAYS; warm-up (no time-of-day RVOL yet) → NOSIG; else TRADE."""
+    v = _view(mr, "activity")
+    if v.state == SIG.SIDEWAYS:
+        return SIG.SIDEWAYS, v.reason or "quiet"
+    if v.reason in ("warmup", "") or v.reason.startswith("error"):
+        return SIG.NOSIG, "warmup"
+    return SIG.TRADE, v.reason
+
+
+FW_VOLUME_POLICIES: Dict[str, PolicyFn] = {"fw_quiet": fw_quiet}
+DEFAULT_FW_VOLUME_POLICY = "fw_quiet"
 
 POLICIES: Dict[str, PolicyFn] = {
     **FIREWALL_POLICIES,
@@ -534,7 +690,7 @@ def regime_line(mr: MarketRegime) -> str:
     """Compact one-line summary for the trade log."""
     parts = []
     for name, v in mr.views.items():
-        tag = v.energy if (name == "volatility" and v.energy) else regime_label(v.state)
+        tag = v.energy if (name in ("volatility", "activity") and v.energy) else regime_label(v.state)
         parts.append(f"{name}={tag}" + (f":{v.reason}" if v.reason and v.reason != tag else ""))
     return (f"{regime_label(mr.consensus)} ({mr.consensus_policy}: {mr.consensus_reason}) "
             f"up={mr.agree_up} down={mr.agree_down} side={mr.agree_side} | " + " ".join(parts))

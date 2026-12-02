@@ -2,7 +2,7 @@
 Market firewall — an outer shell that decides whether NEW trades may be
 opened at all (TASKS.txt TASK 30, docs/design_v1.txt V1-T55; not MQ4).
 
-Order: SPREAD → REGIME (→ VOLUME later). Output: SIG.TRADE or SIG.NOTRADE
+Order: SPREAD → REGIME → VOLUME (volume stage: V1-T56). Output: SIG.TRADE or SIG.NOTRADE
 plus a reason. Evaluated once per closed bar per symbol, after
 CStrategies.evaluate and before ProfitTrail / OrderExecutor. The inner
 signals stay pure: spread and regime are not passed to every function.
@@ -29,6 +29,13 @@ Rules:
                   "regime_warmup". Persistence: TRADE only after
                   ``open_bars`` consecutive open bars (default 1 = at once;
                   NOTRADE "regime_opening k/n" before that).
+  volume stage    (V1-T56) FW_VOLUME_POLICIES[volume_policy]: activity lens
+                  quiet for this time of day → NOTRADE "quiet"; activity
+                  warm-up (TodRVOL not ready) → TRADE "volume_unknown"
+                  (permissive, like spread_unknown); else TRADE
+                  "volume_open"
+  modes           "off" or any "+"-joined subset of spread / regime /
+                  volume, normalised to that order (e.g. regime+volume)
   result          TRADE only if every enabled stage says TRADE; the first
                   NOTRADE stage's reason is reported. TRADE reasons of the
                   enabled stages are joined with "+".
@@ -46,14 +53,29 @@ from typing import Dict, Optional
 
 from csys.ctypes import IndData, SIG, T_SIG
 
-from capp.signals.regime import DEFAULT_FIREWALL_POLICY, FIREWALL_POLICIES
+from capp.signals.regime import (DEFAULT_FIREWALL_POLICY, DEFAULT_FW_VOLUME_POLICY,
+                                 FIREWALL_POLICIES, FW_VOLUME_POLICIES)
 from capp.signals.stats import mql_at, resolve_pip
 
 FW_SPREAD_FLOOR_PIPS = 0.5      # spread limit floor (pips)
 FW_SPREAD_ATR = 0.25            # spread limit as a share of ATR (pips)
 FW_OPEN_BARS = 1                # consecutive regime-open bars before TRADE
 
-MODES = ("off", "spread", "regime", "spread+regime")
+STAGES = ("spread", "regime", "volume")
+MODES = ("off", "spread", "regime", "volume", "spread+regime", "spread+volume",
+         "regime+volume", "spread+regime+volume")
+
+
+def normalize_mode(mode: str) -> str:
+    """'off' or a '+'-joined subset of STAGES in canonical order;
+    ValueError otherwise (e.g. 'volume+spread' → 'spread+volume')."""
+    m = (mode or "off").strip().lower()
+    if m == "off":
+        return m
+    parts = {p.strip() for p in m.split("+") if p.strip()}
+    if not parts or not parts <= set(STAGES):
+        raise ValueError(f"firewall mode must be off or a '+'-joined subset of {STAGES}, got {mode!r}")
+    return "+".join(x for x in STAGES if x in parts)
 _NAN = float("nan")
 
 
@@ -89,6 +111,8 @@ class FirewallDecision:
     limit_pips: float = _NAN
     regime: SIG = SIG.NOSIG           # firewall policy verdict (TRADE = open)
     regime_reason: str = ""
+    volume: SIG = SIG.NOSIG           # volume policy verdict (TRADE = open, V1-T56)
+    volume_reason: str = ""
     policy: str = ""
     mode: str = "off"
 
@@ -108,12 +132,16 @@ class MarketFirewall:
         mode: str = "off",
         policy: str = DEFAULT_FIREWALL_POLICY,
         *,
+        volume_policy: str = DEFAULT_FW_VOLUME_POLICY,
         spread_floor_pips: float = FW_SPREAD_FLOOR_PIPS,
         spread_atr: float = FW_SPREAD_ATR,
         open_bars: int = FW_OPEN_BARS,
     ) -> None:
-        if mode not in MODES:
-            raise ValueError(f"firewall mode must be one of {MODES}, got {mode!r}")
+        mode = normalize_mode(mode)
+        if volume_policy not in FW_VOLUME_POLICIES:
+            raise ValueError(f"firewall volume policy must be one of {tuple(FW_VOLUME_POLICIES)}, "
+                             f"got {volume_policy!r}")
+        self.volume_policy = volume_policy
         if policy not in FIREWALL_POLICIES:
             raise ValueError(f"firewall policy must be one of {tuple(FIREWALL_POLICIES)}, got {policy!r}")
         self.mode = mode
@@ -130,7 +158,7 @@ class MarketFirewall:
 
     @property
     def stages(self) -> tuple:
-        return ("spread", "regime") if self.mode in ("off", "spread+regime") else (self.mode,)
+        return STAGES if self.mode == "off" else tuple(self.mode.split("+"))
 
     def reset(self, symbol_id: Optional[int] = None) -> None:
         if symbol_id is None:
@@ -171,6 +199,18 @@ class MarketFirewall:
             return SIG.NOTRADE, "regime_warmup", verdict, why
         return SIG.NOTRADE, why or verdict.name.lower(), verdict, why   # SIDEWAYS / CLOSE
 
+    def volume_stage(self, t_sig: Optional[T_SIG]):
+        mr = getattr(t_sig, "regime", None) if t_sig is not None else None
+        if mr is None or not mr.views:
+            verdict, why = SIG.NOSIG, "warmup"
+        else:
+            verdict, why = FW_VOLUME_POLICIES[self.volume_policy](mr)
+        if verdict in (SIG.SIDEWAYS, SIG.CLOSE):
+            return SIG.NOTRADE, why or "quiet", verdict, why
+        if verdict == SIG.NOSIG:
+            return SIG.TRADE, "volume_unknown", verdict, why
+        return SIG.TRADE, "volume_open", verdict, why
+
     # ------------------------------------------------------------ API
     def decide(
         self,
@@ -185,8 +225,10 @@ class MarketFirewall:
         results = []
         s_sig, s_why, d.spread_pips, d.limit_pips = self.spread_stage(spread_pips, atr_pips)
         r_sig, r_why, d.regime, d.regime_reason = self.regime_stage(t_sig, symbol_id)
+        v_sig, v_why, d.volume, d.volume_reason = self.volume_stage(t_sig)
+        by_stage = {"spread": (s_sig, s_why), "regime": (r_sig, r_why), "volume": (v_sig, v_why)}
         for stage in self.stages:
-            results.append((s_sig, s_why) if stage == "spread" else (r_sig, r_why))
+            results.append(by_stage[stage])
         blocked = [w for s, w in results if s == SIG.NOTRADE]
         d.would = SIG.NOTRADE if blocked else SIG.TRADE
         d.would_reason = blocked[0] if blocked else "+".join(w for _, w in results)
@@ -212,8 +254,10 @@ class MarketFirewall:
         """Compact log text: decision, reason, spread, limit, regime verdict."""
         sp = f"{d.spread_pips:.2f}p" if d.spread_pips == d.spread_pips else "?"
         reg = "OPEN" if d.regime == SIG.TRADE else d.regime.name
+        vol = "OPEN" if d.volume == SIG.TRADE else d.volume.name
         txt = (f"{d.sig.name} reason={d.reason} spread={sp} limit={d.limit_pips:.2f}p "
-               f"regime={reg}:{d.regime_reason} ({d.policy}, mode={d.mode})")
+               f"regime={reg}:{d.regime_reason} volume={vol}:{d.volume_reason} "
+               f"({d.policy}, mode={d.mode})")
         if d.mode == "off":
             txt += f" would={d.would.name}:{d.would_reason}"
         return txt
@@ -228,5 +272,7 @@ class MarketFirewall:
             "fw_would": d.would.name, "fw_would_reason": d.would_reason,
             "fw_regime": "OPEN" if d.regime == SIG.TRADE else d.regime.name,
             "fw_regime_reason": d.regime_reason, "fw_policy": d.policy,
+            "fw_volume": "OPEN" if d.volume == SIG.TRADE else d.volume.name,
+            "fw_volume_reason": d.volume_reason,
             "spread_pips": d.spread_pips, "spread_limit_pips": d.limit_pips,
         }

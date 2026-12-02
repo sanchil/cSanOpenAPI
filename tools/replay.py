@@ -29,16 +29,16 @@ by the spread; costs are applied per trade instead (--spread pips +
 matches live's reseed (the reloaded history has the same hole). Positions
 are held through gaps, as live does.
 
-Variants: S8 candle (default: peak_trough_sig_v2, entry gate 0.6, V1-T47) /
-S8 candle raw (no gate, V1-T46) / S8 candle opp (+ exit on opposite only) /
-S8 candle opp raw / S8 candle opp+trail (ProfitTrail 3/2 ATR) /
-S8 candle opp+trail6/3 / S8 candle rg:consensus | rg:structure |
-rg:struct+eff / S8 candle opp rg:consensus (V1-T54 regime gates) /
-S8 candle fw:regime | fw:whipsaw | fw:dead / S8 candle opp fw:regime
-(V1-T55 market firewall, regime stage: bar CSVs carry no spread, so the
-spread stage would only say "spread_unknown"; --firewall-policy picks the
-fw:regime policy) / S8 swing / S8 swing+trail / S8 peaks / S8 peaks+trail /
-S8 structure / S8 structure+trail / S7 / S6.
+Variants = strategy profiles (V1-T57, capp/strategies/profiles.py): every
+profile carries its strategy, signal mode, exit rule (close_when), market
+firewall and trail, exactly as the live bot runs it. Default: all profiles
+(REPLAY_PROFILES); pick some with --profiles NAME …; --list-profiles shows
+them. Bar CSVs carry no spread, so firewall spread stages see
+"spread_unknown". --tod-seed-days N starts trading N days later and seeds
+TodRVOL from the skipped bars (as live seeds 7 days; V1-T56 volume stage).
+Former variant names → profiles: "S8 candle" = s8_candle, "S8 candle opp" =
+s8_candle_opp, "S8 candle fw:trend+alive" = s8_candle_fw_trend_alive, …
+(docs/design_v1.txt V1-T57).
 """
 
 from __future__ import annotations
@@ -56,11 +56,11 @@ from typing import Dict, List, Optional, Tuple
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from capp.signals.regime import DEFAULT_POLICY, POLICIES, REG_ER_OFF, REG_ER_ON  # noqa: E402
+from capp.signals.regime import (DEFAULT_POLICY, POLICIES, REG_ER_OFF, REG_ER_ON,  # noqa: E402
+                                 REG_TREND_EMA, REG_TREND_MIN, REG_TREND_SPAN)
 from capp.signals import SanSignals  # noqa: E402
-from capp.signals.regime import DEFAULT_FIREWALL_POLICY, FIREWALL_POLICIES  # noqa: E402
-from capp.strategies import CStrategies, MarketFirewall, ProfitTrail  # noqa: E402
-from capp.strategies.firewall import atr_pips_of  # noqa: E402
+from capp.strategies import CStrategies, PROFILES, ProfitTrail, StrategyProfile  # noqa: E402
+from capp.strategies.profiles import REPLAY_PROFILES  # noqa: E402
 from csys.cindicators.snapshot import compute_indicators  # noqa: E402
 from csys.ctypes import SIG, IndData  # noqa: E402
 from csys.ctrader_api.ctypes import DEFAULT_HISTORY_BARS, decode_trendbar  # noqa: E402
@@ -193,53 +193,28 @@ class Trade:
 
 @dataclass
 class Variant:
+    """One replayed strategy profile (V1-T57) and its book."""
+
     name: str
-    pt_mode: str
-    strategy: int
-    trail: bool
-    strat_key: str = ""      # CStrategies config; "" = pt_mode
-    trail_atr: Tuple[float, float] = (0.0, 0.0)   # (activate, giveback) ATRs; 0 = defaults
-    fw_policy: str = ""      # V1-T55 firewall regime stage policy; "" = no firewall
+    profile: StrategyProfile
+    strategies: Optional[CStrategies] = None
     profit_trail: Optional[ProfitTrail] = None
-    firewall: Optional[MarketFirewall] = None
     pos: Optional[Trade] = None
     trades: List[Trade] = field(default_factory=list)
     equity: Dict[datetime, float] = field(default_factory=dict)  # gross pips at bar close
     realized: float = 0.0
 
+    @property
+    def pt_mode(self) -> str:
+        return self.profile.pt_mode
+
     def __post_init__(self) -> None:
-        if self.trail:
-            a, g = self.trail_atr
-            self.profit_trail = ProfitTrail(a, g) if a > 0 and g > 0 else ProfitTrail()
-        if self.fw_policy:
-            self.firewall = MarketFirewall("regime", self.fw_policy)
+        if self.profile.profit_trail:
+            self.profit_trail = ProfitTrail(*self.profile.trail_atr)
 
 
-def default_variants(fw_policy: str = DEFAULT_FIREWALL_POLICY) -> List[Variant]:
-    return [
-        Variant("S8 candle", "candle", 8, False),
-        Variant("S8 candle raw", "candle", 8, False, "candle_raw"),
-        Variant("S8 candle opp", "candle", 8, False, "candle_opp"),
-        Variant("S8 candle opp raw", "candle", 8, False, "candle_opp_raw"),
-        Variant("S8 candle opp+trail", "candle", 8, True, "candle_opp"),
-        Variant("S8 candle opp+trail6/3", "candle", 8, True, "candle_opp", (6.0, 3.0)),
-        Variant("S8 candle rg:consensus", "candle", 8, False, "candle_rg_consensus"),
-        Variant("S8 candle rg:structure", "candle", 8, False, "candle_rg_structure"),
-        Variant("S8 candle rg:struct+eff", "candle", 8, False, "candle_rg_struct_eff"),
-        Variant("S8 candle opp rg:consensus", "candle", 8, False, "candle_opp_rg_consensus"),
-        Variant("S8 candle fw:regime", "candle", 8, False, fw_policy=fw_policy),
-        Variant("S8 candle fw:whipsaw", "candle", 8, False, fw_policy="fw_whipsaw"),
-        Variant("S8 candle fw:dead", "candle", 8, False, fw_policy="fw_dead"),
-        Variant("S8 candle opp fw:regime", "candle", 8, False, "candle_opp", fw_policy=fw_policy),
-        Variant("S8 swing", "swing", 8, False),
-        Variant("S8 swing+trail", "swing", 8, True),
-        Variant("S8 peaks", "peaks", 8, False),
-        Variant("S8 peaks+trail", "peaks", 8, True),
-        Variant("S8 structure", "structure", 8, False),
-        Variant("S8 structure+trail", "structure", 8, True),
-        Variant("S7", "peaks", 7, False),
-        Variant("S6", "peaks", 6, False),
-    ]
+def default_variants(names=REPLAY_PROFILES) -> List[Variant]:
+    return [Variant(n, PROFILES[n]) for n in names]
 
 
 def _make_ind(capacity: int, pip: float, digits: int, symbol_id: int,
@@ -263,26 +238,23 @@ def replay(bars: List[dict], *, pip: float, digits: int, symbol_id: int, warm: i
            usd_per_pip: float, period_s: int = 60,
            regime_er: Tuple[float, float] = (REG_ER_ON, REG_ER_OFF),
            regime_policy: str = DEFAULT_POLICY,
-           fw_policy: str = DEFAULT_FIREWALL_POLICY) -> List[Variant]:
-    variants = default_variants(fw_policy)
+           profiles=REPLAY_PROFILES,
+           regime_trend: Tuple[int, float, int] = (REG_TREND_EMA, REG_TREND_MIN, REG_TREND_SPAN),
+           tod_seed: Optional[List[dict]] = None,
+           ) -> List[Variant]:
+    variants = default_variants(profiles)
+    modes = sorted({v.pt_mode for v in variants})
     signals = {m: SanSignals(default_shift=1, pt_mode=m, regime_er=regime_er,
-                             regime_policy=regime_policy)
-               for m in ("candle", "swing", "peaks", "structure")}
-    strategies = {m: CStrategies(s, active=8) for m, s in signals.items()}
-    # S8 candle = V1-T47 default (entry gate 0.6); raw = gate off (V1-T46)
-    strategies["candle_raw"] = CStrategies(signals["candle"], active=8, s8_min_score=0.0)
-    strategies["candle_opp"] = CStrategies(signals["candle"], active=8, s8_candle_close=False)
-    strategies["candle_opp_raw"] = CStrategies(
-        signals["candle"], active=8, s8_candle_close=False, s8_min_score=0.0)
-    # V1-T54 regime entry gates on S8 candle (gate 0.6) and S8 candle opp
-    strategies["candle_rg_consensus"] = CStrategies(signals["candle"], active=8, regime_gate="consensus")
-    strategies["candle_rg_structure"] = CStrategies(signals["candle"], active=8, regime_gate="lens:structure")
-    strategies["candle_rg_struct_eff"] = CStrategies(
-        signals["candle"], active=8, regime_gate="lens:structure+lens:efficiency")
-    strategies["candle_opp_rg_consensus"] = CStrategies(
-        signals["candle"], active=8, s8_candle_close=False, regime_gate="consensus")
+                             regime_policy=regime_policy, regime_trend=regime_trend)
+               for m in modes}
+    for v in variants:   # each profile owns its strategy state and firewall
+        v.strategies = CStrategies.from_profile(v.profile, signals[v.pt_mode])
     ind = _make_ind(warm, pip, digits, symbol_id, period_s)
     ind.load_bars(bars[:warm])
+    if tod_seed:   # V1-T56: TodRVOL history before the warm window (live: 7-day seed)
+        seed = tod_seed + bars[:warm]                  # closed bars at the first cycle
+        for s in signals.values():
+            s.seed_tod(symbol_id, [b["time"] for b in seed], [b["volume"] for b in seed])
 
     t0 = time.time()
     n = len(bars)
@@ -294,18 +266,16 @@ def replay(bars: List[dict], *, pip: float, digits: int, symbol_id: int, warm: i
         t_sigs = {m: s.init_sig(ind, shift=1) for m, s in signals.items()}
         prev_h, prev_l, prev_c = ind.high[-2], ind.low[-2], ind.close[-2]
         prev_atr = ind.atr[-2] if len(ind.atr) >= 2 else NAN
-        atr_pips = atr_pips_of(ind, 1)
 
         for v in variants:
             float_usd = v.pos.pips(prev_c, pip) * usd_per_pip if v.pos else 0.0
-            sig = strategies[v.strat_key or v.pt_mode].run_strategy(
-                v.strategy, t_sigs[v.pt_mode], float_usd, symbol_id=symbol_id,
+            # strategy → its firewall (entries) → its close_when rule (V1-T57);
+            # ind.spread_pips is NaN in replay (no spread in bar CSVs)
+            sig = v.strategies.decide(
+                ind, t_sigs[v.pt_mode], total_trade_profits=float_usd,
                 position_side=v.pos.side if v.pos else SIG.NOSIG,
             )
             reason = sig.name if hasattr(sig, "name") else str(sig)
-            if v.firewall is not None:   # V1-T55: after the strategy, before trail / executor
-                d = v.firewall.decide(t_sigs[v.pt_mode], None, atr_pips, symbol_id)
-                sig = v.firewall.apply(sig, d, v.pos.side if v.pos else SIG.NOSIG)
             if v.profit_trail is not None:
                 side = v.pos.side if v.pos else SIG.NOSIG
                 sig = v.profit_trail.apply(
@@ -355,7 +325,7 @@ def report(variants: List[Variant], *, pip: float, spread: float, commission: fl
     days = sorted({tr.exit_time.date() for v in variants for tr in v.trades})
     print(f"\nPer UTC day (closed trades; pips gross, USD net of {spread:g}p spread + "
           f"{commission:g} USD commission, {usd_per_pip:.3f} USD/pip)")
-    hdr = f"{'variant':<20} {'day':<10} {'n':>4} {'win%':>5} {'pips':>7} {'netUSD':>8} {'bars':>5} {'MFE':>5} {'MAE':>6}"
+    hdr = f"{'profile':<28} {'day':<10} {'n':>4} {'win%':>5} {'pips':>7} {'netUSD':>8} {'bars':>5} {'MFE':>5} {'MAE':>6}"
     print(hdr)
     print("-" * len(hdr))
     for v in variants:
@@ -368,12 +338,12 @@ def report(variants: List[Variant], *, pip: float, spread: float, commission: fl
                 continue
             p = [tr.pips(tr.exit, pip) for tr in trs]
             usd = sum(_net_usd(tr, pip, spread, commission, usd_per_pip) for tr in trs)
-            print(f"{v.name:<20} {str(d):<10} {len(trs):>4} {100 * sum(x > 0 for x in p) / len(p):>5.0f} "
+            print(f"{v.name:<28} {str(d):<10} {len(trs):>4} {100 * sum(x > 0 for x in p) / len(p):>5.0f} "
                   f"{sum(p):>+7.1f} {usd:>+8.2f} {sum(tr.bars for tr in trs) / len(trs):>5.0f} "
                   f"{sum(tr.mfe for tr in trs) / len(trs):>+5.1f} {sum(tr.mae for tr in trs) / len(trs):>+6.1f}")
         if v.pos is not None:
             last = max(v.equity) if v.equity else None
-            print(f"{'':<20} open {v.pos.side.name} since {v.pos.entry_time:%m-%d %H:%M} "
+            print(f"{'':<28} open {v.pos.side.name} since {v.pos.entry_time:%m-%d %H:%M} "
                   f"@ {v.pos.entry:.3f}, unrealized {v.equity[last] - v.realized:+.1f}p")
         print()
 
@@ -384,12 +354,12 @@ def report(variants: List[Variant], *, pip: float, spread: float, commission: fl
     for v in variants:
         ts = [t for t in v.equity if w0 <= t <= w1]
         if not ts:
-            print(f"  {v.name:<20} no bars in window")
+            print(f"  {v.name:<28} no bars in window")
             continue
         before = [t for t in v.equity if t < w0]
         e0 = v.equity[max(before)] if before else 0.0
         e1 = v.equity[max(ts)]
-        print(f"  {v.name:<20} {e1 - e0:+7.1f}p")
+        print(f"  {v.name:<28} {e1 - e0:+7.1f}p")
         trs = [tr for tr in v.trades if tr.exit_time >= w0 and tr.entry_time <= w1]
         if v.pos is not None and v.pos.entry_time <= w1:
             trs.append(v.pos)
@@ -417,12 +387,24 @@ def main() -> None:
                     help="efficiency-lens choppy hysteresis for the regime panel (V1-T54)")
     ap.add_argument("--regime-policy", default=DEFAULT_POLICY, choices=tuple(POLICIES),
                     help="consensus policy for the rg:consensus variants (V1-T54)")
-    ap.add_argument("--firewall-policy", default=DEFAULT_FIREWALL_POLICY, choices=tuple(FIREWALL_POLICIES),
-                    help="firewall regime-stage policy for the fw:regime variants (V1-T55)")
+    ap.add_argument("--profiles", nargs="+", metavar="NAME", choices=tuple(PROFILES),
+                    default=list(REPLAY_PROFILES), help="strategy profiles to replay (V1-T57; default: all)")
+    ap.add_argument("--list-profiles", action="store_true", help="print the strategy profiles and exit")
+    ap.add_argument("--trend-min", type=float, default=REG_TREND_MIN,
+                    help="trend lens: min |EMA slope| in pips per bar (fw:trend variants, V1-T55 rev 3)")
+    ap.add_argument("--trend-span", type=int, default=REG_TREND_SPAN,
+                    help="trend lens: bars the EMA slope is measured over")
+    ap.add_argument("--trend-ema", type=int, default=REG_TREND_EMA, help="trend lens: EMA period")
+    ap.add_argument("--tod-seed-days", type=float, default=0.0,
+                    help="start trading this many days later and seed TodRVOL from the skipped bars (V1-T56)")
     ap.add_argument("--resample", type=int, default=1, metavar="MIN",
                     help="aggregate the M1 CSVs to MIN-minute bars (5 = M5); use --warm >= 600")
     ap.add_argument("--window", nargs=2, metavar=("FROM", "TO"), help="UTC ISO times, e.g. 2026-10-20T01:00")
     a = ap.parse_args()
+    if a.list_profiles:
+        for p in PROFILES.values():
+            print(f"{p.name:<30} {p.summary()}")
+        return
 
     if a.fetch:
         fetch(a.symbol, a.days, a.out_dir, a.digits)
@@ -433,13 +415,20 @@ def main() -> None:
     bars = resample(load_bars(paths), a.resample)
     if a.resample > 1:
         print(f"resampled to M{a.resample}")
+    tod_seed: List[dict] = []
+    if a.tod_seed_days > 0:
+        cut = bars[0]["time"] + timedelta(days=a.tod_seed_days)
+        i = next((j for j, b in enumerate(bars) if b["time"] >= cut), len(bars))
+        tod_seed, bars = bars[:max(i - a.warm, 0)], bars[max(i - a.warm, 0):]
+        print(f"TodRVOL seed: {len(tod_seed)} bars before the warm window")
     if len(bars) <= a.warm:
         ap.error(f"need more than {a.warm} bars, got {len(bars)}")
     print(f"{len(bars)} bars {bars[0]['time']} → {bars[-1]['time']}; trading from {bars[a.warm]['time']}")
     variants = replay(bars, pip=a.pip, digits=a.digits, symbol_id=a.symbol, warm=a.warm,
                       usd_per_pip=a.usd_per_pip, period_s=60 * max(a.resample, 1),
                       regime_er=tuple(a.regime_er), regime_policy=a.regime_policy,
-                      fw_policy=a.firewall_policy)
+                      profiles=tuple(a.profiles),
+                      regime_trend=(a.trend_ema, a.trend_min, a.trend_span), tod_seed=tod_seed)
     window = (datetime.fromisoformat(a.window[0]), datetime.fromisoformat(a.window[1])) if a.window else None
     report(variants, pip=a.pip, spread=a.spread, commission=a.commission,
            usd_per_pip=a.usd_per_pip, window=window)

@@ -507,6 +507,12 @@ class IndData:
         self.candle_traded = False
         self.spread_limit = 0
         self.max_pyramid_trades = 0
+        # V1-T56: live quote counts of the last closed bar (q_* dict, set by
+        # the app before each strategy cycle; None in replay / history seed)
+        self.quote_bar = None
+        # V1-T57: bid/ask spread in pips at the cycle (set by the app on live
+        # cycles from the cached quote; NaN = unknown: history seed, replay)
+        self.spread_pips = float("nan")
         self.total_orders = 0
 
         # --- Physics / Advanced Scores ---

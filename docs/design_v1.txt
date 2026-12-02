@@ -632,6 +632,9 @@ Out of scope (unless a task explicitly reopens them):
   V1-T53 DONE        weakening-volume exit study (bar metrics, 12 days) + NaN-tolerant rolling_mean_prior (2026-12-01)
   V1-T54 BUILT       market regime panel (8 lenses, policies, opt-in gate off, regime CSV, regime_eval) (2026-12-01)
   V1-T55 BUILT       TASK 30: market firewall (spread → regime, TRADE / NOTRADE on flat entries only), default off; replay = TASK 30 rev 2 (2026-12-01)
+  V1-T55 rev 3       regime needs a trend to exist (EMA15 |slope| > 0.1 p/bar, either side): trend lens, fw_trend / fw_trend_alive; M1 best 0.156 p/trade (2026-12-01)
+  V1-T56 BUILT       tick volume as regime lens "activity" (not a signal input) + firewall volume stage (fw_quiet); TodRVOL in SanSignals with a 7-day live seed (2026-12-01)
+  V1-T57 BUILT       strategy profiles: firewall + exit rule (close_when) owned by CStrategies; --profile; replay variants = profiles (2026-12-02)
   (2026-12-01)       working folder moved: claudeApp_v1 retired → cSanOpenAPI repo is the only root (see CLAUDE.md)
 
 Notes on T11 residual (resolved 2026-10-12):
@@ -2557,7 +2560,7 @@ structure_eff_veto+vol and ER 0.25 / 0.25 is the strongest candidate. The
 live bot logs the panel after its next restart; the gate stays off until
 chosen.
 
-TASK V1-T55:  [BUILT 2026-12-01, default off; step 4 (defaults) pending]  Market firewall: spread + regime → TRADE / NOTRADE (TASKS.txt TASK 30)
+TASK V1-T55:  [BUILT 2026-12-01, rev 3 (trend must exist); default off; step 4 (defaults) pending]  Market firewall: spread + regime → TRADE / NOTRADE (TASKS.txt TASK 30)
 
 Purpose (user design, TASK 30 + follow-ups). An outer shell around the
 inner signals: the market firewall decides whether new trades may be
@@ -2567,6 +2570,8 @@ User decisions (2026-12-01):
   - The firewall outputs SIG.TRADE or SIG.NOTRADE (+ a reason). It never
     closes a trade: existing positions are not touched on NOTRADE.
   - Regime BUY / SELL → TRADE; regime SIDEWAYS and CLOSE → NOTRADE.
+  - [Superseded in part by Revision 3 below: a trend must EXIST, either
+    side; still never aligned with the signal.]
   - The firewall is MAXIMALLY PERMISSIVE and DIRECTION-BLIND. No direction
     alignment anywhere: signals often go against market structure on M1,
     and that is accepted. M1 is used on purpose as the noisiest timeframe:
@@ -2758,6 +2763,497 @@ Open (step 4, user decision): firewall mode for live (off now; it logs the
 would-be decision) and policy, after a few days of logged spread / regime
 data. Unconfirmed assumption kept: regime warm-up → NOTRADE.
 
+Revision 3 (2026-12-01, user decision): the regime needs a DIRECTION
+  User: "Direction is important for regime. The trends need to be either up
+  or down. UP and DOWN are tradable zones → TRADE. Sideways is a non-
+  tradable zone → NOTRADE. For instance the slope of an ema15 needs to be
+  above 0.1 (+, −); anything in between is non-tradable. The direction of
+  the regime need not match the signal and they can be opposite. The
+  direction needs to exist though."
+  Supersedes "DIRECTION-BLIND" above: the regime stage now asks whether a
+  trend EXISTS (either side). Still no alignment: the regime side is never
+  compared with the inner signal, so a BUY in a down-trend passes. Never
+  closes; entries only; apply() unchanged.
+Rules (rev 3):
+  trend lens (capp/signals/regime.TrendLens, 9th panel lens): EMA(15) of
+    closed-bar closes, computed over the last REG_TREND_TAIL = 300 closes
+    (scipy lfilter, e[0] = c[0]; 0.875^300 ≈ 4e-18, converged); slope =
+    (ema[t] − ema[t − span]) / span in pips per bar, span REG_TREND_SPAN =
+    1. |slope| > REG_TREND_MIN = 0.10 → UP / DOWN ("up" / "down"),
+    otherwise SIDEWAYS "flat"; < 45 closes → NOSIG "warmup". Values: ema,
+    slope_pips, slope1_pips, slope5_pips, min_slope_pips. EMA computed in
+    the lens because IndData's ima* are SMMA (ima14 ≠ EMA15). Not in
+    DIRECTION_LENSES, so V1-T54 consensus policies are unchanged.
+  firewall policies (FIREWALL_POLICIES, via firewall_trend()):
+    fw_trend        trend UP / DOWN → TRADE (reason up / down); flat →
+                    NOTRADE "flat"; warm-up → NOTRADE "regime_warmup"
+    fw_trend_alive  first volatility dead / distribution whipsaw →
+                    NOTRADE (dead / whipsaw); then as fw_trend
+                    (volatility warm-up → NOTRADE "regime_warmup")
+    fw_dead_or_whipsaw, fw_whipsaw, fw_dead stay available.
+  Settings: SanSignals(regime_trend=(ema period, min |slope| pips/bar,
+    span)); tools/replay.py --trend-ema / --trend-min / --trend-span;
+    main.py --firewall-policy lists the new policies (choices come from
+    FIREWALL_POLICIES). The default policy stays fw_dead_or_whipsaw and the
+    firewall stays off until the user picks (step 4).
+Verified (rev 3):
+  - unit (18 checks): fw_trend up / down → TRADE, flat → SIDEWAYS, no
+    trend view → warm-up, ignores dead; fw_trend_alive dead / whipsaw /
+    flat / open / volatility warm-up; firewall: BUY in a down-trend passes,
+    flat drops a flat-book SELL, flat never blocks CLOSE; TrendLens on
+    synthetic closes: ±0.3 p/bar → up / down, 0.05 p/bar → flat (up with
+    min_slope 0.03), 20 closes → warm-up. Lens slope = plain EMA loop
+    (−0.8802 p/bar both); init_sig median 0.37 ms per bar with the lens.
+  - unchanged: S8 candle 1406 / −1145.36 USD, opp 515 / −369.87, swing 28
+    / +46.49, rg:consensus 223 / −180.72, fw:regime 1143 / −915.56.
+  - the replay fw:trend (0.1, span 1) = the scratch pre-check (1283
+    trades, +174.7p).
+Results, 4_M1_2026-10-05_2026-10-21.csv, costs 0.3p + 0.70 USD per round
+turn (fw = firewall regime stage only; replay has no spread):
+  M1, EMA15, |slope| > 0.1 p/bar, 1-bar span (defaults):
+    variant                         trades  gross p  p/trade  net USD
+    S8 candle (firewall off)         1406   +167.2   0.119   −1145.36
+    fw:regime (dead or whipsaw)      1143   +160.5   0.140    −915.56
+    fw:trend                         1283   +174.7   0.136   −1031.16
+    fw:trend+alive                   1080   +168.3   0.156    −854.56
+    S8 candle opp (off)               515   +139.7   0.271    −369.87
+    opp fw:regime                     441   +134.3   0.305    −307.43
+    opp fw:trend                      491   +140.7   0.287    −347.88
+    opp fw:trend+alive                427   +128.2   0.300    −298.84
+  Threshold / span sensitivity (M1, S8 candle; opp in brackets):
+    setting               fw:trend p/tr (n)      fw:trend+alive p/tr (n)
+    0.05, span 1          0.122 (1368) [0.277]   0.145 (1122) [0.293]
+    0.10, span 1          0.136 (1283) [0.287]   0.156 (1080) [0.300]
+    0.20, span 1          0.122 (1072) [0.274]   0.123 ( 954) [0.242]
+    0.10, span 5          0.116 (1087) [0.294]   0.126 ( 951) [0.247]
+  M5 (--resample 5 --warm 600, 0.1 p/bar, span 1; ~2.8k traded bars):
+    S8 candle off 264 trades −10.8p (−0.041); fw:regime 223 +37.9p
+    (0.170); fw:trend 258 −20.3p (−0.079); fw:trend+alive 218 +28.0p
+    (0.128). Opp: off 97 +52.8p (0.544); fw:regime 90 +44.7p; fw:trend
+    97 +42.4p; fw:trend+alive 89 +32.5p.
+Reading:
+  - M1: "trend exists" (|EMA15 slope| > 0.1, bar to bar) combined with the
+    dead / whipsaw filter gives the best S8 candle edge so far without
+    direction alignment: 0.156 p/trade (vs 0.140 dead-or-whipsaw, 0.119
+    off), keeps 77 % of the trades and the same gross pips (+168.3 vs
+    +167.2 with the firewall off). The trend test alone (0.136) is about as good as dead-or-
+    whipsaw; the two filters block partly different bars and add up.
+  - 0.1 p/bar is the sweet spot on M1: 0.05 blocks too little, 0.2 and the
+    5-bar slope block good trades (edge falls back to 0.12–0.13).
+  - S8 candle opp: all firewalls ≈ 0.29–0.31 p/trade; no clear winner.
+  - M5: 0.1 p/bar is too low for M5 (M5 slopes are larger; fw:trend
+    blocks only 6 of 264 trades) and the trend test alone hurts; dead-or-
+    whipsaw is better there. The threshold must scale with the timeframe
+    (e.g. a share of ATR per bar) before "slowing the dials". Too few M5
+    trades to judge.
+  - No setting reaches the ≈ 1.4p round-turn cost; 12 days of overlapping
+    data; differences of ±0.02 p/trade are within noise (per-trade SD ≈
+    3p).
+Open (step 4, user decision): candidate = --firewall regime (or
+spread+regime) with fw_trend_alive at 0.1 p/bar, 1-bar span, for M1.
+Threshold unit for other timeframes (pips/bar vs ATR share) is open.
+
+TASK V1-T56:  [BUILT 2026-12-01, volume stage default off; step 5 pending]  Tick volume as a regime lens ("activity") + firewall volume stage
+
+Purpose (user question 2026-12-01: regime or signal parameter?). Tick
+volume becomes one more lens of the V1-T54 regime panel, computed once per
+closed bar and shared. It is NOT passed to signal generators: no tick
+metric showed directional value on M1 (V1-T50 / V1-T53, hit 48–52 %), the
+quote metrics exist only live (no replay), and the user's firewall design
+keeps inner signals pure. Consumers:
+  - the V1-T55 firewall, as its VOLUME stage (entries only, TRADE /
+    NOTRADE; this task);
+  - the later exit layer (separate task; needs a user decision on the
+    execution policy, see Non-goals), which reads the same view.
+peak_trough_sig_v2 / Strategy_8 are unchanged.
+
+Rules of the lens (direction-blind, like the volatility lens):
+  - state SIDEWAYS when quiet for this time of day (rvol_tod <
+    ACT_QUIET = 0.70, V1-T53: next-15-bar upside −37 %, downside −20 %),
+    otherwise NOSIG (abstains). Never BUY / SELL; it is NOT added to
+    DIRECTION_LENSES, so the directional consensus policies are unchanged.
+  - rvol_tod NaN (TodRVOL warm-up) → NOSIG, reason "warmup".
+  - energy: "quiet" (< 0.70) / "normal" / "active" (> ACT_ACTIVE = 1.5) /
+    "spike" (rvol30 ≥ TV_SPIKE = 2.0); reason = energy or "warmup".
+  - flags in values, for exits and analysis (no effect on the state):
+    absorption (effort_state = −1), thin (+1), vpa (+1 / −1), spike.
+  - constants ACT_* are untuned starting points from V1-T53.
+
+Values (RegimeView.values; logged as activity_<key> in the regime CSV):
+  bar metrics (IndData.tick_volume; live and replay):
+    ticks, rvol5, rvol15, rvol30, rvol_tod, spike, effort_ratio,
+    effort_state, vpa, clv_imbalance, delta_ema
+  quote metrics (live only; NaN in replay, the lens ignores them for its
+    state): q_n, q_imb, q_imb_rule, q_pressure_ema, q_mid_range_pips,
+    q_coverage (= q_n / ticks)
+
+Data plumbing:
+  1 TodRVOL ownership moves from CTraderApp to SanSignals (per symbol,
+    like the swing tracker): fed once per closed bar inside init_sig
+    (last_ts guard: re-fed bars are ignored, so reseeds are safe), so the
+    lens, replay and live share one code path.
+  2 TodRVOL seed (fixes "tv_rvol_tod always NaN live", V1-T52 / G25):
+    TodRVOL needs TOD_MIN_DAYS = 3 finished days per 5-minute slot; the
+    2000-bar IndData seed holds ~1.4 days, and the bot restarts several
+    times a day. Live: at session start, per symbol, a separate M1 history
+    request covering TV_TOD_SEED_DAYS = 7 calendar days (2-day chunks, as
+    tools/replay.py --fetch), used ONLY to seed TodRVOL (IndData stays
+    2000 bars). Session-gated (_stale(gen)); on failure TodRVOL stays in
+    warm-up, a ⚠️ note is logged and trading is not blocked. After a
+    reconnect the state is kept; the normal reseed feeds the gap bars.
+    Replay: TodRVOL is seeded from the CSV bars before the warm window
+    (up to TV_TOD_SEED_DAYS), mirroring the live seed; option
+    --tod-seed-days N (0 = off, to reproduce the unseeded case).
+  3 Quote metrics: CTraderApp attaches the closed bar's quote fields
+    (TickPressure.bar_at(time[-2]) + pressure_ema → q_* dict) to the
+    regime context before CStrategies.evaluate (new optional
+    RegimeContext.quotes; passed through SanSignals.init_sig via an
+    IndData attribute or an init_sig keyword, chosen at build time; csys
+    stays free of capp imports). Replay leaves it None.
+  4 Once per bar (I-invariants): the bar metrics are computed by the lens
+    only. CTraderApp._tick_volume_row reads them from the activity view
+    instead of calling tick_volume_snapshot again; the TickVol line and
+    tickvol CSV columns stay as they are (tv_rvol_tod now carries the
+    seeded TodRVOL value).
+  5 Cost: the panel budget is 5 ms per bar (V1-T54); tick_volume_snapshot
+    over 2000 bars costs ≈ 3.8 ms. The lens computes over a tail window
+    ACT_TAIL = 300 bars (all rolling windows ≤ 30 bars; EMA warm-up ≫ 5
+    spans). Acceptance 2 checks tail = full-series values.
+
+Firewall VOLUME stage (capp/strategies/firewall.py):
+  - modes: any "+"-joined subset of spread / regime / volume (existing
+    strings stay valid: off, spread, regime, spread+regime; new e.g.
+    volume, regime+volume, spread+regime+volume). Evaluation order and
+    reason precedence: SPREAD → REGIME → VOLUME (supersedes the V1-T55
+    layers note "activity stage before the regime"; only the reported
+    reason depends on the order).
+  - policy FW_VOLUME_POLICIES, default "fw_quiet": activity lens SIDEWAYS
+    (quiet) → NOTRADE "quiet"; otherwise TRADE "volume_open".
+  - activity warm-up (rvol_tod NaN) → TRADE "volume_unknown" (maximally
+    permissive, like spread_unknown; unlike the regime stage, which
+    blocks during warm-up, because a failed seed would otherwise block
+    entries for ~3 days).
+  - CLI / env: --firewall accepts the new modes; --firewall-volume-policy
+    (CTRADER_FIREWALL_VOLUME_POLICY, default fw_quiet). Default mode stays
+    off. Log: the Firewall line gains volume=<verdict>:<reason>; regime
+    CSV gains fw_volume, fw_volume_reason (fw_would covers all three
+    stages when off).
+  - apply() unchanged: NOTRADE drops only flat BUY / SELL; never closes.
+
+Logging:
+  Regime line gains activity=<energy>[:reason]; regime CSV gains the
+  activity_* columns (new header → regime_<day>_<n>.csv after the restart,
+  handled by MLRecorder since V1-T55); agree_side counts may rise by one
+  (the activity lens can vote SIDEWAYS); consensus labels do not change.
+
+Evaluation (replay, before any default changes):
+  - overlap table on 4_M1_2026-10-05_2026-10-21.csv (and newer bar CSVs):
+    share of bars blocked by volatility "dead", whipsaw, activity "quiet",
+    and their intersections. V1-T50 found tick activity mostly restates
+    volatility (corr −0.01 vs recent ranges), so the volume stage is only
+    worth enabling if it blocks materially different bars.
+  - variants S8 candle fw:volume, fw:regime+volume, S8 candle opp
+    fw:regime+volume; report trades, gross pips, p/trade, net USD with
+    the usual costs (0.3p + 0.70 USD), with and without --tod-seed-days.
+  - regime_eval lists the activity lens (SIDEWAYS share, |move| and range
+    after quiet vs all bars).
+
+Acceptance:
+  1 Unit: lens verdicts on synthetic tick series (quiet hour → SIDEWAYS
+    quiet; normal / active / spike energies; NaN rvol_tod → NOSIG warmup;
+    never BUY / SELL; quote values NaN without quotes); firewall volume
+    stage (quiet → NOTRADE, open, unknown → TRADE, mode parsing incl. old
+    strings, reason precedence spread → regime → volume).
+  2 Tail window: activity values over ACT_TAIL = full-series
+    tick_volume_snapshot values (rvol*, spike, effort, vpa exact;
+    delta_ema within 1e-9 relative).
+  3 Unchanged with the volume stage off: smoke test; replay S8 candle
+    1406 / −1145.36 USD, fw:regime 1143 / −915.56, rg:consensus 223 /
+    −180.72; consensus labels identical bar by bar.
+  4 TodRVOL: replay with --tod-seed-days 7 gives finite rvol_tod from the
+    first traded bar (except slots with < 3 days of data); seeded live
+    value = offline rvol over the same bars; reseed after a reconnect
+    reproduces the same values (last_ts guard).
+  5 Cost: whole panel (with activity) < 5 ms per bar on 2000 bars.
+  6 Live dry-run (user runs it): startup note "TodRVOL seeded: <n> bars,
+    <d> days"; tv_rvol_tod finite in TickVol lines; Regime line shows
+    activity; Firewall line shows volume=…; quote values match the
+    TickVol q_* of the same bar.
+
+Steps: (1) lens + tail window + unit checks; (2) TodRVOL ownership move +
+replay seed + overlap evaluation; (3) live seed fetch, quote context,
+_tick_volume_row reuse, logging; (4) firewall volume stage + CLI / env +
+replay variants; (5) user decides whether to enable the volume stage,
+from replay + 1–2 weeks of logged data (tools/tick_volume_eval.py also
+ranks the quote metrics then, G25).
+
+Non-goals: tick volume in signal generators or in the directional
+consensus; exits (the next task: the lens supplies absorption / quiet /
+spike flags, but "exit on absorption while in profit" or a time stop is a
+PnL / time exit and needs the user's explicit execution-policy decision,
+V1-T18 / V1-T19 / invariant "exits signal-driven only"); persisting
+TodRVOL state to disk (the 7-day seed fetch replaces it); multi-timeframe
+activity.
+
+Build log (2026-12-01, steps 1–4 done):
+  csys/ctrader_api/ctypes.py: IndData.quote_bar (q_* dict of the last
+    closed bar or None) — the build-time choice for plumbing item 3; csys
+    still imports nothing from capp.
+  capp/signals/regime.py: ActivityLens (10th lens, after trend) with
+    ACT_QUIET 0.70, ACT_ACTIVE 1.50, ACT_TAIL 300, ACT_MIN_BARS 40;
+    RegimeContext.rvol_tod; values ticks, rvol5/15/30, rvol_tod, spike,
+    effort_ratio, effort_state, vpa, clv_imbalance, delta_ema, absorption,
+    thin, q_n, q_imb, q_imb_rule, q_pressure_ema, q_mid_range_pips,
+    q_coverage. Energy precedence: spike (rvol30 ≥ 2, even before TodRVOL
+    is ready) → warm-up (rvol_tod NaN, state NOSIG) → quiet / active /
+    normal. Only quiet sets SIDEWAYS. fw_quiet in FW_VOLUME_POLICIES
+    (DEFAULT_FW_VOLUME_POLICY), separate from FIREWALL_POLICIES / POLICIES.
+    The Regime line shows activity=<energy>.
+  capp/signals/signals.py: SanSignals owns TodRVOL per symbol: _feed_tod
+    feeds the closed bars after last_ts on each init_sig (all of IndData
+    on the first call) and caches the value per bar time; seed_tod(sid,
+    times, ticks) rebuilds the tracker from merged, de-duplicated bars.
+  capp/strategies/firewall.py: STAGES spread / regime / volume;
+    normalize_mode() accepts any "+" subset in any order (MODES lists the 8
+    canonical strings); volume_stage(); FirewallDecision.volume /
+    volume_reason; the Firewall line adds "volume=OPEN|SIDEWAYS|NOSIG:
+    <reason>"; CSV fields fw_volume, fw_volume_reason. Mode off computes
+    the would-be answer over all three stages.
+  capp/ctraderapp.py: TOD_SEED_DAYS = 7; _seed_tod_history (Twisted
+    inlineCallbacks, 2-day chunks, session-gated, once per symbol per
+    process, after that symbol's history seed) merges the fetched bars
+    with IndData's closed bars → signals.seed_tod; logs "✅ TodRVOL seeded
+    [SYM]: <n> bars, <d> days" or "⚠️ TodRVOL seed failed …".
+    _quote_bar() sets data.quote_bar before every evaluate;
+    _tick_volume_row() reads the activity view (no second
+    tick_volume_snapshot; fallback over the last 302 bars if the view is
+    missing). CTraderApp.tod_rvol removed. CTraderApp(firewall_volume_policy=).
+  main.py: --firewall accepts all 8 modes (env value normalised);
+    --firewall-volume-policy (CTRADER_FIREWALL_VOLUME_POLICY, default
+    fw_quiet); startup prints "Firewall: <mode> (policy <p>, volume <v>)".
+  tools/replay.py: Variant.fw_mode; variants S8 candle fw:volume |
+    fw:regime+volume | fw:trend+alive+volume, S8 candle opp
+    fw:regime+volume; --tod-seed-days N (trading starts N days later; the
+    skipped bars seed TodRVOL like the live 7-day fetch).
+Verified:
+  1 unit (29 checks): lens quiet / normal / active / spike, spike
+    overrides quiet, NaN rvol_tod → warm-up, never directional, quote
+    values NaN without quotes and passed through with them (coverage
+    0.5), too few bars → warm-up; volume stage quiet → NOTRADE, warm-up →
+    TRADE volume_unknown, open; precedence spread → regime → volume; all
+    open reason "spread_ok+regime_open+volume_open"; off covers all
+    stages; mode normalisation and rejects; quiet never blocks CLOSE.
+    V1-T55 checks (33) still pass.
+  2 tail window (ACT_TAIL) = full-series tick_volume_snapshot on 58 bar
+    positions: every field identical (delta_ema relative diff 0).
+  3 volume stage off: smoke test; replay S8 candle 1406 / −1145.36, raw
+    1820 / −1490.55, opp 515 / −369.87, swing 28 / +46.49, rg:consensus 223
+    / −180.72 (consensus labels unaffected), fw:regime 1143 / −915.56,
+    fw:trend+alive 1080 / −854.56 — all unchanged.
+  4 TodRVOL: seed_tod over 9000 bars = incremental TodRVOL (1.349); a new
+    IndData window after the seed continues incrementally (1.395 both);
+    a repeated init_sig on the same bar returns the cached value; replay
+    --tod-seed-days 7: activity warm-up 0.0 % of traded bars.
+  5 cost: regime panel with the trend + activity lenses 1.18 ms per bar;
+    activity lens alone 0.31 ms (budget 5 ms).
+  6 offline app cycle (no connection; 300 bars from Oct 16, seed_tod with
+    7 days = 7169 bars, scripted quotes): Firewall line with volume=…,
+    TickVol tod=0.87 (finite on all 300 bars), Regime activity=normal,
+    regime CSV fw_volume / activity_* columns; activity q_n, q_imb,
+    rvol_tod, rvol30 = TickVol q_n, q_imb, tv_rvol_tod, tv_rvol30 on all
+    300 bars. The live 7-day fetch (_seed_tod_history) runs only against
+    the server: check the "TodRVOL seeded" line on the next restart.
+Overlap (4_M1_2026-10-05_2026-10-21.csv, from Oct 12 19:41 with a 7-day
+TodRVOL seed, 10,062 bars):
+  blocked share: dead 14.9 %, whipsaw 7.9 %, dead|whipsaw 18.9 %, trend
+  flat 30.9 %, quiet 21.6 %. Quiet ∩ dead 6.7 %; quiet but not
+  dead|whipsaw 13.7 %; quiet and not blocked by fw_trend_alive 8.9 %.
+  37 % of quiet bars are already blocked by dead|whipsaw, 59 % by
+  fw_trend_alive → the volume stage blocks materially different bars.
+  Next 15 bars |move| / range (pips): all 4.00 / 6.62; dead 2.58 / 4.15;
+  whipsaw 2.84 / 4.75; quiet 3.02 / 5.01; quiet only 3.41 / 5.67; not
+  quiet 4.25 / 7.03.
+Replay results (costs 0.3p + 0.70 USD; p/trade = gross pips / trades):
+  M1 Oct 7–21, unseeded (TodRVOL valid after ~3 days of replay):
+    variant                          trades  gross p  p/trade  net USD
+    S8 candle (off)                   1406   +167.2   0.119   −1145.36
+    fw:volume                         1209   +156.3   0.129    −976.95
+    fw:regime (dead|whipsaw)          1143   +160.5   0.140    −915.56
+    fw:regime+volume                  1027   +140.9   0.137    −824.74
+    fw:trend+alive                    1080   +168.3   0.156    −854.56
+    fw:trend+alive+volume              976   +162.1   0.166    −765.93
+    opp fw:regime                      441   +134.3   0.305    −307.43
+    opp fw:regime+volume               415   +140.4   0.338    −280.44
+  M1 Oct 12–21, --tod-seed-days 7 (volume stage active on every bar):
+    S8 candle (off)                    928   +117.8   0.127    −751.26
+    fw:volume                          818   +100.5   0.123    −664.32
+    fw:regime                          756   +105.8   0.140    −605.79
+    fw:regime+volume                   695    +94.0   0.135    −558.98
+    fw:trend+alive                     720   +102.2   0.142    −576.04
+    fw:trend+alive+volume              662   +101.3   0.153    −524.99
+    opp (off)                          343    +51.8   0.151    −272.45
+    opp fw:regime                      296    +41.2   0.139    −237.33
+    opp fw:regime+volume               280    +59.1   0.211    −211.76
+    opp fw:trend+alive                 288    +30.3   0.105    −237.11
+  M5 Oct 12–21, --resample 5 --warm 600 --tod-seed-days 7 (≈ 190 trades):
+    S8 candle off −49.6p; fw:volume −72.9p; fw:regime −13.7p;
+    fw:regime+volume −42.3p; opp off +71.1p; opp fw:regime +57.9p; opp
+    fw:regime+volume +26.2p. The volume stage hurts on M5 (few trades).
+Reading:
+  - On its own the volume stage is neutral on M1 (0.129 vs 0.119 in one
+    window, 0.123 vs 0.127 in the other). On top of fw_trend_alive it adds
+    ≈ +0.01 p/trade in both windows (0.156 → 0.166, 0.142 → 0.153) and
+    removes ~9 % of the trades; on top of dead|whipsaw it does not help
+    S8 candle but helps S8 candle opp (0.305 → 0.338; 0.139 → 0.211).
+  - Quiet bars do precede smaller moves (3.0 vs 4.0 pips), so the stage
+    cuts entries that have little room; effects are within noise (12 days,
+    per-trade SD ≈ 3p). On M5 it hurts.
+  - Hold time is unchanged (≈ 5 bars for S8 candle): like every firewall
+    stage it only filters entries; the hold time is set by the inner
+    signal's CLOSE (S8 candle) or by the exit policy (opp ≈ 26 bars).
+Open (step 5, user decision): whether to enable the volume stage (e.g.
+--firewall spread+regime+volume --firewall-policy fw_trend_alive); first
+restart to check the live seed, then rank the quote metrics with
+tools/tick_volume_eval.py after 1–2 weeks (G25).
+
+TASK V1-T57:  [BUILT 2026-12-02; live default profile s8_candle = unchanged behaviour]  Strategy profiles: firewall and exits owned by the strategy layer
+
+Purpose (user, 2026-12-02): the market firewall belongs to the strategy, not
+to the orchestrator. "Instead of multiple switches we can simply call a
+strategy which has a combination of firewall switches loaded." Keeps the
+higher layers simple and lets each strategy carry its own firewall and exit
+rules (replays show the best firewall / exit differs per strategy).
+Before: MarketFirewall lived in capp/strategies/firewall.py but was
+configured by main.py switches (--firewall, --firewall-policy,
+--firewall-volume-policy) and applied by CTraderApp._apply_firewall after
+CStrategies.evaluate; replay built its own firewalls per variant.
+
+Design:
+  - capp/strategies/profiles.py (new): frozen dataclass StrategyProfile =
+    name, description, strategy (1–9), pt_mode, s8_min_score,
+    regime_gate, close_when, close_slope_ma / close_slope_min /
+    close_slope_span, firewall (mode), firewall_policy,
+    firewall_volume_policy, profit_trail, trail_atr (activate, giveback).
+    PROFILES registry (name → profile) is the single source for live and
+    replay; get_profile(name), with_overrides(profile, **kw) (validated).
+    DEFAULT_PROFILE = "s8_candle" (= today's live behaviour).
+  - close_when (Strategy output CLOSE while a position is open; entries
+    and opposite signals unchanged; still signal-driven exits, I1–I10
+    unchanged):
+      always    act on every CLOSE (today)
+      never     ignore CLOSE; exit on an opposite signal only (= "opp",
+                s8_candle_close=False)
+      sloping   act on CLOSE only while |ima{close_slope_ma} slope| >
+                close_slope_min pips per bar over close_slope_span bars
+                (default ima30, 0.1, 5): hold through counter-candle CLOSEs
+                in a sideways market (2026-12-02 replay: best win rate and
+                gross pips so far)
+      firewall  act on CLOSE only when the profile's firewall says NOTRADE
+                (requires firewall != off)
+  - CStrategies.from_profile(profile, signals) builds the strategy with its
+    own MarketFirewall. New CStrategies.decide(ind, t_sig, …,
+    position_side, spread_pips) = run_strategy → firewall decide / apply
+    (entries only) → close_when; exposes last_raw_sig[sid] (strategy
+    output before firewall and close rule) and last_fw[sid]
+    (FirewallDecision). evaluate() = init_sig + decide. Firewall decided
+    once per bar per symbol inside decide (persistence count); a firewall
+    exception passes the raw signal (fail-open, as before).
+  - Spread reaches the strategy as data: IndData.spread_pips (set by
+    CTraderApp from the cached quote on live cycles; NaN on the history
+    seed and in replay → "spread_unknown"), like IndData.quote_bar.
+  - CTraderApp(profile=…): builds SanSignals(pt_mode=profile.pt_mode) and
+    CStrategies.from_profile; ProfitTrail from profile.profit_trail /
+    trail_atr; _apply_firewall removed; logging reads
+    strategies.last_fw / last_raw_sig. Legacy kwargs (active_strategy,
+    pt_mode, profit_trail, firewall*) become overrides on the profile;
+    with no profile they build an ad-hoc "custom" profile, so
+    CTraderApp(cfg, active_strategy=8) still works.
+  - main.py: --profile NAME (env CTRADER_PROFILE, default s8_candle),
+    --list-profiles; --pt-mode, --profit-trail, --firewall,
+    --firewall-policy, --firewall-volume-policy stay as optional overrides
+    (flag > env > profile). Startup prints the resolved profile.
+  - tools/replay.py: variants = profile names (--profiles NAME …,
+    --list-profiles; default = REPLAY_PROFILES, the former variant set plus
+    the new exit profiles). --firewall-policy removed (define a profile).
+    --regime-er / --regime-policy / --trend-* / --tod-seed-days unchanged
+    (SanSignals level).
+Profiles (v1; replay name = profile name; former variant name in brackets):
+  s8_candle [S8 candle] (live default), s8_candle_raw [raw], s8_candle_opp
+  [opp], s8_candle_opp_raw, s8_candle_opp_trail [opp+trail],
+  s8_candle_opp_trail63 [opp+trail6/3], s8_candle_rg_consensus /
+  _rg_structure / _rg_struct_eff, s8_candle_opp_rg_consensus;
+  firewall profiles (all with the spread stage, which replay cannot see):
+  s8_candle_fw_regime [fw:regime, dead|whipsaw], _fw_whipsaw, _fw_dead,
+  _fw_trend, _fw_trend_alive, _fw_volume, _fw_regime_vol,
+  _fw_trend_alive_vol, s8_candle_opp_fw_regime, _opp_fw_regime_vol,
+  _opp_fw_trend, _opp_fw_trend_alive; new exit profiles:
+  s8_candle_sloping (close_when sloping, ima30 0.1), s8_candle_fwclose
+  (spread+regime dead|whipsaw, close_when firewall), s8_candle_fwclose_vol
+  (spread+regime+volume, close_when firewall); s8_swing, s8_swing_trail,
+  s8_peaks, s8_peaks_trail, s8_structure, s8_structure_trail, s7, s6.
+Acceptance:
+  1 Unit: profile validation (unknown names, close_when firewall without a
+    firewall, bad slope MA); decide(): firewall drops flat entries only;
+    close_when always / never / sloping (CLOSE kept above the threshold,
+    held at or below) / firewall (kept on NOTRADE, held on TRADE);
+    opposite signals always pass; overrides.
+  2 Smoke test unchanged (cSanOpenAPI 2000 [4] 8 candle); CTraderApp with
+    no profile = s8_candle.
+  3 Replay reproduces every former variant (S8 candle 1406 / −1145.36,
+    raw 1820 / −1490.55, opp 515 / −369.87, swing 28 / +46.49,
+    rg:consensus 223 / −180.72, fw:regime 1143 / −915.56, fw:trend+alive
+    1080 / −854.56, fw:trend+alive+volume 976 / −765.93, opp
+    fw:regime+volume 415 / −280.44, S6 / S7 unchanged) and the 2026-12-02
+    scratch exits (sloping 0.1: 1028 trades +237.1p; CLOSE&NOTRADE
+    dead|whip 485 / +139.1p; + volume 592 / +133.2p).
+  4 Offline app cycle with a firewall profile: Firewall line, regime CSV
+    fw_* columns, journal [fw …] note, no-fw paper book, spread from the
+    cached quote.
+Non-goals: execution-policy changes (one position, no SL/TP, opposite
+closes); multi-symbol profiles; profile files on disk (the registry is
+code until V1-T01's config surface).
+Build log (2026-12-02):
+  - capp/strategies/profiles.py: StrategyProfile (frozen, validated in
+    __post_init__; firewall mode normalised), PROFILES (33), DEFAULT_PROFILE,
+    REPLAY_PROFILES, get_profile, with_overrides, summary().
+  - strategies.py: CStrategies(firewall=, close_when=, close_slope_*=,
+    profile=), from_profile(), decide(), _close_slope() (ima<N> via mql_at
+    shift 1 vs 1+span, pips via resolve_pip; NaN → hold); last_raw_sig,
+    last_fw, last_close_slope per symbol. Plain CStrategies(...) keeps
+    firewall off and close_when from s8_candle_close (pre-V1-T57).
+    close_when "never" also drops CLOSE for non-candle modes (Strategy_8's
+    own s8_candle_close only did it in candle mode); no profile combines them.
+  - IndData.spread_pips (NaN default); CTraderApp sets it before evaluate
+    on live cycles; _apply_firewall and self.firewall removed; logging reads
+    strategies.last_fw / last_raw_sig; CTraderApp(profile=…) plus legacy
+    overrides (active_strategy, pt_mode, profit_trail, firewall*).
+  - main.py: --profile / CTRADER_PROFILE, --list-profiles; old switches are
+    overrides (flag > env > profile); prints "Profile: …" + summary.
+  - replay.py: Variant = (name, profile, own CStrategies); --profiles,
+    --list-profiles; --firewall-policy removed; one SanSignals per pt_mode.
+Verified (2026-12-02):
+  1 Unit (scratch v57_unit.py): 29 checks (validation, overrides,
+    always / never / sloping / firewall closes, entries-only firewall, spread
+    from IndData, raw + decision exposed, plain CStrategies unchanged).
+  2 Smoke: cSanOpenAPI 2000 [4] 8 candle; CTraderApp() → s8_candle,
+    close always, firewall off.
+  3 Replay 4_M1_2026-10-05_2026-10-21 (trading from Oct 7): every former
+    variant identical to the V1-T56 run (n, win%, pips, net USD, bars);
+    the three new exit profiles match the 2026-12-02 scratch:
+      profile                       n  win%    pips    netUSD  bars
+      s8_candle                  1406   36   +167.2  −1145.36    5
+      s8_candle_sloping          1028   42   +237.1   −764.73    9
+      s8_candle_fwclose           485   36   +139.1   −343.55   23
+      s8_candle_fwclose_vol       592   38   +133.2   −442.51   15
+      s8_candle_fw_trend_alive_vol 976  38   +162.1   −765.93    5
+      s8_candle_opp_fw_regime_vol 415   35   +140.4   −280.44   28
+      s8_swing                     28   46   +112.8    +46.49  392
+  4 Offline app cycle (profile s8_candle_fwclose_vol, 300 bars): Firewall
+    line every bar, spread 0.30p from the cached quote, "Strategy_8 no-fw"
+    paper book, journal [fw TRADE:…] note, 10 fw_* columns in regime CSV.
+Open: which profile runs live is the user's choice (default unchanged);
+none covers the ~1.4 pip round-turn cost on M1 yet.
+
 ================================================================================
 10. TASK STATUS BOARD (update as work lands)
 ================================================================================
@@ -2835,9 +3331,18 @@ data. Unconfirmed assumption kept: regime warm-up → NOTRADE.
                                (observation only; needs a restart)
   V1-T55   B       BUILT       market firewall: spread → regime →
                                TRADE / NOTRADE on entries only; never
-                               closes; max permissive, direction-blind
-                               (dead OR whipsaw → NOTRADE); default off,
-                               logs would-be decision; defaults pending
+                               closes; no signal alignment; rev 3: a
+                               trend must exist (EMA15 slope, fw_trend /
+                               fw_trend_alive); default off, logs would-be
+                               decision; defaults pending
+  V1-T56   B       BUILT       tick volume → regime lens "activity"
+                               (quiet = SIDEWAYS, direction-blind) +
+                               firewall VOLUME stage (quiet → NOTRADE);
+                               TodRVOL 7-day seed; not a signal input;
+                               volume stage off by default
+  V1-T57   B       BUILT       strategy profiles (StrategyProfile registry):
+                               firewall + close_when inside CStrategies;
+                               --profile; replay variants = profiles
   V1-T54   B       BUILT       market regime panel: 8 lenses (structure,
                                efficiency, atr_slope, volatility, adx, ma,
                                kinetic, distribution), SIG labels, consensus
