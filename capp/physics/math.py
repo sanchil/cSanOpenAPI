@@ -7,6 +7,8 @@ linAlg). SciPy is a declared dependency for future stats/probability helpers;
 this module's first surface uses NumPy only.
 
 V1-T24: 2×2 covariance matrix + determinant.
+V1-T58: acf (lag autocorrelation; the one MQ4 Stats routine with no
+NumPy / SciPy counterpart in the pinned stack).
 """
 
 from __future__ import annotations
@@ -66,3 +68,22 @@ def matrix_determinant(m: ArrayLike) -> float:
     if arr.ndim != 2 or arr.shape[0] != arr.shape[1]:
         raise ValueError(f"expected square matrix, got shape {arr.shape}")
     return float(np.linalg.det(arr))
+
+
+def acf(x: ArrayLike, lag: int = 1) -> float:
+    """Sample autocorrelation at ``lag`` (V1-T58; MQ4 Stats::acf, the
+    Box–Jenkins form): Σ (x_t − m)(x_{t+lag} − m) / Σ (x_t − m)², m = mean of
+    the whole window. NaN when there are fewer than lag + 2 values or the
+    window is constant. statsmodels is not in the bot's pins, so this is the
+    one Stats routine without a library call. Feed it returns, not price
+    levels: the ACF of a level series is ≈ 1 by construction (the MQ4
+    acfStdSIG defect)."""
+    a = np.asarray(x, dtype=float)
+    a = a[np.isfinite(a)]
+    if lag < 1 or a.size < lag + 2:
+        return float("nan")
+    d = a - a.mean()
+    den = float(np.dot(d, d))
+    if den <= 0.0:
+        return float("nan")
+    return float(np.dot(d[:-lag], d[lag:]) / den)

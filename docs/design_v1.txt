@@ -635,7 +635,9 @@ Out of scope (unless a task explicitly reopens them):
   V1-T55 rev 3       regime needs a trend to exist (EMA15 |slope| > 0.1 p/bar, either side): trend lens, fw_trend / fw_trend_alive; M1 best 0.156 p/trade (2026-12-01)
   V1-T56 BUILT       tick volume as regime lens "activity" (not a signal input) + firewall volume stage (fw_quiet); TodRVOL in SanSignals with a 7-day live seed (2026-12-01)
   V1-T57 BUILT       strategy profiles: firewall + exit rule (close_when) owned by CStrategies; --profile; replay variants = profiles (2026-12-02)
+  V1-T58 BUILT       MQ4 metrics + math (TASK 32): 3 bugs fixed in V1-T33 ports; 6 metrics + acf imported into capp/physics in pips; review docs/metrics_math_review.md; not wired (2026-12-02)
   (2026-12-01)       working folder moved: claudeApp_v1 retired → cSanOpenAPI repo is the only root (see CLAUDE.md)
+  (2026-12-02)       TASK 31 status report: docs/current_report.md (ideas TASK 26–30 + follow-ups, results, open decisions, next steps)
 
 Notes on T11 residual (resolved 2026-10-12):
   The design.txt crash "TypeError: unhashable type 'RepeatedScalarFieldContainer'"
@@ -714,14 +716,22 @@ Notes on T11 residual (resolved 2026-10-12):
       (offline): gate + opposite-only exit 97 trades, 0.54p/trade, −53 USD
       (Oct 8–21). Next: M15 / stricter gate; live M5 needs a timeframe
       setting.
+      2026-12-02 (V1-T55..T57, same M1 window): entries-only firewalls
+      keep 5-bar holds (best fw_trend_alive + volume: 976 trades,
+      0.166p/trade, −766 USD); exit rules that hold longer do better per
+      trade: close_when sloping 1028 / 0.23p / −765 USD (42 % win),
+      close_when firewall 485 / 0.29p / −344 USD, opp + fw regime+volume
+      415 / 0.34p / −280 USD. Still below cost. Summary and next steps:
+      docs/current_report.md.
   G25 [OPEN 2026-12-01, V1-T50/T51] Tick-rule buy / sell pressure (live
       quote stream) is untested: the Open API has no historical ticks.
       Since V1-T51 it is fed and logged per bar (logs/tickvol_<day>.csv);
       judge it with tools/tick_volume_eval.py once a few days are logged.
       Since V1-T52 both pressure definitions are logged (q_imb strict,
       q_imb_rule tick rule). Live time-of-day RVOL (TodRVOL) needs 3 days
-      of bars in memory: the 2000-bar seed gives ~1.4, so it reads NaN for
-      the first ~2 days after every restart (state is not persisted).
+      of bars in memory: the 2000-bar seed gives ~1.4, so it read NaN for
+      the first ~2 days after every restart. Fixed by V1-T56: a separate
+      7-day M1 seed at startup (2026-12-02 18:08 UTC: 8576 bars, 8 days).
       First live data (2026-12-01, 32 bars): quote events per broker tick
       ≈ 0.50 (0.34–0.50), a steady ratio, so the broker counts about two
       ticks per spot event (bid and ask changes counted separately) rather
@@ -2560,7 +2570,7 @@ structure_eff_veto+vol and ER 0.25 / 0.25 is the strongest candidate. The
 live bot logs the panel after its next restart; the gate stays off until
 chosen.
 
-TASK V1-T55:  [BUILT 2026-12-01, rev 3 (trend must exist); default off; step 4 (defaults) pending]  Market firewall: spread + regime → TRADE / NOTRADE (TASKS.txt TASK 30)
+TASK V1-T55:  [BUILT 2026-12-01, rev 3 (trend must exist); default off; PARKED 2026-12-02 until the inner signals are fine-tuned]  Market firewall: spread + regime → TRADE / NOTRADE (TASKS.txt TASK 30)
 
 Purpose (user design, TASK 30 + follow-ups). An outer shell around the
 inner signals: the market firewall decides whether new trades may be
@@ -3254,6 +3264,90 @@ Verified (2026-12-02):
 Open: which profile runs live is the user's choice (default unchanged);
 none covers the ~1.4 pip round-turn cost on M1 yet.
 
+
+TASK V1-T58:  [BUILT 2026-12-02; nothing wired]  MQ4 metrics + math review and import (TASKS.txt TASK 32)
+
+Purpose: import the MQ4 "atomic truth" metrics that are still missing,
+and the math helpers that have no NumPy / SciPy counterpart. Review and
+full tables: docs/metrics_math_review.md (no code changed by the review).
+Findings:
+  - MarketMetrics is already ported (V1-T33, ~60 functions); only
+    efficiency_ratio, fractal_alignment, adx_kinetic (regime) and
+    find_extrema (signals) are used. Its 4 unported members stay dropped.
+  - Missing useful metrics live outside MarketMetrics: CandleCharacter,
+    SlopeSingle / SlopeDouble (slope decay vs its own peak), stdDevSIG
+    (sigma bands), acf / acfStdSIG (return persistence), clusterData (MA
+    compression), scatterPlot (OLS slope + r²), convDivTest (channel).
+  - Math (class Stats): all library-covered except the slope stencils
+    (already ported) and a lag autocorrelation (statsmodels not pinned).
+  - MQ4 defects (review §5): double pip conversion in SlopeSingle, unit
+    mix and inverted flag names in CandleCharacter, ACF on levels in
+    acfStdSIG, argument order in stdDevSIG, label shift in convDivTest,
+    integer-part ratios in clusterData, sign-flipped intercept in
+    scatterPlot, i = i++ in arraySum. Ports reimplement the idea in pips.
+Scope (when approved), capp/physics, pure, oldest → newest, shift=1, pips:
+  metrics.py  candle_character (dataclass), slope_peak_retention,
+              zscore_band, return_autocorr + variance_ratio,
+              ma_cluster_spread, linreg_fit (scipy.stats.linregress)
+  math.py     acf(x, lag)
+  later       channel_conv_div, dominant_cycle, tf_normalize
+  dropped     getFeatureVector, marketIntensity, marketRegime,
+              getMarketActionCombinedScore, histogram* (np.histogram),
+              vWCM_Score v1, getDecimalVal, slopeFastMediumSlow,
+              updateAndGetPeak (journal / ProfitTrail), isFreshBar
+Acceptance: each function checked against a corrected literal transcription
+on random series and on hand cases in pips; capp.physics exports; smoke
+test and replay totals unchanged (nothing wired). Use: slope_peak_retention
+and candle_character feed the exit work (close_when / profiles) in a later
+task.
+Build log (2026-12-02, user: "first fix the bugs, then import"):
+  Bugs fixed in existing Python (V1-T33 ports; none of the buggy MQ4
+  routines had been ported before):
+    - dynamic_spread_limit returned MQ4 broker points (15..120); now pips
+      (1.5..12), pips-not-price rule.
+    - trend_accel_strength floored ATR at point=1e-5 (a EURUSD point, wrong
+      on JPY); now NaN when ATR <= 0, no floor. The unused point argument
+      is removed from it and from bayesian_hold_score / neuron_hold_score.
+    - metrics._at wrapped to a negative index on a too-short series and
+      silently returned the newest value; now raises IndexError (as
+      signals.stats.mql_index).
+  Imported (capp/physics, exported from capp.physics):
+    math.py     acf(x, lag) — Box–Jenkins sample ACF, NaN on short / flat
+    metrics.py  candle_character → CandleCharacter (color, body / range /
+                  tails in pips, body_ratio, close_location, body / tail
+                  dominance, full_body, long_upper_tail, long_lower_tail)
+                slope_peak_retention → PeakRetention (side-relative peak,
+                  retention, hold_line = 0.65 + 0.25·clip((peak − 0.07) /
+                  0.18), holding); gates = MQ4's effective USDJPY values
+                  in true pips/bar
+                zscore_band → ZScoreBand (z, signed band over the MQ4 σ
+                  edges 0.1 … 4, edge, mean, std_pips)
+                return_autocorr, variance_ratio (Lo–MacKinlay, overlapping
+                  q-bar sums) on bar returns in pips
+                ma_cluster_spread → MaCluster (pair spreads, width, width ÷
+                  ATR, width change over span, stacked ±1)
+                linreg_fit → LinRegFit (slope pips/bar, r², residual std,
+                  end offset); alias scatterPlot
+Verified (2026-12-02):
+  - 4820 offline checks (scratch v58_unit.py): acf vs the literal MQ4 loop
+    (300 random series); candle hand cases (green / hammer / shooting star
+    / marubozu / doji / no range / EURUSD pip) and body + tails = range on
+    300 random candles; slope_peak_retention vs a literal SlopeSingle decay
+    replay in pips (200 random paths); zscore_band vs a literal window z
+    (300 series); return_autocorr on returns; zigzag VR = 1/q, runs VR > 1,
+    random-walk VR ≈ 1 (30 seeds); MA cluster spreads by hand; linreg_fit
+    vs np.polyfit (200 series), straight line slope / r² = 1, falling sign;
+    spread limit 1.5 / 12 pips; accel NaN on ATR 0.
+  - Smoke test unchanged; replay s8_candle 1406 / −1145.36, s8_candle_opp
+    515 / −369.87, s8_swing 28 / +46.49 (unchanged: nothing wired).
+  - USDJPY M1 Oct 5–21, 2428 sampled bars (p10 / p50 / p90): return
+    autocorr lag 1 −0.22 / −0.03 / 0.16; variance ratio q5 0.58 / 0.89 /
+    1.32 (M1 leans mean-reverting); linreg r² (21 bars) 0.02 / 0.42 / 0.82;
+    |z| beyond 2σ on 11.7 % of bars; EMA14/30/120 cluster width 0.9 / 3.5
+    / 9.2 pips; body ratio 0.07 / 0.50 / 0.90, doji 7.1 %, long tail 15.7 %.
+Next (not started): use slope_peak_retention / candle_character in an
+exit rule (close_when) and replay it as a profile.
+
 ================================================================================
 10. TASK STATUS BOARD (update as work lands)
 ================================================================================
@@ -3329,12 +3423,24 @@ none covers the ~1.4 pip round-turn cost on M1 yet.
   V1-T51   E       DONE        TickPressure live feed + TickVol log line +
                                logs/tickvol_<day>.csv + tick_volume_eval.py
                                (observation only; needs a restart)
+  V1-T52   E       DONE        TickVolumeTracker merged into
+                               capp/tick_volume.py (strict + rule
+                               pressure, TodRVOL); physics copy removed
+  V1-T53   E       DONE        weakening-volume exit study: absorption and
+                               quiet-for-hour shrink the upside (t −5.5 /
+                               −4.8); no reversal signal; NaN fix
+  V1-T54   B       BUILT       market regime panel: 8 lenses (structure,
+                               efficiency, atr_slope, volatility, adx, ma,
+                               kinetic, distribution), SIG labels, consensus
+                               policies, opt-in gate, regime_<day>.csv;
+                               logged, gate off; gate choice pending
   V1-T55   B       BUILT       market firewall: spread → regime →
                                TRADE / NOTRADE on entries only; never
                                closes; no signal alignment; rev 3: a
                                trend must exist (EMA15 slope, fw_trend /
                                fw_trend_alive); default off, logs would-be
-                               decision; defaults pending
+                               decision; PARKED (user, 2026-12-02): tested
+                               only after the inner signals are fine-tuned
   V1-T56   B       BUILT       tick volume → regime lens "activity"
                                (quiet = SIDEWAYS, direction-blind) +
                                firewall VOLUME stage (quiet → NOTRADE);
@@ -3343,17 +3449,9 @@ none covers the ~1.4 pip round-turn cost on M1 yet.
   V1-T57   B       BUILT       strategy profiles (StrategyProfile registry):
                                firewall + close_when inside CStrategies;
                                --profile; replay variants = profiles
-  V1-T54   B       BUILT       market regime panel: 8 lenses (structure,
-                               efficiency, atr_slope, volatility, adx, ma,
-                               kinetic, distribution), SIG labels, consensus
-                               policies, opt-in gate, regime_<day>.csv;
-                               logged, gate off; gate choice pending
-  V1-T53   E       DONE        weakening-volume exit study: absorption and
-                               quiet-for-hour shrink the upside (t −5.5 /
-                               −4.8); no reversal signal; NaN fix
-  V1-T52   E       DONE        TickVolumeTracker merged into
-                               capp/tick_volume.py (strict + rule
-                               pressure, TodRVOL); physics copy removed
+  V1-T58   B       BUILT       MQ4 metrics / math (TASK 32): bugs fixed
+                               (spread limit pips, accel floor, _at wrap);
+                               6 metrics + acf in capp/physics; not wired
 
 Legacy design.txt tasks T1–T11: COMPLETE (or LEARNING-only for T5–T6).
 

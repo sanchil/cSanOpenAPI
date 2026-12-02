@@ -789,6 +789,28 @@ the inner signal is deciding the trades.
 
 Review and evaluate the plan. 
 
+TASK 31:
+
+Collect all ideas discussed so far in recent past review and evaluate where we stand and 
+report in docs/current_report.md.
+
+Keep design_v1.txt and CLAUDE.md updated.
+
+TASK 32:
+
+Review math, metrics:
+
+code base: ../code_base/mq4_code_base_v98.txt
+
+Review the mq4 code base. Look out for the metrics holding atomic truths that can be used to measure markets behavior.
+There are a lot of them and some are reptitive. Evaluate and find out which ones are useful and import them into metrics.py.
+
+Carry out the same exercise for math layer. This should be simple because most hand coded parts such as mean and other 
+statistic calculations have library counter parts in python. Read and evaluate this part of mq4 code base and 
+import only the useful ones that do not have any library counter part in python.  
+
+Create and generate a table of metrics and math components before we pull the trigger to migrate.
+
 
 
 

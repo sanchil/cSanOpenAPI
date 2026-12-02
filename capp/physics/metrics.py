@@ -14,6 +14,17 @@ hold scores, evidence fusion, fast-vs-slow pair scores). Not consumed by any
 signal or strategy yet. MQ4 deviations and skipped members are listed in the
 section header below.
 
+V1-T58 (TASKS.txt TASK 32): the MQ4 atomic truths that lived outside
+MarketMetrics — candle_character (CandleCharacter), slope_peak_retention
+(SlopeSingle / SlopeDouble), zscore_band (stdDevSIG), return_autocorr +
+variance_ratio (acf / acfStdSIG), ma_cluster_spread (clusterData), linreg_fit
+(scatterPlot) — reimplemented in pips with the MQ4 defects fixed
+(docs/metrics_math_review.md). Also fixed: dynamic_spread_limit now returns
+pips (was MQ4 points); trend_accel_strength no longer floors ATR at a
+EURUSD point (the unused ``point`` argument is gone from it and from
+bayesian_hold_score / neuron_hold_score); _at raises on a too-short series
+instead of wrapping to the newest value. Nothing here is wired into a signal.
+
 Series convention
 -----------------
 Inputs are **oldest → newest** (IndData / project standard). The analysis
@@ -26,13 +37,14 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
-from typing import Union
+from dataclasses import dataclass
+from typing import Optional, Tuple, Union
 
 import numpy as np
 
 from csys.ctypes import SIG, DataPointStats
 
-from capp.physics.math import covariance_matrix_2x2, matrix_determinant
+from capp.physics.math import acf, covariance_matrix_2x2, matrix_determinant
 
 ArrayLike = Union[Sequence[float], np.ndarray]
 
@@ -284,9 +296,14 @@ def _tail(series: ArrayLike, n: int, shift: int = 1) -> np.ndarray:
 
 
 def _at(series: ArrayLike, shift: int) -> float:
-    """MQL ``series[shift]`` on an oldest → newest series."""
+    """MQL ``series[shift]`` on an oldest → newest series. IndexError when
+    out of range (V1-T58 fix: a too-short series used to wrap to a negative
+    index and silently return the newest value)."""
     a = np.asarray(series, dtype=float)
-    return float(a[a.shape[0] - 1 - shift])
+    idx = a.shape[0] - 1 - int(shift)
+    if shift < 0 or idx < 0:
+        raise IndexError(f"shift={shift} out of range for length={a.shape[0]}")
+    return float(a[idx])
 
 
 def _minutes(period_seconds: float) -> float:
@@ -435,15 +452,16 @@ def regime_interpolate(
 # dynamic_spread_limit
 #
 #   Practical execution guard: spread tolerance scaled by volatility and
-#   timeframe. The app has no spread check today. Confirm units (points vs.
-#   pips) before use.
+#   timeframe. V1-T58 fix: MQ4 returned broker POINTS (15..120 on a 5/3-digit
+#   feed); this returns PIPS (1.5..12), per the pips-not-price rule.
 # -------------------------------------------------------------------------
-def dynamic_spread_limit(atr: float, pip_size: float, period_seconds: float) -> int:
-    """getDynamicSpreadLimit — broker spread tolerance in points:
-    15 + 45·atr_kinetic·(ln(minutes) + 1), capped at 120."""
+def dynamic_spread_limit(atr: float, pip_size: float, period_seconds: float) -> float:
+    """getDynamicSpreadLimit — spread tolerance in PIPS:
+    (15 + 45·atr_kinetic·(ln(minutes) + 1)) points, capped at 120 points,
+    ÷ 10 points per pip (MQ4's 5/3-digit points; V1-T58: was points)."""
     minutes = max(_minutes(period_seconds), 1e-9)
     dynamic = atr_kinetic(atr, pip_size, period_seconds) * 45.0 * (math.log(minutes) + 1.0)
-    return min(int(max(15.0, 15.0 + dynamic)), 120)
+    return min(int(max(15.0, 15.0 + dynamic)), 120) / 10.0
 
 # -------------------------------------------------------------------------
 # trend_accel_strength
@@ -451,14 +469,16 @@ def dynamic_spread_limit(atr: float, pip_size: float, period_seconds: float) -> 
 #   MA second difference / ATR, tanh-squashed. Clean and unitless. Close to
 #   what kinetic v2 measures but over 1-bar steps: faster, noisier.
 # -------------------------------------------------------------------------
-def trend_accel_strength(sig: ArrayLike, atr: float, shift: int = 1, point: float = 1e-5) -> float:
-    """trendAccelStrength — tanh(2nd difference / ATR), -1..+1 (same price
-    units for sig and atr). NaN if too short."""
+def trend_accel_strength(sig: ArrayLike, atr: float, shift: int = 1) -> float:
+    """trendAccelStrength — tanh(2nd difference / ATR), -1..+1 (same units
+    for sig and atr; the ratio is unitless). NaN if too short or ATR <= 0.
+    V1-T58 fix: MQ4 floored ATR at Point (a fixed 1e-5 here before), which
+    is a EURUSD point and wrong on JPY; no floor now."""
     w = _tail(sig, 3, shift)
-    if w.size == 0:
+    if w.size == 0 or not atr > 0:
         return float("nan")
     raw = (w[2] - w[1]) - (w[1] - w[0])
-    return math.tanh(raw / max(atr, point))
+    return math.tanh(raw / atr)
 
 # -------------------------------------------------------------------------
 # fractal_alignment
@@ -873,7 +893,6 @@ def bayesian_hold_score(
     anomaly: float = 1.0,
     market_force: float | None = None,
     adx: float | None = None,
-    point: float = 1e-5,
     shift: int = 1,
 ) -> float:
     """bayesianHoldScore — P(hold) from likelihood ratios, 0..1.
@@ -887,7 +906,7 @@ def bayesian_hold_score(
     overall_market_force(...); ``atr`` in price units.
     """
     tq = trend_quality(ma, adx=adx, shift=shift)
-    accel_strong = abs(trend_accel_strength(ma, atr, shift, point)) > 0.10
+    accel_strong = abs(trend_accel_strength(ma, atr, shift)) > 0.10
     vol_high = abs(vwcm(open_, close, volume, pip_size, 10, shift)) > 0.15
 
     lr = 1.0
@@ -921,7 +940,6 @@ def neuron_hold_score(
     anomaly: float = 1.0,
     market_force: float | None = None,
     adx: float | None = None,
-    point: float = 1e-5,
     shift: int = 1,
 ) -> float:
     """neuronHoldScore — weighted sum of hold atoms through a sigmoid, 0..1.
@@ -936,7 +954,7 @@ def neuron_hold_score(
     if len(ma) < shift + 31 or not pip_size > 0:
         return float("nan")
     tq = trend_quality(ma, adx=adx, shift=shift)
-    accel_strong = abs(trend_accel_strength(ma, atr, shift, point)) > 0.18
+    accel_strong = abs(trend_accel_strength(ma, atr, shift)) > 0.18
     vol_raw = vwcm(open_, close, volume, pip_size, 10, shift)
     bayes_p = bayesian_next_bar_prob(abs(vol_raw) > 0.15, accel_strong)
     retention = hybrid_retention_v2(bars_held, atr, pip_size, period_seconds, tq)
@@ -1110,6 +1128,268 @@ def atr_kinetic_norm(atr: float, pip_size: float, period_seconds: float) -> floa
 
 
 # MQ4 camelCase aliases
+# ===========================================================================
+# V1-T58 (TASKS.txt TASK 32) — MQ4 atomic truths that lived outside class
+# MarketMetrics. Each reimplements the MQ4 idea in PIPS and fixes the MQ4
+# defects listed in docs/metrics_math_review.md §5. Pure functions, series
+# oldest → newest, shift=1 = last closed bar. Nothing is wired into a signal.
+# ===========================================================================
+
+_SIGMA_EDGES = (0.1, 0.5, 1.0, 1.6, 2.0, 2.5, 3.0, 3.5, 4.0)   # MQ4 stdDevSIG bands
+
+
+def _pip_ok(pip_size: float) -> bool:
+    return pip_size is not None and pip_size > 0
+
+
+# -------------------------------------------------------------------------
+# candle_character — MQ4 struct CandleCharacter (code_base_v98 ~L16135)
+#
+#   Candle anatomy in pips. Fixes: MQ4 kept tails in price and compared a
+#   raw price distance with (1 − limit) on dojis; its bodyUpperTail /
+#   bodyLowerTail flags named the opposite tail. Here flags are named by the
+#   tail that dominates (long_lower_tail = hammer-like rejection of lows).
+# -------------------------------------------------------------------------
+@dataclass(frozen=True)
+class CandleCharacter:
+    color: str = "none"            # "green" | "red" | "doji" | "none" (no range)
+    body_pips: float = float("nan")
+    range_pips: float = float("nan")
+    upper_tail_pips: float = float("nan")
+    lower_tail_pips: float = float("nan")
+    body_ratio: float = float("nan")    # body / range, 0..1 (NaN without range)
+    close_location: float = float("nan")  # (close − low) / range, 0..1
+    body_dominates: bool = False        # body_ratio > limit
+    tail_dominates: bool = False        # body_ratio <= limit
+    full_body: bool = False             # both tails < tol (marubozu)
+    long_upper_tail: bool = False       # tails dominate, lower <= limit × upper
+    long_lower_tail: bool = False       # tails dominate, upper <= limit × lower
+
+
+def candle_character(
+    open_: ArrayLike, high: ArrayLike, low: ArrayLike, close: ArrayLike,
+    pip_size: float, limit: float = 0.3, shift: int = 1, tol_pips: float = 1e-6,
+) -> CandleCharacter:
+    """Anatomy of the candle ``shift`` bars back, all distances in pips.
+    ``limit`` splits body-dominant from tail-dominant candles (MQ4 limit);
+    ``tol_pips`` is the "zero" for doji bodies and marubozu tails."""
+    if not _pip_ok(pip_size):
+        return CandleCharacter()
+    try:
+        o, h, l, c = (_at(x, shift) for x in (open_, high, low, close))
+    except IndexError:
+        return CandleCharacter()
+    if not all(map(math.isfinite, (o, h, l, c))):
+        return CandleCharacter()
+    rng = (h - l) / pip_size
+    body = abs(c - o) / pip_size
+    up = (h - max(o, c)) / pip_size
+    lo = (min(o, c) - l) / pip_size
+    if rng <= tol_pips:
+        return CandleCharacter(color="none", body_pips=body, range_pips=rng,
+                               upper_tail_pips=up, lower_tail_pips=lo)
+    color = "doji" if body <= tol_pips else ("green" if c > o else "red")
+    ratio = body / rng
+    tail_dom = ratio <= limit
+    return CandleCharacter(
+        color=color, body_pips=body, range_pips=rng, upper_tail_pips=up, lower_tail_pips=lo,
+        body_ratio=ratio, close_location=(c - l) / pip_size / rng,
+        body_dominates=not tail_dom, tail_dominates=tail_dom,
+        full_body=up <= tol_pips and lo <= tol_pips and body > tol_pips,
+        long_upper_tail=tail_dom and up > tol_pips and lo <= limit * up,
+        long_lower_tail=tail_dom and lo > tol_pips and up <= limit * lo,
+    )
+
+
+# -------------------------------------------------------------------------
+# slope_peak_retention — MQ4 SlopeSingle::analyze / SlopeDouble (~L7206)
+#
+#   How much of its best slope (since entry) the trend still has. MQ4 held
+#   while slope >= peak × (0.65 + 0.25·speed), speed = clip((|peak| − 7)/18).
+#   Fix: MQ4 divided an already-pips slope by the pip value again, so "7"
+#   meant 0.07 pips/bar on USDJPY (and 0.0007 on EURUSD). The defaults keep
+#   the USDJPY meaning in true pips per bar: speed_floor 0.07, speed_span
+#   0.18. Direction-relative: a SELL's peak is its most negative slope.
+# -------------------------------------------------------------------------
+@dataclass(frozen=True)
+class PeakRetention:
+    retention: float = float("nan")   # side·slope_now / side·peak (1 = at peak)
+    peak: float = float("nan")        # best side-signed slope since entry (pips/bar)
+    slope: float = float("nan")       # slope now (pips/bar)
+    hold_line: float = float("nan")   # retention needed to keep holding
+    holding: bool = False             # retention >= hold_line
+
+
+def slope_peak_retention(
+    slopes: ArrayLike, side: Union[int, SIG], *, speed_floor: float = 0.07,
+    speed_span: float = 0.18, base: float = 0.65, span: float = 0.25,
+) -> PeakRetention:
+    """``slopes``: slope values (pips/bar) from the entry bar to the last
+    closed bar, oldest → newest. ``side``: +1 / SIG.BUY or −1 / SIG.SELL.
+    NaN retention (holding False) when the side never had a positive slope."""
+    d = 1.0 if side in (1, SIG.BUY) else (-1.0 if side in (-1, SIG.SELL) else 0.0)
+    a = np.asarray(slopes, dtype=float)
+    a = a[np.isfinite(a)]
+    if d == 0.0 or a.size == 0:
+        return PeakRetention()
+    signed = d * a
+    peak = float(signed.max())
+    now = float(signed[-1])
+    if peak <= 0.0:
+        return PeakRetention(peak=d * peak, slope=d * now)
+    speed = min(max((peak - speed_floor) / speed_span, 0.0), 1.0) if speed_span > 0 else 0.0
+    hold = base + span * speed
+    ret = now / peak
+    return PeakRetention(retention=ret, peak=d * peak, slope=d * now, hold_line=hold, holding=ret >= hold)
+
+
+# -------------------------------------------------------------------------
+# zscore_band — MQ4 SanSignals::stdDevSIG (~L5546) + SanUtils::getSigVarBool
+#
+#   How stretched the series is versus its N-bar mean, in σ bands. Fix: MQ4
+#   passed (shift, period) into stdDev's (type, n) slots. Here: population
+#   σ over the last ``period`` closed values ending at ``shift``.
+# -------------------------------------------------------------------------
+@dataclass(frozen=True)
+class ZScoreBand:
+    z: float = float("nan")
+    band: int = 0               # signed count of σ edges passed (0..±9)
+    edge: float = 0.0           # |z| edge reached: 0, 0.1, 0.5, 1, 1.6, 2, 2.5, 3, 3.5, 4
+    mean: float = float("nan")  # window mean (series units)
+    std_pips: float = float("nan")
+
+
+def zscore_band(series: ArrayLike, period: int = 21, shift: int = 1,
+                pip_size: Optional[float] = None) -> ZScoreBand:
+    """z of series[shift] against the last ``period`` values (MQ4 ran it on
+    close and ima5…ima500 with period 21). ``pip_size`` only scales std_pips."""
+    w = _tail(series, period, shift)
+    if w.size < 2 or not np.isfinite(w).all():
+        return ZScoreBand()
+    m, sd = float(w.mean()), float(w.std())
+    sd_p = sd / pip_size if _pip_ok(pip_size) else float("nan")
+    if sd <= 0.0:
+        return ZScoreBand(z=0.0, mean=m, std_pips=sd_p)
+    z = (float(w[-1]) - m) / sd
+    k = int(sum(abs(z) > e for e in _SIGMA_EDGES))
+    return ZScoreBand(z=z, band=k if z >= 0 else -k, edge=_SIGMA_EDGES[k - 1] if k else 0.0,
+                      mean=m, std_pips=sd_p)
+
+
+# -------------------------------------------------------------------------
+# return_autocorr / variance_ratio — MQ4 Stats::acf + SanSignals::acfStdSIG
+#
+#   Do moves persist (trend, > 0 / VR > 1) or reverse (chop, < 0 / VR < 1)?
+#   Fix: MQ4 took the ACF of a price LEVEL series (≈ 1 always) and divided
+#   the z-score by Point twice. Here: bar-to-bar returns in pips.
+# -------------------------------------------------------------------------
+def _returns_pips(series: ArrayLike, n: int, shift: int, pip_size: float) -> np.ndarray:
+    w = _tail(series, n + 1, shift)
+    if w.size == 0 or not _pip_ok(pip_size):
+        return np.empty(0)
+    return np.diff(w) / pip_size
+
+
+def return_autocorr(series: ArrayLike, lag: int = 1, n: int = 60, shift: int = 1,
+                    pip_size: float = 1.0) -> float:
+    """Lag-``lag`` autocorrelation of the last ``n`` bar returns (pips),
+    -1..1. NaN if too short or flat."""
+    r = _returns_pips(series, n, shift, pip_size)
+    return acf(r, lag) if r.size else float("nan")
+
+
+def variance_ratio(series: ArrayLike, q: int = 5, n: int = 60, shift: int = 1,
+                   pip_size: float = 1.0) -> float:
+    """Lo–MacKinlay variance ratio Var(q-bar returns) / (q · Var(1-bar
+    returns)) over the last ``n`` returns, overlapping q-bar sums. 1 =
+    random walk, > 1 trending, < 1 mean-reverting. NaN if too short / flat."""
+    r = _returns_pips(series, n, shift, pip_size)
+    if q < 2 or r.size < 2 * q:
+        return float("nan")
+    v1 = float(r.var())
+    if v1 <= 0.0:
+        return float("nan")
+    rq = np.convolve(r, np.ones(q), mode="valid")
+    return float(rq.var()) / (q * v1)
+
+
+# -------------------------------------------------------------------------
+# ma_cluster_spread — MQ4 SanSignals::clusterData (~L3382)
+#
+#   How tightly three MAs are bunched (compression = sideways) and whether
+#   the bunch is opening (trend). Fix: MQ4 compared fractional parts of
+#   prices after (int) truncation — meaningless on any symbol. Here: spreads
+#   in pips, the total width ÷ ATR, and the width change over ``span`` bars.
+# -------------------------------------------------------------------------
+@dataclass(frozen=True)
+class MaCluster:
+    fm_pips: float = float("nan")     # fast − medium
+    ms_pips: float = float("nan")     # medium − slow
+    fs_pips: float = float("nan")     # fast − slow
+    width_pips: float = float("nan")  # max − min of the three
+    width_atr: float = float("nan")   # width / ATR (NaN without ATR)
+    width_change_pips: float = float("nan")   # width now − width ``span`` bars ago
+    stacked: int = 0                  # +1 fast > medium > slow, −1 reversed, 0 mixed
+
+
+def ma_cluster_spread(fast: ArrayLike, medium: ArrayLike, slow: ArrayLike, pip_size: float,
+                      atr_pips: Optional[float] = None, shift: int = 1, span: int = 5) -> MaCluster:
+    if not _pip_ok(pip_size):
+        return MaCluster()
+
+    def width(sh: int) -> Tuple[float, float, float, float]:
+        f, m, s = _at(fast, sh), _at(medium, sh), _at(slow, sh)
+        return f, m, s, (max(f, m, s) - min(f, m, s)) / pip_size
+
+    try:
+        f, m, s, w = width(shift)
+    except IndexError:
+        return MaCluster()
+    if not all(map(math.isfinite, (f, m, s))):
+        return MaCluster()
+    try:
+        w0 = width(shift + span)[3]
+    except IndexError:
+        w0 = float("nan")
+    stacked = 1 if f > m > s else (-1 if f < m < s else 0)
+    return MaCluster(
+        fm_pips=(f - m) / pip_size, ms_pips=(m - s) / pip_size, fs_pips=(f - s) / pip_size,
+        width_pips=w, width_atr=w / atr_pips if atr_pips and atr_pips > 0 else float("nan"),
+        width_change_pips=w - w0 if math.isfinite(w0) else float("nan"), stacked=stacked,
+    )
+
+
+# -------------------------------------------------------------------------
+# linreg_fit — MQ4 Stats::scatterPlot (~L13096)
+#
+#   Least-squares slope over N bars plus r² (how straight the move is).
+#   Fix: MQ4 computed the intercept with its sign-flipped slope. Here:
+#   scipy.stats.linregress on x = 0..n−1, oldest → newest.
+# -------------------------------------------------------------------------
+@dataclass(frozen=True)
+class LinRegFit:
+    slope_pips: float = float("nan")      # pips per bar (+ = rising)
+    r2: float = float("nan")              # 0..1
+    resid_std_pips: float = float("nan")  # scatter around the line
+    end_pips: float = float("nan")        # fitted value at the last bar − actual last value
+
+
+def linreg_fit(series: ArrayLike, n: int = 21, shift: int = 1, pip_size: float = 1.0) -> LinRegFit:
+    w = _tail(series, n, shift)
+    if w.size < 3 or not np.isfinite(w).all() or not _pip_ok(pip_size):
+        return LinRegFit()
+    y = (w - w[0]) / pip_size
+    x = np.arange(y.size, dtype=float)
+    if float(np.ptp(y)) == 0.0:
+        return LinRegFit(slope_pips=0.0, r2=0.0, resid_std_pips=0.0, end_pips=0.0)
+    from scipy.stats import linregress
+
+    res = linregress(x, y)
+    fit = res.intercept + res.slope * x
+    return LinRegFit(slope_pips=float(res.slope), r2=float(res.rvalue ** 2),
+                     resid_std_pips=float(np.std(y - fit)), end_pips=float(fit[-1] - y[-1]))
+
+
 slopeRange = slope_range
 histogramMagnitude = histogram_magnitude
 adxPotential = adx_potential
@@ -1161,3 +1441,5 @@ kineticAlignment = kinetic_alignment
 cosineProbSimilarity = cosine_prob_similarity
 kineticProbAlignment = kinetic_prob_alignment
 isSqueezeReversal = is_squeeze_reversal
+# V1-T58 aliases (MQ4 names)
+scatterPlot = linreg_fit

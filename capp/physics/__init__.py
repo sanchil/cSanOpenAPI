@@ -11,11 +11,14 @@ V1-T24: covariance-matrix determinant metric.
 V1-T28: local extrema (find_extrema / find_extrema_scipy) for S/R signals.
 V1-T33: MarketMetrics atomic truths (MQ4 class MarketMetrics); camelCase
 aliases live in capp.physics.metrics.
+V1-T58: candle anatomy, slope peak retention, σ bands, return
+autocorrelation / variance ratio, MA cluster spread, linear-regression fit,
+acf (MQ4 truths outside MarketMetrics, in pips).
 """
 
 from __future__ import annotations
 
-from capp.physics.math import covariance_matrix_2x2, matrix_determinant
+from capp.physics.math import acf, covariance_matrix_2x2, matrix_determinant
 from capp.physics.metrics import (
     covariance_matrix_determinant,
     find_extrema,
@@ -72,6 +75,18 @@ from capp.physics.metrics import (
     cosine_prob_similarity,
     kinetic_prob_alignment,
     is_squeeze_reversal,
+    CandleCharacter,
+    LinRegFit,
+    MaCluster,
+    PeakRetention,
+    ZScoreBand,
+    candle_character,
+    linreg_fit,
+    ma_cluster_spread,
+    return_autocorr,
+    slope_peak_retention,
+    variance_ratio,
+    zscore_band,
 )
 
 __all__ = [
@@ -132,4 +147,18 @@ __all__ = [
     "cosine_prob_similarity",
     "kinetic_prob_alignment",
     "is_squeeze_reversal",
+    # V1-T58
+    "acf",
+    "CandleCharacter",
+    "LinRegFit",
+    "MaCluster",
+    "PeakRetention",
+    "ZScoreBand",
+    "candle_character",
+    "linreg_fit",
+    "ma_cluster_spread",
+    "return_autocorr",
+    "slope_peak_retention",
+    "variance_ratio",
+    "zscore_band",
 ]
