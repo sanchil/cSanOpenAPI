@@ -1,0 +1,4 @@
+# Everything in docs/inputs/ is local task input (screenshots, statements, resumes): never committed.
+# Files committed before 2026-12-01 (ctrader_6.png, peak_trough_sig_v2.txt) stay tracked until removed with git rm --cached.
+*
+!.gitignore

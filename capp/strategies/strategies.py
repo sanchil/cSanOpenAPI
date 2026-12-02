@@ -66,6 +66,7 @@ class CStrategies:
         decel_profit_close_threshold: float = 2.0,
         s8_candle_close: bool = True,
         s8_min_score: float = S8_MIN_SCORE,
+        regime_gate: str = "off",
     ) -> None:
         self.signals = signals or SanSignals()
         self.active = int(active)  # Strategy_1 .. Strategy_9
@@ -79,6 +80,9 @@ class CStrategies:
         self.s8_candle_close = bool(s8_candle_close)
         # Strategy_8, pt_mode="candle": entry strength gate (0 = off, V1-T47)
         self.s8_min_score = float(s8_min_score)
+        # market regime entry gate (V1-T54): "off" | "consensus" |
+        # "lens:<name>" | "lens:<a>+lens:<b>" — entries only, when flat
+        self.regime_gate = self._parse_regime_gate(regime_gate)
         self.last_t_sig: Optional[T_SIG] = None
         self.last_sig: SIG = SIG.NOSIG
         # Strategy_6 sticky HSIG state per symbol_id (see strategy_6)
@@ -350,6 +354,10 @@ class CStrategies:
         in the ima14 trend direction; exits when they both lose against it
         or on an opposite signal. pt_mode="swing" (V1-T44) / "structure"
         (V1-T31) / "peaks" (V1-T29) are selectable.
+        Regime gate (V1-T54, any pt_mode): CStrategies(regime_gate=
+        "consensus" | "lens:<name>[+lens:<name>]") blocks a flat book's
+        BUY / SELL unless the selected regime verdicts equal that side.
+        Default "off". Exits are never gated.
         CStrategies(s8_candle_close=False) drops the candle CLOSE exit
         (hold until an opposite BUY / SELL; replay variant "S8 candle opp").
         Entry gate (V1-T47, candle only): with no open position
@@ -375,11 +383,42 @@ class CStrategies:
                 and position_side not in (SIG.BUY, SIG.SELL)
                 and not self._s8_strong(t_sig, pt)):
             return SIG.NOSIG
+        if (pt in (SIG.BUY, SIG.SELL) and self.regime_gate
+                and position_side not in (SIG.BUY, SIG.SELL)
+                and not self.regime_allows(t_sig, pt)):
+            return SIG.NOSIG                 # V1-T54: entry blocked by the regime gate
         if pt in (SIG.BUY, SIG.SELL):
             return pt
         return SIG.NOSIG
 
     Strategy_8 = strategy_8
+
+    @staticmethod
+    def _parse_regime_gate(gate: str) -> tuple:
+        g = (gate or "off").strip()
+        if g == "off":
+            return ()
+        if g == "consensus":
+            return ("consensus",)
+        parts = tuple(p.strip() for p in g.split("+"))
+        if not parts or not all(p.startswith("lens:") and len(p) > 5 for p in parts):
+            raise ValueError('regime_gate must be "off", "consensus" or "lens:<name>[+lens:<name>…]"')
+        return parts
+
+    def regime_allows(self, t_sig: T_SIG, side: SIG) -> bool:
+        """True when every verdict selected by regime_gate equals ``side``
+        (always True with the gate off). Shared by strategies (V1-T54)."""
+        if not self.regime_gate:
+            return True
+        for g in self.regime_gate:
+            if g == "consensus":
+                state = getattr(t_sig, "market_regime", SIG.NOSIG)
+            else:
+                v = t_sig.regime.views.get(g[5:]) if getattr(t_sig, "regime", None) else None
+                state = v.state if v is not None else SIG.NOSIG
+            if state != side:
+                return False
+        return True
 
     def _s8_strong(self, t_sig: T_SIG, side: SIG) -> bool:
         """Both peak_trough_sig_v2 scores >= s8_min_score toward ``side``."""

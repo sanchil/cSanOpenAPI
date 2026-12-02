@@ -87,15 +87,22 @@ def _arr(x: ArrayLike) -> np.ndarray:
 # ============================================================ A. bar metrics
 def rolling_mean_prior(x: ArrayLike, n: int) -> np.ndarray:
     """Mean of the ``n`` values before each index (excludes the value itself).
-    NaN for the first ``n`` indices."""
+    NaN for the first ``n`` indices. NaN inputs (e.g. bars without quotes)
+    are skipped: the mean is over the finite values in the window, and NaN
+    when fewer than half of the window is finite."""
     if n < 1:
         raise ValueError("n must be >= 1")
     v = _arr(x)
     out = np.full(len(v), _NAN)
     if len(v) <= n:
         return out
-    c = np.concatenate(([0.0], np.cumsum(v)))
-    out[n:] = (c[n:-1] - c[:-n - 1]) / n
+    ok = np.isfinite(v)
+    c = np.concatenate(([0.0], np.cumsum(np.where(ok, v, 0.0))))
+    k = np.concatenate(([0], np.cumsum(ok)))
+    tot = c[n:-1] - c[:-n - 1]
+    cnt = k[n:-1] - k[:-n - 1]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        out[n:] = np.where(cnt * 2 >= n, tot / cnt, _NAN)
     return out
 
 

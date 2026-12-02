@@ -259,6 +259,46 @@ class DataPointStats:
 
 
 @dataclass
+class RegimeView:
+    """One market-regime lens's verdict for one closed bar (V1-T54).
+
+    state: BUY = up, SELL = down, SIDEWAYS, NOSIG = not ready / abstains.
+    All distances, slopes and ATRs in ``values`` are in pips (user rule).
+    """
+
+    lens: str = ""
+    state: "SIG" = None                     # set to SIG.NOSIG in __post_init__
+    direction: int = 0                      # +1 / 0 / -1
+    strength: float = float("nan")          # 0..1 trendiness (lens-normalised)
+    energy: str = ""                        # condition lenses: dead / contracting / normal / expanding
+    reason: str = ""                        # short code, e.g. "hh_hl", "choppy", "adx<20"
+    values: Dict[str, float] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if self.state is None:
+            self.state = SIG.NOSIG
+
+
+@dataclass
+class MarketRegime:
+    """Market regime panel for one closed bar (V1-T54): every lens's view
+    plus the active consensus policy's label (= T_SIG.market_regime)."""
+
+    views: Dict[str, RegimeView] = field(default_factory=dict)
+    consensus: "SIG" = None                 # set to SIG.NOSIG in __post_init__
+    consensus_policy: str = ""
+    consensus_reason: str = ""
+    agree_up: int = 0
+    agree_down: int = 0
+    agree_side: int = 0
+    extras: Dict[str, float] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if self.consensus is None:
+            self.consensus = SIG.NOSIG
+
+
+@dataclass
 class T_SIG:
     """Tactical signal bundle for one IndData snapshot / cycle.
 
@@ -302,6 +342,11 @@ class T_SIG:
     # NOTRADE (whipsaw veto) / NOSIG. No strategy reads it yet.
     slope_dist_sig: SIG = SIG.NOSIG
     slope_dist_data: DTYPE = field(default_factory=DTYPE)
+
+    # market regime panel (V1-T54): consensus label (BUY = up, SELL = down,
+    # SIDEWAYS, NOSIG = warm-up) and every lens's view; see capp/signals/regime.py
+    market_regime: SIG = SIG.NOSIG
+    regime: MarketRegime = field(default_factory=MarketRegime)
 
     # Extended slots used by strategies / future ports
     micro_wave_sig: SIG = SIG.NOSIG

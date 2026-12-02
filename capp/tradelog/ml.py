@@ -48,7 +48,17 @@ class MLRecorder:
     def _open(self, key: datetime, columns) -> None:
         self.close()
         os.makedirs(self.ml_dir, exist_ok=True)
-        self.path = os.path.join(self.ml_dir, f"{self.prefix}_{self._period_label(key, self.rotation)}.csv")
+        base = os.path.join(self.ml_dir, f"{self.prefix}_{self._period_label(key, self.rotation)}")
+        self.path, n = f"{base}.csv", 1
+        # A restart with new columns (e.g. V1-T55 fw_*) must not append rows
+        # under an older header: continue in <base>_<n>.csv instead.
+        while os.path.exists(self.path) and os.path.getsize(self.path) > 0:
+            with open(self.path, newline="", encoding="utf-8") as fh:
+                header = next(csv.reader(fh), [])
+            if header == list(columns):
+                break
+            n += 1
+            self.path = f"{base}_{n}.csv"
         new = not os.path.exists(self.path) or os.path.getsize(self.path) == 0
         self._fh = open(self.path, "a", newline="", encoding="utf-8")
         self._writer = csv.DictWriter(self._fh, fieldnames=list(columns), extrasaction="ignore", restval="")

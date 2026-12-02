@@ -24,7 +24,9 @@ from csys.cindicators.snapshot import compute_indicators
 
 # Application layer
 from capp.signals import SanSignals
-from capp.strategies import CStrategies, ProfitTrail
+from capp.strategies import CStrategies, MarketFirewall, ProfitTrail
+from capp.strategies.firewall import atr_pips_of, spread_pips_of
+from capp.signals.stats import resolve_pip
 from capp.tradelog import TradeLogAgent, TradeLogConfig
 from capp.tick_volume import TickPressure, TodRVOL, tick_volume_fields, tick_volume_snapshot
 from capp.utils import PositionPnL, SanUtils
@@ -50,6 +52,7 @@ class CTraderApp:
         → fetch_position_pnls (single-flight reconcile + unrealized PnL)
         → SanUtils.get_total_trade_profits
         → strategies.evaluate
+        → MarketFirewall (V1-T55: TRADE / NOTRADE on entries; off by default)
         → OrderExecutor.handle_signal
 
     Account PnL is serialized: concurrent symbol bar cycles join one in-flight
@@ -68,6 +71,8 @@ class CTraderApp:
         trade_log: Optional[TradeLogConfig] = None,
         pt_mode: str = "candle",
         profit_trail: bool = False,
+        firewall: str = "off",
+        firewall_policy: Optional[str] = None,
     ):
         self.api = CTraderOpenAPI(config)
         self.api.on_ready = self.on_init
@@ -133,6 +138,12 @@ class CTraderApp:
         # (off by default since V1-T44: it cut swing trends short; opt in)
         self.profit_trail = ProfitTrail()
         self.trail_strategies = {8} if profit_trail else set()
+        # V1-T55: market firewall (spread → regime) over the strategy output;
+        # only drops flat entries, never closes. "off" still computes the
+        # would-be decision for logging / the paper book.
+        self.firewall = (MarketFirewall(firewall, firewall_policy) if firewall_policy
+                         else MarketFirewall(firewall))
+        self.last_raw_sig: Dict[int, SIG] = {}
 
         # TASK 11: at most one account PnL fetch in flight (multi-symbol bars join it)
         self._pnl_fetch_inflight: Optional[defer.Deferred] = None
@@ -962,6 +973,7 @@ class CTraderApp:
         t_sig = self.strategies.last_t_sig
         if t_sig is not None:
             self.last_t_sig[sid] = t_sig
+        trade_sig = self._apply_firewall(data, sid, t_sig, trade_sig, live=execute)
         self.last_trade_sig[sid] = trade_sig
         self.last_total_trade_profits = float(total_trade_profits)
 
@@ -978,6 +990,7 @@ class CTraderApp:
                         f"after >= {self.profit_trail.activate_atr:g} ATR profit)"
                     )
             if self.trade_log.enabled:
+                fw = self.firewall.last.get(sid)
                 self.trade_log.on_decision(
                     data=data,
                     symbol_id=sid,
@@ -987,6 +1000,7 @@ class CTraderApp:
                     t_sig=t_sig,
                     active=self.strategies.active,
                     reason=reason,
+                    entry_note=f"fw {fw.short()}" if fw is not None else None,
                 )
             self.executor.handle_signal(sid, trade_sig)
             self._sync_position_state(data, sid, trade_sig)
@@ -995,6 +1009,21 @@ class CTraderApp:
             self._log_cycle_result(data, sid, trade_sig, total_trade_profits, log_tag)
 
         return trade_sig
+
+    def _apply_firewall(self, data: IndData, sid: int, t_sig: Optional[T_SIG],
+                        trade_sig: SIG, *, live: bool) -> SIG:
+        """V1-T55: one firewall decision per closed bar; NOTRADE drops only a
+        flat BUY / SELL. Spread from the cached quote (ask − bid, pips) on
+        live cycles only (seed bars → unknown); ATR of the closed bar in pips."""
+        self.last_raw_sig[sid] = trade_sig
+        try:
+            pip = resolve_pip(getattr(data, "pip_size", 0.0), getattr(data, "point", 0.0))
+            spread = spread_pips_of(self.quotes.get(sid), pip) if live else None
+            d = self.firewall.decide(t_sig, spread, atr_pips_of(data, 1), sid)
+            return self.firewall.apply(trade_sig, d, self.executor.position_side(sid))
+        except Exception as e:  # noqa: BLE001 — a firewall bug must not stop exits
+            print(f"⚠️  firewall failed for {sid}: {e} — signal passed unchanged")
+            return trade_sig
 
     def _apply_profit_trail(self, data: IndData, sid: int, trade_sig: SIG) -> SIG:
         """V1-T38: ATR trail on the last closed bar ([-2]; [-1] is forming)."""
@@ -1039,6 +1068,8 @@ class CTraderApp:
                 if self.executor.has_position(sid) else None,
                 tag=log_tag,
                 tick_volume=self._tick_volume_row(data, sid),
+                firewall=self.firewall.last.get(sid),
+                raw_sig=self.last_raw_sig.get(sid),
             )
             return
         tag = f" ({log_tag})" if log_tag else ""

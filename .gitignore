@@ -111,9 +111,8 @@ tempCodeRunnerFile.py
 *.bin
 *.db
 
-# Local-only (2026-12-01): Claude Code personal settings, personal task inputs
+# Local-only (2026-12-01): Claude Code personal settings
 .claude/settings.local.json
-docs/inputs/*.docx
-docs/inputs/*.pdf
+# docs/inputs/: see docs/inputs/.gitignore (ignores every file there)
 # plaintext-credential notes must never be committed
 env_setup.txt

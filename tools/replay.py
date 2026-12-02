@@ -32,7 +32,12 @@ are held through gaps, as live does.
 Variants: S8 candle (default: peak_trough_sig_v2, entry gate 0.6, V1-T47) /
 S8 candle raw (no gate, V1-T46) / S8 candle opp (+ exit on opposite only) /
 S8 candle opp raw / S8 candle opp+trail (ProfitTrail 3/2 ATR) /
-S8 candle opp+trail6/3 / S8 swing / S8 swing+trail / S8 peaks / S8 peaks+trail /
+S8 candle opp+trail6/3 / S8 candle rg:consensus | rg:structure |
+rg:struct+eff / S8 candle opp rg:consensus (V1-T54 regime gates) /
+S8 candle fw:regime | fw:whipsaw | fw:dead / S8 candle opp fw:regime
+(V1-T55 market firewall, regime stage: bar CSVs carry no spread, so the
+spread stage would only say "spread_unknown"; --firewall-policy picks the
+fw:regime policy) / S8 swing / S8 swing+trail / S8 peaks / S8 peaks+trail /
 S8 structure / S8 structure+trail / S7 / S6.
 """
 
@@ -51,8 +56,11 @@ from typing import Dict, List, Optional, Tuple
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from capp.signals.regime import DEFAULT_POLICY, POLICIES, REG_ER_OFF, REG_ER_ON  # noqa: E402
 from capp.signals import SanSignals  # noqa: E402
-from capp.strategies import CStrategies, ProfitTrail  # noqa: E402
+from capp.signals.regime import DEFAULT_FIREWALL_POLICY, FIREWALL_POLICIES  # noqa: E402
+from capp.strategies import CStrategies, MarketFirewall, ProfitTrail  # noqa: E402
+from capp.strategies.firewall import atr_pips_of  # noqa: E402
 from csys.cindicators.snapshot import compute_indicators  # noqa: E402
 from csys.ctypes import SIG, IndData  # noqa: E402
 from csys.ctrader_api.ctypes import DEFAULT_HISTORY_BARS, decode_trendbar  # noqa: E402
@@ -191,7 +199,9 @@ class Variant:
     trail: bool
     strat_key: str = ""      # CStrategies config; "" = pt_mode
     trail_atr: Tuple[float, float] = (0.0, 0.0)   # (activate, giveback) ATRs; 0 = defaults
+    fw_policy: str = ""      # V1-T55 firewall regime stage policy; "" = no firewall
     profit_trail: Optional[ProfitTrail] = None
+    firewall: Optional[MarketFirewall] = None
     pos: Optional[Trade] = None
     trades: List[Trade] = field(default_factory=list)
     equity: Dict[datetime, float] = field(default_factory=dict)  # gross pips at bar close
@@ -201,9 +211,11 @@ class Variant:
         if self.trail:
             a, g = self.trail_atr
             self.profit_trail = ProfitTrail(a, g) if a > 0 and g > 0 else ProfitTrail()
+        if self.fw_policy:
+            self.firewall = MarketFirewall("regime", self.fw_policy)
 
 
-def default_variants() -> List[Variant]:
+def default_variants(fw_policy: str = DEFAULT_FIREWALL_POLICY) -> List[Variant]:
     return [
         Variant("S8 candle", "candle", 8, False),
         Variant("S8 candle raw", "candle", 8, False, "candle_raw"),
@@ -211,6 +223,14 @@ def default_variants() -> List[Variant]:
         Variant("S8 candle opp raw", "candle", 8, False, "candle_opp_raw"),
         Variant("S8 candle opp+trail", "candle", 8, True, "candle_opp"),
         Variant("S8 candle opp+trail6/3", "candle", 8, True, "candle_opp", (6.0, 3.0)),
+        Variant("S8 candle rg:consensus", "candle", 8, False, "candle_rg_consensus"),
+        Variant("S8 candle rg:structure", "candle", 8, False, "candle_rg_structure"),
+        Variant("S8 candle rg:struct+eff", "candle", 8, False, "candle_rg_struct_eff"),
+        Variant("S8 candle opp rg:consensus", "candle", 8, False, "candle_opp_rg_consensus"),
+        Variant("S8 candle fw:regime", "candle", 8, False, fw_policy=fw_policy),
+        Variant("S8 candle fw:whipsaw", "candle", 8, False, fw_policy="fw_whipsaw"),
+        Variant("S8 candle fw:dead", "candle", 8, False, fw_policy="fw_dead"),
+        Variant("S8 candle opp fw:regime", "candle", 8, False, "candle_opp", fw_policy=fw_policy),
         Variant("S8 swing", "swing", 8, False),
         Variant("S8 swing+trail", "swing", 8, True),
         Variant("S8 peaks", "peaks", 8, False),
@@ -240,15 +260,27 @@ def _make_ind(capacity: int, pip: float, digits: int, symbol_id: int,
 
 
 def replay(bars: List[dict], *, pip: float, digits: int, symbol_id: int, warm: int,
-           usd_per_pip: float, period_s: int = 60) -> List[Variant]:
-    variants = default_variants()
-    signals = {m: SanSignals(default_shift=1, pt_mode=m) for m in ("candle", "swing", "peaks", "structure")}
+           usd_per_pip: float, period_s: int = 60,
+           regime_er: Tuple[float, float] = (REG_ER_ON, REG_ER_OFF),
+           regime_policy: str = DEFAULT_POLICY,
+           fw_policy: str = DEFAULT_FIREWALL_POLICY) -> List[Variant]:
+    variants = default_variants(fw_policy)
+    signals = {m: SanSignals(default_shift=1, pt_mode=m, regime_er=regime_er,
+                             regime_policy=regime_policy)
+               for m in ("candle", "swing", "peaks", "structure")}
     strategies = {m: CStrategies(s, active=8) for m, s in signals.items()}
     # S8 candle = V1-T47 default (entry gate 0.6); raw = gate off (V1-T46)
     strategies["candle_raw"] = CStrategies(signals["candle"], active=8, s8_min_score=0.0)
     strategies["candle_opp"] = CStrategies(signals["candle"], active=8, s8_candle_close=False)
     strategies["candle_opp_raw"] = CStrategies(
         signals["candle"], active=8, s8_candle_close=False, s8_min_score=0.0)
+    # V1-T54 regime entry gates on S8 candle (gate 0.6) and S8 candle opp
+    strategies["candle_rg_consensus"] = CStrategies(signals["candle"], active=8, regime_gate="consensus")
+    strategies["candle_rg_structure"] = CStrategies(signals["candle"], active=8, regime_gate="lens:structure")
+    strategies["candle_rg_struct_eff"] = CStrategies(
+        signals["candle"], active=8, regime_gate="lens:structure+lens:efficiency")
+    strategies["candle_opp_rg_consensus"] = CStrategies(
+        signals["candle"], active=8, s8_candle_close=False, regime_gate="consensus")
     ind = _make_ind(warm, pip, digits, symbol_id, period_s)
     ind.load_bars(bars[:warm])
 
@@ -262,6 +294,7 @@ def replay(bars: List[dict], *, pip: float, digits: int, symbol_id: int, warm: i
         t_sigs = {m: s.init_sig(ind, shift=1) for m, s in signals.items()}
         prev_h, prev_l, prev_c = ind.high[-2], ind.low[-2], ind.close[-2]
         prev_atr = ind.atr[-2] if len(ind.atr) >= 2 else NAN
+        atr_pips = atr_pips_of(ind, 1)
 
         for v in variants:
             float_usd = v.pos.pips(prev_c, pip) * usd_per_pip if v.pos else 0.0
@@ -270,6 +303,9 @@ def replay(bars: List[dict], *, pip: float, digits: int, symbol_id: int, warm: i
                 position_side=v.pos.side if v.pos else SIG.NOSIG,
             )
             reason = sig.name if hasattr(sig, "name") else str(sig)
+            if v.firewall is not None:   # V1-T55: after the strategy, before trail / executor
+                d = v.firewall.decide(t_sigs[v.pt_mode], None, atr_pips, symbol_id)
+                sig = v.firewall.apply(sig, d, v.pos.side if v.pos else SIG.NOSIG)
             if v.profit_trail is not None:
                 side = v.pos.side if v.pos else SIG.NOSIG
                 sig = v.profit_trail.apply(
@@ -376,6 +412,13 @@ def main() -> None:
     ap.add_argument("--spread", type=float, default=0.3, help="pips per round turn")
     ap.add_argument("--commission", type=float, default=0.70, help="USD per round turn")
     ap.add_argument("--usd-per-pip", type=float, default=0.633, help="10k USDJPY ≈ 100 JPY / 158")
+    ap.add_argument("--regime-er", nargs=2, type=float, metavar=("ON", "OFF"),
+                    default=[REG_ER_ON, REG_ER_OFF],
+                    help="efficiency-lens choppy hysteresis for the regime panel (V1-T54)")
+    ap.add_argument("--regime-policy", default=DEFAULT_POLICY, choices=tuple(POLICIES),
+                    help="consensus policy for the rg:consensus variants (V1-T54)")
+    ap.add_argument("--firewall-policy", default=DEFAULT_FIREWALL_POLICY, choices=tuple(FIREWALL_POLICIES),
+                    help="firewall regime-stage policy for the fw:regime variants (V1-T55)")
     ap.add_argument("--resample", type=int, default=1, metavar="MIN",
                     help="aggregate the M1 CSVs to MIN-minute bars (5 = M5); use --warm >= 600")
     ap.add_argument("--window", nargs=2, metavar=("FROM", "TO"), help="UTC ISO times, e.g. 2026-10-20T01:00")
@@ -394,7 +437,9 @@ def main() -> None:
         ap.error(f"need more than {a.warm} bars, got {len(bars)}")
     print(f"{len(bars)} bars {bars[0]['time']} → {bars[-1]['time']}; trading from {bars[a.warm]['time']}")
     variants = replay(bars, pip=a.pip, digits=a.digits, symbol_id=a.symbol, warm=a.warm,
-                      usd_per_pip=a.usd_per_pip, period_s=60 * max(a.resample, 1))
+                      usd_per_pip=a.usd_per_pip, period_s=60 * max(a.resample, 1),
+                      regime_er=tuple(a.regime_er), regime_policy=a.regime_policy,
+                      fw_policy=a.firewall_policy)
     window = (datetime.fromisoformat(a.window[0]), datetime.fromisoformat(a.window[1])) if a.window else None
     report(variants, pip=a.pip, spread=a.spread, commission=a.commission,
            usd_per_pip=a.usd_per_pip, window=window)

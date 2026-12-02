@@ -158,6 +158,7 @@ class TradeJournal:
         active: int,
         when: Optional[datetime],
         reason: Optional[str] = None,
+        entry_note: Optional[str] = None,
     ) -> None:
         """Advance excursion with the bar that just closed, then record what
         the executor policy will do with ``trade_sig``. ``reason`` overrides
@@ -170,6 +171,8 @@ class TradeJournal:
         if flat and trade_sig in (SIG.BUY, SIG.SELL):
             kind, deal_side = "open", trade_sig
             reason = f"{trade_sig.name} ({self._driver(t_sig, active)})"
+            if entry_note:                       # e.g. "fw TRADE:regime_open" (V1-T55)
+                reason = f"{reason} [{entry_note}]"
         elif not flat and (trade_sig == SIG.CLOSE or (trade_sig in (SIG.BUY, SIG.SELL) and trade_sig != position_side)):
             kind = "close"
             deal_side = SIG.SELL if position_side == SIG.BUY else SIG.BUY

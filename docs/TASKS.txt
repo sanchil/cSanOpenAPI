@@ -725,4 +725,72 @@ It's actually usage will come later.
 
 
 
+TASK 29:
+
+Evaluate and Review: peak_trough_sig_v2
+
+Input and reference files: 
+statement: docs/inputs/statement.html
+chart: docs/inputs/ctrader_8.png
+
+For now I only need a review and no changes to code anywhere. 
+
+The current variant is a simple one of exiting when all the candles reverse and does not take into account the 
+trend reversal of ema 14 or ema 15. 
+
+If you note the chart and the statment it picked up a lot of lossy trades when the market was sideways or when atr was low. 
+I want to keep atr out of picture for now and test only the accuracy of the mathematical model. 
+However this model is good in picking up winners when on a trend. In other words do not pick up any trades when the market is sideways.
+Do we have any thing in metrics to indicate sideways movement of market? 
+Slope or atr or slope and atr.
+
+Do we have any metrics that gives out a clear up sideways or down trends of the market. If so then we may be 
+able to make use of that to filter out trades in sideways markets.
+
+All said and done the testing of the peak_trough_sig_v2 indicates that it is good with trades in a strong trend market.
+I need to add a layer which stops the trade in sideways markets
+Next I plan to add a layer which plans exit on weakening of values and sideways markets
+
+I do not plan on exits on volume proxies in this task.
+
+For now I need a standard reproducable and resuable way to identify trends of a market UP, DOWN or SIDEWAYS.
+
+Please refer to files in  ../code_base/mq4_code_base_v98.txt and other files for this. It should be able to identify the 
+correct current market structure. Review and present the findings so that we may plan on adding the features to the 
+correct layer. 
+
+TASK 30:
+
+Evaluate and Review: For now I only need a review and no changes to code anywhere. 
+
+
+I am planning on the following design. An outer shell based on market regime and structure that will allow or prevent the firing of signals.
+A market regime based fire wall. We discussed market regime (up, down sideways, volume(for later ...)).
+Also this outer shell will need a pip width of bid ask spread based on time frames. Avoid trades if the spread is too wide.
+This logic was present in mq4 code base. Spread, Regime and Volume will be the market firewall within which signals can give out buy sell signals.
+The market regime firewall will fire its own BUY, SELL (Fire wall OPEN)and CLOSE signals and the inner signal will fire a 
+separate BUY SELL CLOSE signal. The signal of inner signal need not match that of the outer regime firewall. 
+Regime BUY/SELL is OPEN Trade
+Regime CLOSE will trounce any inner signal
+Inner signal CLOSE will close a trade in an REGIME BUY/SELL(OPEN)
+
+SIGNAL = Regime CLOSE or Inner Signal CLOSE -> CLOSE\
+SIGNAL = Inner Signal BUY/SELL if Regime is OPEN
+
+Regime is OPEN if it is in BUY or SELL and need not match Inner Signal such as peak_trough_sig_v2 BUY and SELL.
+The REGIME should in general be as open as possible and not too tight or narrow and stifle inner signal.
+
+The MArket fire wall is SPREAD -> REGIME
+No trades in a wide spread. Width in pips and depends on the time frame and probably ATR
+
+This keeps the structure a little simpler and the signals pure. I will not have to 
+pass spread and regime to each and every function. Also add a provision to switch off the Market firewall so that only 
+the inner signal is deciding the trades.  
+
+Review and evaluate the plan. 
+
+
+
+
+
 

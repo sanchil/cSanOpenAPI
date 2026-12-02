@@ -629,6 +629,9 @@ Out of scope (unless a task explicitly reopens them):
   V1-T50 DONE        capp/tick_volume.py: tick-volume heuristics + metrics, offline evaluation (2026-12-01)
   V1-T51 DONE        TickPressure fed from live quotes; TickVol log line + tickvol_<day>.csv; tools/tick_volume_eval.py (2026-12-01)
   V1-T52 DONE        merged the user's TickVolumeTracker into capp/tick_volume.py (strict + tick-rule pressure, TodRVOL) (2026-12-01)
+  V1-T53 DONE        weakening-volume exit study (bar metrics, 12 days) + NaN-tolerant rolling_mean_prior (2026-12-01)
+  V1-T54 BUILT       market regime panel (8 lenses, policies, opt-in gate off, regime CSV, regime_eval) (2026-12-01)
+  V1-T55 BUILT       TASK 30: market firewall (spread → regime, TRADE / NOTRADE on flat entries only), default off; replay = TASK 30 rev 2 (2026-12-01)
   (2026-12-01)       working folder moved: claudeApp_v1 retired → cSanOpenAPI repo is the only root (see CLAUDE.md)
 
 Notes on T11 residual (resolved 2026-10-12):
@@ -715,7 +718,12 @@ Notes on T11 residual (resolved 2026-10-12):
       Since V1-T52 both pressure definitions are logged (q_imb strict,
       q_imb_rule tick rule). Live time-of-day RVOL (TodRVOL) needs 3 days
       of bars in memory: the 2000-bar seed gives ~1.4, so it reads NaN for
-      the first ~2 days after every restart (state is not persisted). Bar-based proxies (CLV split,
+      the first ~2 days after every restart (state is not persisted).
+      First live data (2026-12-01, 32 bars): quote events per broker tick
+      ≈ 0.50 (0.34–0.50), a steady ratio, so the broker counts about two
+      ticks per spot event (bid and ask changes counted separately) rather
+      than quotes being dropped. Unchanged-mid updates are rare (2 in 32
+      bars), so q_imb and q_imb_rule almost always agree on this feed. Bar-based proxies (CLV split,
       delta, VPA, effort / result) showed no directional edge on M1.
 
 ================================================================================
@@ -2225,6 +2233,531 @@ events → TickVol line with tod=1.19 (8000-bar seed), TodRVOL advances one
 bar per cycle; evaluator detects a planted edge on both q_imb and
 q_imb_rule (+0.71); smoke test unchanged.
 
+TASK V1-T53:  [DONE 2026-12-01]  Which proxy-volume metrics can drive a "weakening" exit?
+
+Question (user): which tick-volume metrics look promising for an exit on
+weakening proxy volume. Live quote metrics: only 78 bars logged so far
+(one afternoon) → all |corr| within noise; re-run tools/tick_volume_eval.py
+after 1–2 weeks. Bar-based weakening signals tested on logs/bars/
+4_M1_2026-10-05_2026-10-21.csv (17,194 M1 bars, 15 dates):
+  setup: bars inside a move (|5-bar move| ≥ 3p, 4,182 bars), position
+  assumed with the move; next 15 bars: continuation (pips in the move's
+  direction), MFE (best excursion for the position), MAE (worst against).
+  Significance: per-day differences vs that day's baseline, t across days
+  (overlapping bars make per-bar t meaningless).
+  condition (share of in-move bars)     cont p  cont%  MFE p  MAE p
+  baseline                              −0.12   49.5   4.64   4.78
+  RVOL tod < 0.7 (8.8 %)                −0.49   49.3   2.93   3.84
+  RVOL30 < 0.7 (9.7 %)                  −0.04   48.4   3.92   4.16
+  effort/result absorption (6.5 %)      −0.28   45.6   3.85   4.49
+  CLV delta EMA against move (12.5 %)   −0.28   46.5   4.69   5.14
+  RVOL tod EMA falling / VPA −1 (36 %)  +0.16   52.5   4.79   4.62
+  RVOL tod > 1.5 (active, 30 %)         −0.25   50.2   5.77   5.96
+  Day-clustered t vs baseline: no condition changes continuation
+  (|t| ≤ 1.7); effects are on how much movement is left:
+    RVOL tod < 0.7   MFE −1.17p (t −4.8), MAE −0.54p (t −1.8)
+    absorption       MFE −0.91p (t −5.5), MAE +0.08p (t +0.2)
+    RVOL30 < 0.7     MFE −0.64p (t −3.2), MAE −0.75p (t −2.9)  (symmetric)
+    CLV delta vs move  none (t ≤ 1.0); active market: both larger (t +4.6)
+Conclusion: weakening proxy volume does not predict reversals; it predicts
+a shrinking upside while the downside stays. Promising exit inputs:
+  1 effort/result absorption — upside −20 %, downside unchanged
+    (MFE/MAE 0.86 vs 0.97): take profit / tighten when in profit
+  2 RVOL tod < 0.7 — upside −37 %, downside −20 % (MFE/MAE 0.76): exit
+    or time-stop a trade in a market quiet for its hour (live value needs
+    TodRVOL's ~2-day warm-up)
+  3 RVOL30 < 0.7 — both sides shrink: time stop only, not a reward/risk
+    signal
+  Not useful: VPA / falling-activity trend (if anything continuation
+  improves), CLV delta / CVD direction, rising activity (bigger swings both
+  ways).
+Also fixed: capp/tick_volume.rolling_mean_prior skipped NaNs incorrectly
+(one bar without quotes made every later quote-count RVOL NaN); it now
+averages the finite values in the window (NaN if < half finite). Broker
+tick counts have no NaNs, so live bar metrics are unchanged.
+Next (not done): when quote data covers 1–2 weeks, rank q_imb / q_imb_rule
+/ q_pressure_ema the same way; then a replay variant "exit on absorption
+or quiet-for-hour while in profit" on top of S8 candle opp.
+
+TASK V1-T54:  [BUILT 2026-12-01, gate off; step 4 (gate choice) pending]  Market regime panel (TASKS.txt TASK 29)
+
+Purpose. One place that describes the market's current structure, computed
+once per closed bar and shared by every signal and strategy. It holds
+several independent perspectives ("lenses"), each with its own UP / DOWN /
+SIDEWAYS verdict, strength and raw values, plus a swappable consensus
+policy. Facts are always computed and logged; the label rules are separate
+and versioned. User decisions (2026-12-01): lens list below = v1; labels
+reuse SIG; a separate regime CSV.
+Evidence it builds on: TASK 29 review (S8 candle on Oct 7–21 M1 and the
+Dec 1 live trades). Swing structure is the only direction filter that
+helped (601 trades, +0.16 p/trade vs +0.12; on Dec 1 counter-structure
+entries lost 7/7); structure + efficiency ratio ≥ 0.25 gave 269 trades,
++0.20 p/trade; ADX and MA-stack filters made the edge per trade worse;
+kinetic v2 rarely fires. No lens makes S8 candle pay ≈ 1.4p costs on M1.
+
+Layers (csys never imports capp):
+  csys/ctrader_api/ctypes.py   types: RegimeView, MarketRegime;
+                               T_SIG.market_regime (SIG, consensus label)
+                               and T_SIG.regime (MarketRegime panel)
+  capp/physics/metrics.py      pure math only (efficiency_ratio,
+                               fractal_alignment, adx_kinetic exist; add
+                               any new pure helpers here)
+  capp/signals/regime.py       NEW: RegimeLens protocol, the v1 lenses,
+                               consensus policies, RegimeTracker (one per
+                               symbol, held by SanSignals, called from
+                               init_sig after the other signals)
+  capp/strategies/strategies.py  opt-in entry gate (regime_gate), default off
+  capp/tradelog/               Regime log line, regime_<period>.csv
+  tools/regime_eval.py         NEW: lens / policy ranking; tools/replay.py
+                               gets regime-gate variants
+
+Types (csys/ctrader_api/ctypes.py):
+  @dataclass RegimeView:
+    lens: str                       "structure", "efficiency", …
+    state: SIG = NOSIG              BUY = up, SELL = down, SIDEWAYS, NOSIG =
+                                    not ready / abstains
+    direction: int = 0              +1 / 0 / −1
+    strength: float = nan           0..1 trendiness, lens-normalised
+    energy: str = ""                condition lenses: dead / contracting /
+                                    normal / expanding
+    reason: str = ""                short code, e.g. "hh_hl", "choppy",
+                                    "adx<20", "band:weak", "warmup"
+    values: Dict[str, float]        raw numbers (logged as <lens>_<key>)
+  @dataclass MarketRegime:
+    views: Dict[str, RegimeView]    every registered lens, every bar
+    consensus: SIG = NOSIG          active policy's label (= T_SIG.market_regime)
+    consensus_policy: str = ""      "<name>@v<version>"
+    consensus_reason: str = ""
+    agree_up / agree_down / agree_side: int   ready lenses per verdict
+    extras: Dict[str, float]        experimental facts (logged as x_<key>)
+  The log line prints BUY/SELL as UP/DOWN; code compares state to the trade
+  side directly (regime BUY == trade BUY).
+
+Lens interface (capp/signals/regime.py):
+  class RegimeLens(Protocol):
+      name: str
+      def update(self, ind: IndData, t_sig: T_SIG, shift: int) -> RegimeView
+      def reset(self) -> None
+  Rules: a lens reads IndData / T_SIG and its own state only, never another
+  lens. Stateful lenses track the last fed bar time and rebuild from the
+  series when it is missing (reconnect / reseed), like SwingStructure.
+  Pure math goes to capp/physics.
+
+v1 lenses (all parameters are module constants REG_*, untuned starting
+points; "slope" = (ima[t-1] − ima[t-1-5]) / 5 in pips per bar):
+  structure   wraps the existing per-symbol SwingStructure in
+              SanSignals._swing (fed via _swing_regime, so one zigzag;
+              8 × slow ATR swing, 0.5 zone, 720-bar scale).
+              state: regime BUY / SELL → BUY / SELL; CLOSE → SIDEWAYS
+              ("structure_broken"); NOSIG → NOSIG ("warmup").
+              strength: 1.0 HH+HL (or LH+LL), 0.5 one side flat, 0.0 broken.
+              values: last_peak, prev_peak, last_trough, prev_trough,
+              peaks_trend, troughs_trend (+1/0/−1), structure_age (bars
+              since the regime last changed; new counter in SwingStructure),
+              swing_size_pips, dist_support_pips, dist_resistance_pips.
+  efficiency  Kaufman efficiency ratio on closes, ER14 and ER30
+              (metrics.efficiency_ratio). Hysteresis: choppy on when ER30 <
+              REG_ER_ON = 0.20, off when ER30 >= REG_ER_OFF = 0.30 (first
+              bar: choppy if < 0.25). state: choppy → SIDEWAYS ("choppy");
+              else sign(close[t-1] − close[t-31]) → BUY / SELL. strength =
+              ER30. values: er14, er30, net_move30_pips. ATR-free.
+  atr_slope   MQ4 tradeSlopeSIG_v1 bands on the base slope (ima240, as MQ4
+              baseSlope) divided by ATR (both in pips): |s|/ATR ≤ 0.05 flat,
+              ≤ 0.10 weak, ≤ 0.20 mid, ≤ 0.35 strong, above that turbo.
+              state: flat → SIDEWAYS ("band:flat"); else BUY / SELL by sign
+              ("band:<name>"). strength = min(|s|/ATR / 0.35, 1). values:
+              slope240, slope120 (MQ4 "fast"), atr_pips, slope_atr, band
+              (0..4). Note: MQ4 mixed pips/bar slopes with a price-unit ATR;
+              here both are pips. tradeSlopeSIG_v2's adaptive (atrScale)
+              bands are a later option.
+  volatility  condition lens, direction 0. ratio = ATR / slow ATR (mean ATR
+              over the last 720 bars = the swing scale). energy: dead <
+              0.60, contracting < 0.85, expanding > 1.25, else normal. state:
+              dead → SIDEWAYS ("dead"); otherwise NOSIG (abstains). values:
+              atr_pips, slow_atr_pips, ratio, atr_change30 (ATR vs 30 bars
+              ago).
+  adx         MQ4 SanSignals::adxSIG exactly (ADXLIMIT 20, PROXIMITYLIMIT 6):
+              BUY / SELL on DI side with ADX >= 20 and clear DI separation;
+              SIDEWAYS when ADX < 20 or ADX, +DI, −DI all within 6; else
+              NOSIG. strength = metrics.adx_kinetic(adx). values: adx, pdi,
+              mdi.
+  ma          slopes of ima30 / ima60 / ima120. state: all > 0 → BUY, all <
+              0 → SELL, else SIDEWAYS ("mixed"). strength =
+              metrics.fractal_alignment(s30, s60, s120). values: s30, s60,
+              s120, stack (+1 if ima30 > ima60 > ima120, −1 if reversed,
+              else 0), alignment.
+  kinetic     from T_SIG.base_slope_sig_v2 (ima120 tail vs history): BUY /
+              SELL → same; SIDEWAYS → SIDEWAYS ("dead"); CLOSE → SIDEWAYS
+              ("stalled"); NOSIG (steady trend) → BUY / SELL by the sign of
+              the history slope ("steady", strength halved). strength =
+              min(|tail| / 0.10 ATR per bar, 1). values: tail, history,
+              accel (ATR per bar, from kin_v2_data).
+  distribution from T_SIG.slope_dist_sig / slope_dist_data: BUY / SELL →
+              same; NOTRADE → SIDEWAYS ("whipsaw"); NOSIG → NOSIG. values:
+              kelly, upper, lower, median.
+  Deferred (not v1): activity (time-of-day RVOL, absorption from
+  capp/tick_volume.py), higher-timeframe structure (M5 / M15 from resampled
+  bars), session. Added later as lenses, with no type changes.
+
+Consensus policies (pure functions of MarketRegime; name + version):
+  structure_only@v1            structure view's state.
+  structure_eff_veto@v1        (DEFAULT) structure BUY / SELL and not
+                               choppy → that; structure broken or choppy →
+                               SIDEWAYS; warm-up → NOSIG.
+  majority@v1(k, lenses)       ≥ k ready direction lenses agree → that side;
+                               else SIDEWAYS.
+  sideways_veto@v1(base, vetoes)  base policy, overridden to SIDEWAYS when
+                               any listed lens says SIDEWAYS.
+  RegimeTracker(policy=…) sets the active one; regime_eval evaluates any
+  number side by side. agree_* counts always use every ready lens.
+
+Strategy gate (capp/strategies/strategies.py):
+  CStrategies(regime_gate="off" | "consensus" | "lens:<name>" |
+  "lens:<a>+lens:<b>"), default "off". A shared helper
+  _regime_allows(t_sig, side) → True when every selected verdict equals
+  the trade side. Strategy_8: applied with the 0.6 score gate, only when
+  flat and only to BUY / SELL entries; exits are not gated. Other
+  strategies can call the same helper later. No execution-policy change.
+
+Logging (capp/tradelog):
+  - SIGNALS line per closed bar:
+      Regime [USDJPY] UP (structure_eff_veto@v1) up=4 down=1 side=2 |
+      structure=UP:hh_hl efficiency=TREND:0.41 atr_slope=UP:mid
+      volatility=normal adx=SIDE:adx<20 ma=UP kinetic=UP:steady
+      distribution=—
+  - logs/regime_<period>.csv: TradeLogConfig.regime_csv=True (default),
+    MLRecorder(prefix="regime") in log_dir. Columns: close_time, symbol,
+    close, consensus, consensus_policy, consensus_reason, agree_up / down /
+    side, then per lens <lens>_state, _dir, _strength, _energy, _reason,
+    <lens>_<value key>, then x_<extras key>. Flattening is generic, so new
+    lenses need no logging change. The header comes from the first row;
+    adding a lens mid-day needs a restart (new file per day).
+  - The ML CSV (--ml-capture) gets T_SIG.market_regime automatically (a SIG
+    field) plus the flattened panel via its extra= hook.
+  - compare_signals gains "market_regime" (label "Regime"), so the paper
+    book also tracks trading the consensus.
+
+Evaluation:
+  tools/regime_eval.py <bar CSVs> [--resample N] [--policy …]: runs
+  init_sig over the bars (same code path as live), then per lens and
+  policy reports the share of bars UP / DOWN / SIDEWAYS; drift (pips in the
+  label's direction) and hit rate over the next 15 / 30 bars for UP / DOWN;
+  mean |move| and range after SIDEWAYS vs after trend labels (a good
+  SIDEWAYS label precedes smaller moves). Gap-crossing windows skipped.
+  tools/replay.py: variants "S8 candle" (gate off) and "S8 candle
+  regime:<gate>" for consensus, lens:structure, lens:efficiency,
+  lens:structure+lens:efficiency; also with --resample 5.
+
+Acceptance:
+  1 Synthetic series (clean up-trend, down-trend, tight range, structure
+    break, volatility collapse): every lens gives the expected verdict;
+    reseed (drop and refeed history) reproduces the same views.
+  2 Gate off: live behaviour unchanged (smoke test, replay S8 candle =
+    1406 trades / −1145.36 USD on 4_M1_2026-10-05_2026-10-21.csv).
+  3 Replay lens:structure gate reproduces TASK 29: 601 trades, +95.5p.
+    structure + single-threshold efficiency (REG_ER_ON = REG_ER_OFF = 0.25)
+    reproduces 269 trades, +54.0p.
+  4 regime_eval reproduces the TASK 29 classifier table for the shared
+    definitions (swing, MA slopes, ER30, adxSIG).
+  5 Cost: the whole panel < 5 ms per bar on 2000 bars.
+  6 Regime line + regime CSV written per bar; tick-volume logging unchanged.
+
+Steps: (1) types + lenses + policies with synthetic checks; (2) init_sig
+wiring + logging, gate off → may go live to collect data; (3)
+regime_eval + replay variants on M1 and M5; (4) pick the gate (user
+decision) and record results here; (5) deferred lenses as separate tasks.
+Non-goals: exits (the user's next layer), execution-policy changes, ATR in
+the candle (peak_trough_sig_v2) math, the activity / multi-timeframe
+lenses.
+
+Build log (2026-12-01, steps 1–3 done):
+  Built as specified: csys/ctrader_api/ctypes.py RegimeView, MarketRegime
+  (re-exported by csys/ctypes.py), T_SIG.market_regime + T_SIG.regime;
+  capp/signals/regime.py (8 lenses, POLICIES, RegimeTracker, regime_line,
+  regime_fields); SanSignals(regime_policy=, regime_er=(on, off)) builds the
+  panel in init_sig right after peak / trough (before the MA early return);
+  SwingStructure.regime_age added (bars since the regime changed);
+  CStrategies(regime_gate="off" | "consensus" | "lens:a[+lens:b]") +
+  regime_allows(); Strategy_8 applies it to flat entries only;
+  TradeLogConfig.regime_csv → logs/regime_<period>.csv (90 columns), a
+  SIGNALS "Regime [SYM] …" line, "Regime" in the comparison line / paper
+  book, rg_* columns in the ML CSV; tools/replay.py variants S8 candle
+  rg:consensus | rg:structure | rg:struct+eff and S8 candle opp
+  rg:consensus, option --regime-er ON OFF; tools/regime_eval.py.
+  Implementation notes: every lens except structure is stateless; the
+  efficiency hysteresis is re-derived each bar from the last 200 ER30 values
+  (most recent crossing decides), so a reseed reproduces the panel exactly.
+  All distances / slopes / ATR in pips (user rule). Lens errors are caught
+  per lens (reason "error:<type>").
+Verified:
+  1 synthetic: tight range → choppy / band:flat → consensus SIDEWAYS;
+    volatility collapse → volatility dead, adx<20 → SIDEWAYS; wave-shaped
+    trends (±12p pullbacks every 60 bars) → structure UP hh_hl / DOWN lh_ll,
+    up-then-down → SELL, range → structure_broken. Known limitation
+    (inherited from SwingStructure, G23): a smooth trend without pullbacks
+    ≥ 8 × slow ATR forms no new swings, so structure lags (said
+    structure_broken in a clean synthetic up-trend and stayed UP through a
+    180-pip smooth reversal) while efficiency / atr_slope / adx / ma /
+    kinetic followed. Reseed identity: fresh SanSignals on the same series
+    = incremental panel (0 differing fields).
+  2 gate off: smoke test unchanged; replay S8 candle 1406 / −1145.36 USD.
+  3 replay (4_M1_2026-10-05_2026-10-21.csv): rg:structure 601 trades
+    +95.5p (= TASK 29); rg:consensus with --regime-er 0.25 0.25: 269 trades
+    +54.0p / −205.20 USD (= TASK 29). With the default 0.20 / 0.30
+    hysteresis: 223 trades, +28.0p (0.13 p/trade, −180.72 USD), worse per
+    trade than the single 0.25 cut-off (0.20 p/trade). S8 candle opp
+    rg:consensus: 101 trades, −15.4p.
+  4 regime_eval M1 (next 30 bars; structure and ma rows = TASK 29 table):
+      lens / policy            %UP  %DN %SIDE  drift  hit% | after SIDE |mv| range
+      structure               45.3 29.7 25.0  +0.44  51.8 |  5.99  9.65
+      efficiency (0.20/0.30)  15.9 13.5 70.7  +0.16  47.8 |  5.36  9.45
+      atr_slope                7.7  5.0 87.3  −1.51  40.5 |  5.67  9.85
+      volatility (dead)          —    — 14.0      —     — |  3.58  6.22
+      adx                     15.2 17.2 61.1  +0.25  49.3 |  5.44  9.41
+      ma                      41.1 37.0 22.0  +0.14  49.7 |  5.39  9.54
+      kinetic                 44.4 39.7 15.9  −0.03  49.7 |  5.59  9.54
+      distribution             2.1  0.6  9.1  +1.08  59.0 |  3.65  6.79
+      structure_eff_veto      12.6  8.0 79.4  +0.54  51.2 |  5.45  9.52
+      majority(4)             16.7 14.9 68.4  +0.28  49.7 |  5.47  9.47
+    (all bars: |move| 5.52p, range 9.65p.) The best SIDEWAYS detector is
+    volatility "dead" (ATR < 0.6 × slow ATR): the next 30 bars move 35 %
+    less. The distribution whipsaw veto is similar but rare. Direction:
+    structure / structure_eff_veto (weak, +0.44 / +0.54p). atr_slope trend
+    labels are contrarian on M1 (strong slope → mean reversion). M5
+    (--resample 5 --warm 600, ~2.8k labelled bars): all direction labels
+    slightly negative, too few bars to judge; volatility dead again
+    precedes smaller moves (3.34 vs 5.42p).
+  5 cost: panel 0.14 ms per bar (budget 5 ms).
+  6 dry-run CTraderApp: Regime line, regime CSV (90 columns), ML rg_*
+    columns, "Regime" in the comparison line; tickvol logging unchanged.
+Step 4 input (2026-12-01): added policy "structure_eff_veto+vol" =
+sideways_veto(structure_eff_veto, ("volatility",)): also SIDEWAYS when the
+volatility lens says dead (ATR < 0.6 × slow ATR, pips). tools/replay.py got
+--regime-policy (applies to the rg:consensus variants). Replay,
+4_M1_2026-10-05_2026-10-21.csv, costs 0.3p + 0.70 USD per round turn:
+  S8 candle + consensus gate     ER on/off   trades  gross p  p/trade  net USD
+  structure_eff_veto             0.20/0.30     223    +28.0    0.126  −180.72
+  structure_eff_veto+vol         0.20/0.30     206    +35.2    0.171  −161.04
+  structure_eff_veto             0.25/0.25     269    +54.0    0.201  −205.20
+  structure_eff_veto+vol         0.25/0.25     246    +60.3    0.245  −180.75
+  (no gate: 1406 / +167.2 / 0.119 / −1145.36)
+  S8 candle opp + consensus: +vol 94 trades +4.7p (0.20/0.30), 112 trades
+  +3.9p (0.25) vs −15.4 / −14.9p without the volatility veto.
+  M5 (--resample 5 --warm 600, ER 0.25): S8 candle 264 trades −10.8p;
+  + consensus 40 trades −4.6p; + consensus+vol 33 trades −3.3p; S8 candle
+  opp + consensus ≈ −136p in 21 trades. Too few trades, and SwingStructure's
+  parameters were tuned on M1 — no M5 conclusion.
+Reading: the volatility veto removes ~9 % of the gated entries (23 trades
+that netted −6.3p) and lifts the edge to 0.245 p/trade, the best S8 candle
+figure so far; ER 0.25 / 0.25 beats 0.20 / 0.30 in both policies. The
+removed sample is small (per-trade SD ≈ 3p → SE ≈ 0.6p), so treat it as a
+direction, not proof. No setting reaches the ≈ 1.4p round-turn cost on M1.
+Open (step 4, user decision): gate = consensus with
+structure_eff_veto+vol and ER 0.25 / 0.25 is the strongest candidate. The
+live bot logs the panel after its next restart; the gate stays off until
+chosen.
+
+TASK V1-T55:  [BUILT 2026-12-01, default off; step 4 (defaults) pending]  Market firewall: spread + regime → TRADE / NOTRADE (TASKS.txt TASK 30)
+
+Purpose (user design, TASK 30 + follow-ups). An outer shell around the
+inner signals: the market firewall decides whether new trades may be
+opened at all, so signals stay pure and spread / regime are not passed to
+every function. Order: SPREAD → REGIME (→ VOLUME later).
+User decisions (2026-12-01):
+  - The firewall outputs SIG.TRADE or SIG.NOTRADE (+ a reason). It never
+    closes a trade: existing positions are not touched on NOTRADE.
+  - Regime BUY / SELL → TRADE; regime SIDEWAYS and CLOSE → NOTRADE.
+  - The firewall is MAXIMALLY PERMISSIVE and DIRECTION-BLIND. No direction
+    alignment anywhere: signals often go against market structure on M1,
+    and that is accepted. M1 is used on purpose as the noisiest timeframe:
+    learn to isolate noise there first, then slow the dials gently towards
+    slower markets. Direction belongs to the inner signal.
+  - The regime's details stay queryable (T_SIG.regime panel,
+    T_SIG.market_regime) but are not part of the firewall's answer.
+  - The firewall can be switched off so only the inner signal decides.
+Assumption (not yet confirmed): regime warm-up (NOSIG) → NOTRADE.
+
+Rules (evaluated once per closed bar, before the executor):
+  firewall = off             → TRADE ("off")
+  spread stage (if enabled): spread_pips > max(FW_SPREAD_FLOOR_PIPS = 0.5,
+                             FW_SPREAD_ATR = 0.25 × ATR_pips) → NOTRADE
+                             ("spread_wide"); spread unknown → TRADE
+                             ("spread_unknown"), logged
+  regime stage (if enabled): a permissive firewall policy over the regime
+                             panel gives the regime verdict; BUY / SELL /
+                             open → TRADE ("regime_open"); SIDEWAYS / CLOSE
+                             → NOTRADE (reason = the policy's reason, e.g.
+                             "dead", "whipsaw"); NOSIG → NOTRADE
+                             ("regime_warmup"). Optional persistence: TRADE
+                             only after FW_OPEN_BARS (default 1) open bars.
+  Result = TRADE only if every enabled stage says TRADE; the first
+  NOTRADE stage's reason is reported.
+  Applied to the strategy output: flat book + BUY / SELL + NOTRADE →
+  NOSIG (entry dropped). Everything else passes unchanged: CLOSE, NOSIG,
+  same-side, and an opposite signal while in a position (the executor
+  still closes on it). No execution-policy change; I1–I10 unchanged.
+  All spread / ATR values in pips (user rule).
+
+Firewall regime policy (default "fw_dead_or_whipsaw@v1", added to
+capp/signals/regime.POLICIES as a direction-blind verdict): SIDEWAYS when
+the volatility lens says dead (ATR < 0.6 × slow ATR) or the distribution
+lens says whipsaw (heavy tails both sides); otherwise open. Directional
+policies (structure_eff_veto…) are NOT used by the firewall; they stay for
+querying / analysis.
+Evidence (TASK 30 rev 2 replay, S8 candle, Oct 7–21 M1, costs included,
+direction-blind, no alignment):
+  regime stage                    open %  candle tr  p/tr    net USD | opp p/tr  net
+  firewall off                     100     1406   +0.119   −1145    | +0.271  −370
+  NOTRADE if whipsaw                91     1290   +0.137   −1036    | +0.327  −331
+  NOTRADE if dead OR whipsaw        81     1143   +0.140    −916    | +0.305  −307
+  NOTRADE if dead                   86     1214   +0.113    −994    | +0.253  −336
+  NOTRADE if structure broken       75     1061   +0.061    −903    | −0.198  −415
+  consensus structure_eff_veto+vol  19      390   −0.026    −353    | −0.867  −278
+  → dead-or-whipsaw stays open 81 % of the time and slightly improves the
+  edge per trade; structure-based NOTRADE hurts when used direction-blind.
+  Effects are small (≈ +0.02 p/trade); 12 days of data.
+Not used: V1-T54's CStrategies(regime_gate=…) (direction alignment) stays
+in code, default off, outside the firewall design (user decision); it is a
+candidate for removal.
+Spread facts (219 live fills, Oct 16 – Dec 1, USDJPY FxPro demo): 0.3 pip
+02:00–20:00 UTC, 0.7–1.0 from ~20:30, 9–13 around the 22:00 rollover; 22
+fills at ≥ 1.0. MQ4 (SanSignals line 1234 / 1646): spreadLimit =
+atrScale(ATR, 15, 120) points, i.e. 1.5–12 pips on JPY, checked on opens
+and closes; mixed units, and too loose for this account. The firewall
+checks entries only and works in pips.
+
+Layers and files:
+  capp/strategies/firewall.py   NEW: MarketFirewall(mode, spread rule,
+                                open_bars) with pure
+                                decide(t_sig, spread_pips, atr_pips) →
+                                (SIG.TRADE | SIG.NOTRADE, reason) and
+                                apply(sig, decision, position_side) → sig.
+                                Per-symbol state only for FW_OPEN_BARS
+                                (rebuilt from T_SIG history is not needed:
+                                a reseed restarts the count, worst case
+                                one delayed entry).
+  capp/ctraderapp.py            after CStrategies.evaluate, before
+                                ProfitTrail / executor: spread_pips from
+                                self.quotes (ask − bid) / pip, atr_pips from
+                                IndData; decision stored for logging.
+  tools/replay.py               same MarketFirewall; bar CSVs carry no
+                                spread, so replays run the regime stage
+                                (spread stage → "spread_unknown"); variants
+                                firewall off / regime (default policy).
+  main.py / env                 --firewall off|spread|regime|spread+regime
+                                (CTRADER_FIREWALL, default off until the
+                                user switches it on); --firewall-policy
+                                (CTRADER_FIREWALL_POLICY, default
+                                fw_dead_or_whipsaw).
+  capp/tradelog                 per bar: "Firewall [SYM] TRADE|NOTRADE
+                                reason=… spread=…p limit=…p regime=…"
+                                (signals level); regime CSV gains
+                                fw_decision, fw_reason, spread_pips,
+                                spread_limit_pips; journal entry reason
+                                notes the firewall; paper books for the
+                                active strategy with and without the
+                                firewall.
+  Volume (later): an activity stage before the regime (tick_volume /
+  activity lens), same TRADE / NOTRADE contract.
+
+Acceptance:
+  1 Unit: every rule in the table above (off, spread wide / normal /
+    unknown, regime open / sideways / close / warm-up, persistence) and
+    apply(): NOTRADE drops only flat BUY / SELL; CLOSE, opposite and
+    same-side pass; positions are never closed by the firewall.
+  2 Firewall off: smoke test and replay unchanged (S8 candle 1406 trades /
+    −1145.36 USD).
+  3 Replay reproduces TASK 30 rev 2: firewall regime stage with
+    fw_dead_or_whipsaw → S8 candle 1143 trades, +0.140 p/trade, −916 USD
+    (--regime-er 0.25 0.25; the policy does not read the efficiency lens,
+    so the result should not depend on it).
+  4 Live dry-run: Firewall line + CSV columns each bar; spread_pips
+    matches ask − bid of the cached quote.
+Steps: (1) firewall policy in regime.py + firewall.py + unit checks;
+(2) replay integration + acceptance 3; (3) app wiring, CLI / env,
+logging; (4) user decides defaults (firewall mode, policy) from replay +
+a few days of logged spread / regime data.
+Non-goals: closing trades from the firewall, direction alignment, SL /
+TP, execution-policy changes, the volume stage, regime-based exits (the
+user's later exit layer).
+
+Build log (2026-12-01, steps 1–3 done):
+  capp/signals/regime.py: firewall_sideways(conditions) and
+    FIREWALL_POLICIES = fw_dead_or_whipsaw (default,
+    DEFAULT_FIREWALL_POLICY), fw_whipsaw, fw_dead; also merged into
+    POLICIES (so regime_eval lists them; their "open" verdict is SIG.TRADE,
+    labelled OPEN). Open → SIG.TRADE "open"; volatility lens warm-up →
+    NOSIG; never BUY / SELL.
+  capp/strategies/firewall.py (new): MarketFirewall(mode, policy,
+    spread_floor_pips=0.5, spread_atr=0.25, open_bars=1); decide(t_sig,
+    spread_pips, atr_pips, symbol_id) → FirewallDecision (unpacks as
+    sig, reason; also spread / limit pips, regime verdict, would-be answer);
+    apply(sig, decision, position_side); helpers spread_pips_of(quote,
+    pip), atr_pips_of(ind). Both stages are always evaluated (so the
+    open-bar count and the logs stay complete); only the enabled ones
+    decide. TRADE reasons of the enabled stages are joined
+    ("spread_ok+regime_open"); a CLOSE regime verdict → NOTRADE "close".
+    Mode "off" answers TRADE "off" but keeps the would-be spread+regime
+    answer (would / would_reason) for logging and the paper book.
+  capp/ctraderapp.py: CTraderApp(firewall="off", firewall_policy=None);
+    _apply_firewall right after CStrategies.evaluate (before
+    _sync_position_state, ProfitTrail and the executor), every cycle
+    including the history seed (spread → unknown on seed cycles, the live
+    quote otherwise); last_raw_sig keeps the pre-firewall output. A
+    firewall exception is printed and the signal passes unchanged
+    (fail-open, consistent with "maximally permissive"; exits never
+    blocked).
+  main.py: --firewall off|spread|regime|spread+regime (env
+    CTRADER_FIREWALL, default off), --firewall-policy (env
+    CTRADER_FIREWALL_POLICY, default fw_dead_or_whipsaw); startup prints
+    "Firewall: <mode> (policy <p>)".
+  capp/tradelog: SIGNALS line "Firewall [SYM] TRADE|NOTRADE reason=…
+    spread=…p limit=…p regime=OPEN|SIDEWAYS|NOSIG:<reason> (<policy>@v1,
+    mode=…)" (+ " would=…" when off); regime CSV leads with fw_mode,
+    fw_decision, fw_reason, fw_would, fw_would_reason, fw_regime,
+    fw_regime_reason, fw_policy, spread_pips, spread_limit_pips (same
+    columns in the ML CSV); journal entry reason gets "[fw TRADE:…]";
+    paper book "Strategy_<n> no-fw" (raw output) when the firewall is on,
+    "Strategy_<n> +fw" (would-be decision on its own paper position) when
+    off. MLRecorder (all CSVs): when the day's file exists with a different
+    header (restart after a column change, as here) rows go to
+    <prefix>_<day>_<n>.csv instead of being appended misaligned.
+  tools/replay.py: Variant(fw_policy=…) runs MarketFirewall("regime",
+    policy) between the strategy and trail / executor (spread unknown);
+    variants S8 candle fw:regime | fw:whipsaw | fw:dead, S8 candle opp
+    fw:regime; --firewall-policy picks the fw:regime policy.
+Verified:
+  1 unit (33 checks, scratch script): off (+ would); spread wide at the
+    0.5p floor and at 0.25 × ATR, normal, unknown (None / NaN), NaN ATR →
+    floor; regime open (spread ignored), dead, whipsaw, warm-up, no panel,
+    fw_dead ignoring whipsaw, CLOSE and SELL verdicts from a test policy;
+    spread+regime reports the first NOTRADE; persistence open_bars=3
+    (opening 1/3, 2/3, open; reset on dead; per symbol); apply(): NOTRADE
+    drops only flat BUY / SELL, CLOSE / opposite / same-side / NOSIG pass,
+    every SIG passes unchanged while in a position.
+  2 firewall off: smoke test unchanged (+ firewall off
+    fw_dead_or_whipsaw); replay S8 candle 1406 / −1145.36 USD, raw 1820 /
+    −1490.55, opp 515 / −369.87, swing 28 / +46.49 (unchanged).
+  3 replay 4_M1_2026-10-05_2026-10-21.csv (costs 0.3p + 0.70 USD), the
+    same with default ER 0.20 / 0.30 and with --regime-er 0.25 0.25:
+      variant                  trades  gross p  p/trade  net USD
+      S8 candle (off)           1406   +167.2   0.119   −1145.36
+      S8 candle fw:whipsaw      1290   +176.4   0.137   −1036.31
+      S8 candle fw:regime       1143   +160.5   0.140    −915.56   (dead or whipsaw)
+      S8 candle fw:dead         1214   +137.1   0.113    −993.55
+      S8 candle opp fw:regime    441   +134.3   0.305    −307.43
+    = TASK 30 rev 2 table.
+  4 offline app cycle (CTraderApp dry-run fed 600 bars of the CSV, cached
+    quote ask − bid = 0.3p; no connection): Firewall line every bar,
+    spread=0.30p = ask − bid, fw_* columns in the regime CSV, journal
+    "in: SELL (peak_trough_sig=SELL) [fw TRADE:spread_ok+regime_open]",
+    spread+regime dropped 3 entries (7 whipsaw + 5 dead NOTRADE bars),
+    "+fw" / "no-fw" paper books. A live --dry-run (real quotes, the 22:00
+    rollover spread) still needs the user to run it.
+Open (step 4, user decision): firewall mode for live (off now; it logs the
+would-be decision) and policy, after a few days of logged spread / regime
+data. Unconfirmed assumption kept: regime warm-up → NOTRADE.
+
 ================================================================================
 10. TASK STATUS BOARD (update as work lands)
 ================================================================================
@@ -2300,6 +2833,19 @@ q_imb_rule (+0.71); smoke test unchanged.
   V1-T51   E       DONE        TickPressure live feed + TickVol log line +
                                logs/tickvol_<day>.csv + tick_volume_eval.py
                                (observation only; needs a restart)
+  V1-T55   B       BUILT       market firewall: spread → regime →
+                               TRADE / NOTRADE on entries only; never
+                               closes; max permissive, direction-blind
+                               (dead OR whipsaw → NOTRADE); default off,
+                               logs would-be decision; defaults pending
+  V1-T54   B       BUILT       market regime panel: 8 lenses (structure,
+                               efficiency, atr_slope, volatility, adx, ma,
+                               kinetic, distribution), SIG labels, consensus
+                               policies, opt-in gate, regime_<day>.csv;
+                               logged, gate off; gate choice pending
+  V1-T53   E       DONE        weakening-volume exit study: absorption and
+                               quiet-for-hour shrink the upside (t −5.5 /
+                               −4.8); no reversal signal; NaN fix
   V1-T52   E       DONE        TickVolumeTracker merged into
                                capp/tick_volume.py (strict + rule
                                pressure, TodRVOL); physics copy removed

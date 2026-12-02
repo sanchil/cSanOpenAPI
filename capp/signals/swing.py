@@ -61,6 +61,7 @@ class SwingStructure:
     peaks: List[float] = field(default_factory=list)
     troughs: List[float] = field(default_factory=list)
     last_time: Optional[datetime] = None
+    regime_age: int = 0                 # closed bars since the regime last changed (V1-T54)
     _dir: int = 0                       # +1 up-leg, -1 down-leg, 0 not started
     _hi: float = float("-inf")          # current leg's extreme candidates
     _lo: float = float("inf")
@@ -78,6 +79,13 @@ class SwingStructure:
     def update(self, high: float, low: float, close: float, atr: float,
                time: Optional[datetime] = None) -> SIG:
         """Consume one closed bar; returns the regime after it."""
+        before = self.regime
+        regime = self._update(high, low, close, atr, time)
+        self.regime_age = 0 if regime != before else self.regime_age + 1
+        return regime
+
+    def _update(self, high: float, low: float, close: float, atr: float,
+                time: Optional[datetime] = None) -> SIG:
         self._n += 1
         self.last_time = time
         if atr == atr and atr > 0.0:

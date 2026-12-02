@@ -41,6 +41,8 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 from csys.ctypes import DTYPE, IndData, SIG, T_SIG
 
+from capp.signals.regime import regime_fields, regime_line
+from capp.strategies.firewall import FirewallDecision, MarketFirewall
 from capp.tradelog.journal import TradeJournal
 from capp.tradelog.ml import MLRecorder
 
@@ -55,6 +57,7 @@ SIGNAL_LABELS = {
     "peak_trough_sig": "Peak/Trough",
     "peak_trough_sig_alt": "Peak/Trough alt",
     "peak_trough_sig_v2": "Peak/Trough v2",
+    "market_regime": "Regime",
     "slope_dist_sig": "Slope Distribution",
     "base_slope_sig": "Kinetic MQ4",
     "base_slope_sig_v1": "Kinetic v1",
@@ -79,12 +82,14 @@ class TradeLogConfig:
     console: bool = True                   # echo log lines to stdout
     compare_strategies: Tuple[int, ...] = (7, 8, 9)
     compare_signals: Tuple[str, ...] = (
-        "peak_trough_sig", "peak_trough_sig_alt", "slope_dist_sig", "base_slope_sig_v2"
+        "peak_trough_sig", "peak_trough_sig_alt", "slope_dist_sig", "base_slope_sig_v2",
+        "market_regime",
     )
     shadow_book: bool = True
     trade_journal: bool = True             # real-trade quality + trades_<period>.csv
     ml_capture: bool = False               # per-bar feature rows → CSV
     tick_volume_csv: bool = True           # per-bar tick-volume rows → tickvol_<period>.csv (V1-T51)
+    regime_csv: bool = True                # per-bar market regime panel → regime_<period>.csv (V1-T54)
     ml_dir: str = "logs/ml"
 
 
@@ -279,6 +284,7 @@ class TradeLogAgent:
         self._period: Optional[datetime] = None
         self.ml: Optional[MLRecorder] = None
         self.tickvol: Optional[MLRecorder] = None
+        self.regime_rec: Optional[MLRecorder] = None
         self.journal: Optional[TradeJournal] = None
 
         self.logger = logging.getLogger(f"capp.tradelog.{id(self):x}")
@@ -301,6 +307,8 @@ class TradeLogAgent:
             self.ml = MLRecorder(c.ml_dir, rotation=c.rotation, utc=c.utc)
         if c.tick_volume_csv:
             self.tickvol = MLRecorder(c.log_dir, rotation=c.rotation, utc=c.utc, prefix="tickvol")
+        if c.regime_csv:
+            self.regime_rec = MLRecorder(c.log_dir, rotation=c.rotation, utc=c.utc, prefix="regime")
         if c.trade_journal:
             self.journal = TradeJournal(csv_dir=c.log_dir, rotation=c.rotation, name_of=self._sym, now=self._now)
 
@@ -380,8 +388,14 @@ class TradeLogAgent:
         position_side: Optional[SIG] = None,
         tag: str = "",
         tick_volume: Optional[Dict[str, float]] = None,
+        firewall: Optional[FirewallDecision] = None,
+        raw_sig: Optional[SIG] = None,
     ) -> None:
         """Log one closed-bar cycle (call after the strategy has run).
+        ``firewall`` / ``raw_sig`` (V1-T55): the bar's MarketFirewall decision
+        and the strategy output before it → Firewall line, fw_* columns in the
+        regime / ML CSV, and a paper book of the active strategy on the other
+        side of the firewall ("no-fw" when it is on, "+fw" when it is off).
         ``tick_volume``: capp.tick_volume.tick_volume_fields() of the closed
         bar (V1-T51) → TickVol line, tickvol CSV row, ML CSV columns."""
         if not self.enabled:
@@ -411,7 +425,12 @@ class TradeLogAgent:
         if t_sig is None:
             return
 
+        if firewall is not None:
+            self.logger.log(SIGNALS, "Firewall [%s] %s", symbol_name, MarketFirewall.line(firewall))
+        self._log_regime(data, i, symbol_name, close_time, t_sig, firewall)
         outputs = self.compare_outputs(strategies, t_sig, active, trade_sig, avg_pnl, symbol_id)
+        if firewall is not None and raw_sig is not None:
+            outputs.update(self._firewall_shadow(symbol_id, active, firewall, raw_sig))
         self.logger.log(SIGNALS, "Total Trade Profits: %.2f Active Strategy: %s", avg_pnl, active)
         self.logger.log(
             SIGNALS, "Signals [%s] %s", symbol_name,
@@ -443,8 +462,49 @@ class TradeLogAgent:
                 data=data, symbol_id=symbol_id, symbol_name=symbol_name, t_sig=t_sig,
                 close_time=close_time, index=i, active=active, trade_sig=trade_sig,
                 avg_pnl=avg_pnl, position_side=position_side, outputs=outputs,
-                extra=tick_volume,
+                extra={**(tick_volume or {}),
+                       **{f"rg_{k}": v for k, v in self._regime_row(t_sig).items()},
+                       **MarketFirewall.fields(firewall)},
             )
+
+    def _firewall_shadow(self, sid: int, active: int, d: FirewallDecision,
+                         raw_sig: SIG) -> Dict[str, SIG]:
+        """Paper source for the active strategy on the other side of the
+        firewall: without it when on (the raw output), with the would-be
+        decision when off (applied to that paper position)."""
+        if d.mode != "off":
+            return {f"Strategy_{active} no-fw": raw_sig}
+        name = f"Strategy_{active} +fw"
+        pos = self.book.positions.get((sid, name))
+        return {name: MarketFirewall.apply(raw_sig, (d.would, d.would_reason),
+                                           pos.side if pos is not None else SIG.NOSIG)}
+
+    @staticmethod
+    def _regime_row(t_sig: Optional[T_SIG]) -> Dict[str, Any]:
+        mr = getattr(t_sig, "regime", None)
+        return regime_fields(mr) if mr is not None and mr.views else {}
+
+    def _log_regime(self, data: IndData, i: int, symbol_name: str,
+                    close_time: Optional[datetime], t_sig: T_SIG,
+                    firewall: Optional[FirewallDecision] = None) -> None:
+        """Regime line (level signals) and one regime CSV row (V1-T54)."""
+        mr = getattr(t_sig, "regime", None)
+        if mr is None or not mr.views:
+            return
+        self.logger.log(SIGNALS, "Regime [%s] %s", symbol_name, regime_line(mr))
+        if self.regime_rec is None:
+            return
+        row: Dict[str, Any] = {
+            "close_time": close_time.isoformat() if close_time else "",
+            "symbol": symbol_name, "close": _at(data.close, i),
+            "pip_size": float(getattr(data, "pip_size", 0.0) or 0.0),
+        }
+        row.update(MarketFirewall.fields(firewall))     # V1-T55 fw_* / spread_* columns
+        row.update(regime_fields(mr))
+        try:
+            self.regime_rec.write(row)
+        except Exception as e:  # logging must never stop trading
+            self.logger.warning("regime CSV write failed: %s", e)
 
     def _log_tick_volume(
         self, data: IndData, i: int, symbol_name: str, close_time: Optional[datetime],
@@ -492,6 +552,7 @@ class TradeLogAgent:
         t_sig: Optional[T_SIG],
         active: int,
         reason: Optional[str] = None,
+        entry_note: Optional[str] = None,
     ) -> None:
         """Call before OrderExecutor.handle_signal: records the order intent
         and reference quote, and advances open trades' MFE / MAE. ``reason``
@@ -508,7 +569,7 @@ class TradeLogAgent:
             symbol_id=symbol_id, trade_sig=trade_sig, position_side=position_side,
             bar_high=_at(data.high, i), bar_low=_at(data.low, i), bar_close=_at(data.close, i),
             pip=float(getattr(data, "pip_size", 0.0) or 0.0), quote=quote, t_sig=t_sig,
-            active=active, when=when, reason=reason,
+            active=active, when=when, reason=reason, entry_note=entry_note,
         )
 
     def note(self, msg: str, level: int = logging.WARNING) -> None:
@@ -557,6 +618,8 @@ class TradeLogAgent:
             self.ml.close()
         if self.tickvol is not None:
             self.tickvol.close()
+        if self.regime_rec is not None:
+            self.regime_rec.close()
         if self.journal is not None:
             self.journal.close()
         self.enabled = False

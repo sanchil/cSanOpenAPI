@@ -50,6 +50,7 @@ from .body_vote import (
     peak_trough_sig_v2 as _peak_trough_sig_v2,
 )
 from .stats import mql_at, resolve_pip, slope_distribution, slope_val
+from .regime import DEFAULT_POLICY, REG_ER_OFF, REG_ER_ON, RegimeContext, RegimeTracker, default_lenses
 from .swing import SwingStructure
 
 # MQ4 SS::update slope windows (fast, wide) for baseSlope / slope30
@@ -111,6 +112,8 @@ class SanSignals:
         pt2_trend_ma: int = PT2_TREND_MA,
         pt2_lookback: int = PT2_LOOKBACK,
         pt2_decay: float = PT2_DECAY,
+        regime_policy: str = DEFAULT_POLICY,
+        regime_er: Tuple[float, float] = (REG_ER_ON, REG_ER_OFF),
     ) -> None:
         # MQL SHIFT for closed-bar analysis (1 = previous bar if [0] is forming)
         self.default_shift = int(default_shift)
@@ -129,6 +132,8 @@ class SanSignals:
         self.pt2_trend_ma = int(pt2_trend_ma)
         self.pt2_lookback = int(pt2_lookback)
         self.pt2_decay = float(pt2_decay)
+        # market regime panel (V1-T54): stateless lenses; structure reads _swing
+        self.regime = RegimeTracker(default_lenses(*regime_er), policy=regime_policy)
         # kinetic_acceleration_sig_v1 flat regime per (symbol_id, series label)
         self._kin_v1_flat: Dict[Tuple[int, str], bool] = {}
         # pt_mode="swing" swing structure per symbol_id
@@ -631,6 +636,14 @@ class SanSignals:
         t.peak_trough_sig_alt = self._peak_trough(
             ind, sh, atr_pips, resolve_pip(pip, point), mode=alt
         )
+
+        # --- market regime panel (V1-T54): all lenses, consensus label ---
+        self._swing_regime(ind, sh)                 # no-op if this bar is already fed
+        t.regime = self.regime.update(ind, t, RegimeContext(
+            shift=sh, pip=resolve_pip(pip, point), atr_pips=atr_pips,
+            swing=self._swing.get(sid),
+        ))
+        t.market_regime = t.regime.consensus
 
         # --- price vs MA fast/slow ---
         try:

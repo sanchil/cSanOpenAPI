@@ -21,7 +21,7 @@ The goal is to port the **live execution path** of an MQ4 trading EA (and its pa
   - Working branch `feature/f1`, remote `origin` = github.com/sanchil/cSanOpenAPI.
   - Check `git log -1` and `git status` before quoting commits.
   - Commit or push only when the user asks.
-  - Ignored, so never committed: `.env`, `logs/`, `data/`, `env_setup.txt`, `.claude/settings.local.json`, `docs/inputs/*.docx`, `docs/inputs/*.pdf` (personal resumes).
+  - Ignored, so never committed: `.env`, `logs/`, `data/`, `env_setup.txt`, `.claude/settings.local.json`, and **everything in `docs/inputs/`** (its own `.gitignore`; task inputs such as screenshots, statements and resumes are local only). `ctrader_6.png` and `peak_trough_sig_v2.txt` were committed before that rule and stay tracked until removed.
   - Before any commit, scan staged files for credentials.
 
 The reference sources are read-only.
@@ -34,8 +34,8 @@ The reference sources are read-only.
 ├── docs/
 │   ├── design_v1.txt                      # authoritative blueprint (spec, gaps, tasks, status board)
 │   ├── TASKS.txt                          # user's task list (TASK 1 … 28)
-│   ├── inputs/                            # task inputs: ctrader_6.png, peak_trough_sig_v2.txt (TASK 27 draft),
-│   │                                      #   resume .docx / .pdf (git-ignored, personal)
+│   ├── inputs/                            # task inputs, all git-ignored (own .gitignore): screenshots, TASK 27 draft,
+│   │                                      #   statement.html, resumes
 │   ├── ctraderapp_flow.txt                # CTraderApp startup / live-loop call graph (2026-10-12)
 │   ├── env_setup.txt                      # scrubbed personal scratch notes (no credentials)
 │   └── tree.txt                           # old layout sketch
@@ -49,17 +49,20 @@ The reference sources are read-only.
 ├── capp/                                  # BUSINESS layer
 │   ├── ctraderapp.py                      #   CTraderApp orchestrator (lifecycle, per-bar cycle, PnL, trade log)
 │   ├── signals/                           #   signals.py (SanSignals.init_sig), body_vote.py (peak_trough_sig_v2),
-│   │                                      #   swing.py (SwingStructure), stats.py (slope_val, slope_distribution, mql_at)
-│   ├── strategies/                        #   strategies.py (CStrategies Strategy_1..9, ProfitTrail)
+│   │                                      #   swing.py (SwingStructure), stats.py (slope_val, slope_distribution, mql_at),
+│   │                                      #   regime.py (market regime panel: 8 lenses + consensus, V1-T54)
+│   ├── strategies/                        #   strategies.py (CStrategies Strategy_1..9, ProfitTrail),
+│   │                                      #   firewall.py (MarketFirewall: spread → regime TRADE / NOTRADE, V1-T55)
 │   ├── tradelog/                          #   agent.py (TradeLogAgent), journal.py (TradeJournal), ml.py (feature CSV)
 │   ├── physics/                           #   metrics.py (MarketMetrics, find_extrema, cov-det), math.py
 │   ├── tick_volume.py                     #   tick-volume metrics: RVOL, TodRVOL, CLV pressure, VPA, quote pressure (V1-T50..T52; logged, not traded)
 │   └── utils.py                           #   SanUtils (pure math)
-├── tools/                                 # offline: replay.py (variant replay, --resample, --fetch), signal_eval.py, tick_volume_eval.py
+├── tools/                                 # offline: replay.py (variant replay, --resample, --fetch, --regime-er), signal_eval.py,
+│                                          #   tick_volume_eval.py, regime_eval.py
 ├── deploy/                                # ctrader-bot.service (systemd), healthcheck.py, requirements.docker.txt
 ├── Dockerfile, compose.yaml, .dockerignore   # container (V1-T43); compose maps data/logs, data/state
 ├── code_references/                       # read-only copies: mq4/code_base_v98.txt, cBot/*.cs (+ .csproj)
-├── logs/                                  # runtime output (UTC, git-ignored): trade_<day>.log, trades_<day>.csv, tickvol_<day>.csv,
+├── logs/                                  # runtime output (UTC, git-ignored): trade_<day>.log, trades_<day>.csv, tickvol_<day>.csv, regime_<day>.csv,
 │                                          #   ml/ (if --ml-capture), bars/<sym>_M1_<from>_<to>.csv (replay data), ctrader_*.png, report_*.md
 ├── AGENTS.md, design.txt                  # agent conventions; historical task log (TASK 1–11)
 ├── .env                                   # credentials; never print (.ctrader_tokens.json appears here after a token refresh)
@@ -89,7 +92,7 @@ Around it (not part of the repo):
   - the as-built architecture (§1; §1.0 and §1.2 point to this file)
   - the signal specs (§1.7, including the exact `peak_trough_sig_v2` and swing algorithms) and the strategies (§1.8)
   - the gaps (G1–G25) and the invariants (I1–I10)
-  - the task specs `V1-T01..T52` (§9) with a status board (§10)
+  - the task specs `V1-T01..T55` (§9; V1-T54 market regime panel is built and logged, gate off; V1-T55 market firewall is built, default off) with a status board (§10)
   - the "definition of done"
 
   When a task lands, add or update its §9 entry, the §2 registry line and the §10 status line.
@@ -219,6 +222,8 @@ pip install -r deploy/requirements.docker.txt
 | `CTRADER_ML_CAPTURE` | no | off | `1` = per-bar feature CSV (same as `--ml-capture`) |
 | `CTRADER_PT_MODE` | no | `candle` | Strategy_8 signal: `candle` / `swing` / `structure` / `peaks` |
 | `CTRADER_PROFIT_TRAIL` | no | off | `1` = ProfitTrail over Strategy_8 |
+| `CTRADER_FIREWALL` | no | `off` | market firewall over entries: `off` / `spread` / `regime` / `spread+regime` (same as `--firewall`, V1-T55) |
+| `CTRADER_FIREWALL_POLICY` | no | `fw_dead_or_whipsaw` | firewall regime-stage policy: `fw_dead_or_whipsaw` / `fw_whipsaw` / `fw_dead` (same as `--firewall-policy`) |
 
 CLI flags override the env vars, which override the defaults. A missing required variable raises `ValueError: Missing required environment variable: …` at startup.
 
@@ -253,15 +258,17 @@ loginctl enable-linger $USER             # keep the user service running after l
 ```
 
 Healthy startup:
-- **Console:** `✅ LIVE — orders will be sent` (or `⚠️ DRY RUN`), then `Strategy_8: pt_mode=candle profit_trail=off`, then symbol, meta and history-seed lines (`✅ Loaded <k> historical bars … (capacity=2000)`) and the position reconcile.
+- **Console:** `✅ LIVE — orders will be sent` (or `⚠️ DRY RUN`), then `Strategy_8: pt_mode=candle profit_trail=off` and `Firewall: off (policy fw_dead_or_whipsaw)`, then symbol, meta and history-seed lines (`✅ Loaded <k> historical bars … (capacity=2000)`) and the position reconcile.
 - **Log** (`logs/trade_<UTC day>.log`): `✅ TCP/TLS connected` → `✅ Application authenticated` → `✅ Account <id> authenticated — session ready` → `▶️  Session 1 ready — trading enabled (<n> open position(s))`.
 - **Every closed M1 bar:**
   - `New bar closed: <time> [USDJPY] O=… ATR=… ADX=… avgPnL=… SIG=…`
   - `TickVol [USDJPY] ticks=… rvol5=… … | quotes n=… up=… down=… imb=…` (V1-T51)
+  - `Firewall [USDJPY] TRADE reason=off spread=0.30p limit=0.50p regime=OPEN:open (fw_dead_or_whipsaw@v1, mode=off) would=TRADE:…` (V1-T55)
+  - `Regime [USDJPY] UP (structure_eff_veto@v1: trend) up=… down=… side=… | structure=UP:hh_hl efficiency=… …` (V1-T54)
   - `Total Trade Profits: … Active Strategy: 8`
   - `Signals [USDJPY] Strategy_8 (active): … | Peak/Trough: … | Peak/Trough alt: …`
   - plus `EXEC` / `FILL` / `TRADE` lines when it trades
-  - and one row in `logs/tickvol_<day>.csv`
+  - and one row each in `logs/tickvol_<day>.csv` and `logs/regime_<day>.csv`
 - **In dry-run:** orders are simulated (`[EXEC] … (dry_run)`), the startup reconcile is skipped and average PnL is 0.
 
 Container and VPS setup: see §7 below.
@@ -351,6 +358,8 @@ python main.py --log-level debug        # off | bar | signals (default) | debug 
 python main.py --ml-capture             # per-bar feature rows → logs/ml/features_<day>.csv
 python main.py --pt-mode swing          # Strategy_8 signal: candle (default) | swing | structure | peaks  (env CTRADER_PT_MODE)
 python main.py --profit-trail           # ATR ProfitTrail over Strategy_8 (default off; env CTRADER_PROFIT_TRAIL=1)
+python main.py --firewall regime        # V1-T55 market firewall: off (default) | spread | regime | spread+regime
+                                        #   (env CTRADER_FIREWALL); --firewall-policy fw_dead_or_whipsaw | fw_whipsaw | fw_dead
 
 # Offline replay (no orders; reads local bar CSVs)
 python tools/replay.py logs/bars/4_M1_2026-10-05_2026-10-21.csv                          # M1, all variants (~2 min)
@@ -359,9 +368,12 @@ python tools/replay.py logs/bars/*.csv --window 2026-10-20T01:00 2026-10-20T05:3
 python tools/replay.py --fetch --symbol 4 --days 60                                       # read-only M1 download; connects with the live token, so ask first
 python tools/signal_eval.py ...                                                            # forward-return evaluation of logged signals (V1-T37)
 python tools/tick_volume_eval.py logs/tickvol_*.csv                                      # rank tick-volume metrics: activity vs direction (V1-T51)
+python tools/regime_eval.py logs/bars/4_M1_*.csv [--resample 5 --warm 600] [--regime-er 0.25 0.25]  # rank regime lenses / policies (V1-T54)
+python tools/replay.py logs/bars/4_M1_*.csv --regime-policy structure_eff_veto+vol --regime-er 0.25 0.25  # rg:consensus variants with a chosen policy
+python tools/replay.py logs/bars/4_M1_*.csv --firewall-policy fw_dead_or_whipsaw   # policy of the "fw:regime" variants (V1-T55)
 ```
 
-Strategy_8 settings that have no CLI flag yet are set only through the `CStrategies` constructor: `s8_min_score` (entry gate, default 0.6) and `s8_candle_close` (default True; False = exit only on an opposite signal). The same goes for `SanSignals(pt2_trend_ma=14, pt2_lookback=5, pt2_decay=0.75)`. Timeframe (M1) and ProfitTrail size (3/2 ATR) are not settings either. Replay variants cover them.
+Strategy_8 settings that have no CLI flag yet are set only through the `CStrategies` constructor: `s8_min_score` (entry gate, default 0.6), `s8_candle_close` (default True; False = exit only on an opposite signal), and `regime_gate` (V1-T54, default `"off"`; `"consensus"`, `"lens:<name>"` or `"lens:a+lens:b"` block flat entries against the regime). Regime settings live in `SanSignals(regime_policy="structure_eff_veto", regime_er=(0.20, 0.30))`. Policies: `structure_only`, `structure_eff_veto`, `majority`, `structure_eff_veto+dist`, `structure_eff_veto+vol`. The best replay so far is `structure_eff_veto+vol` with ER 0.25/0.25; it is not the default until the user picks the gate. The same goes for `SanSignals(pt2_trend_ma=14, pt2_lookback=5, pt2_decay=0.75)`. Timeframe (M1) and ProfitTrail size (3/2 ATR) are not settings either. Replay variants cover them.
 
 Container (V1-T43): `BOT_UID=$(id -u) docker compose up -d --build` from this root. Full steps and VPS notes: Setup and run §7 above.
 
@@ -381,6 +393,19 @@ There are two layers with a strict dependency rule: **`capp` may import `csys`, 
   - `tradelog/`: `agent.py` `TradeLogAgent` (daily log files, levels, signal comparison line, shadow paper books), `journal.py` `TradeJournal` (real fills, slippage, costs, MFE/MAE, exit reason → `trades_<day>.csv`), `ml.py` (feature CSV).
   - `utils.py`: `SanUtils.get_total_trade_profits` (pure math only).
   - `physics/`: NumPy/SciPy helpers: `metrics.py` (MarketMetrics port V1-T33, `find_extrema`, `covariance_matrix_determinant`) and `math.py`.
+  - `signals/regime.py`: market regime panel (V1-T54).
+    - **Lenses:** structure (reuses the swing tracker), efficiency, atr_slope, volatility, adx, ma, kinetic, distribution. Each returns a `RegimeView` (verdict, direction, strength, energy, reason, values in pips).
+    - **Consensus:** a policy from `POLICIES` (default `structure_eff_veto`) gives `T_SIG.market_regime`; the full panel is in `T_SIG.regime`.
+    - **Build:** done once per bar in `init_sig`. Stateless apart from the swing tracker, so reseeds reproduce it exactly.
+    - **Logging:** a `Regime` line and `logs/regime_<day>.csv`.
+    - **Gate:** `CStrategies(regime_gate=…)`, off by default.
+    - Spec, results and the pending gate choice: `docs/design_v1.txt` V1-T54.
+  - `strategies/firewall.py`: market firewall (V1-T55), the outer shell over entries.
+    - **Order:** SPREAD → REGIME. Output `SIG.TRADE` / `SIG.NOTRADE` + reason, decided once per closed bar per symbol after `CStrategies.evaluate`, before ProfitTrail and the executor (`CTraderApp._apply_firewall`).
+    - **Never closes:** NOTRADE only turns a flat-book BUY/SELL into NOSIG. CLOSE, same-side and opposite signals pass. Direction-blind, no alignment with the regime (user decision).
+    - **Spread stage:** NOTRADE when `ask − bid` (pips) > max(0.5, 0.25 × ATR pips); unknown spread (no quote, history seed, replay) → TRADE `spread_unknown`.
+    - **Regime stage:** `FIREWALL_POLICIES` in `regime.py` (default `fw_dead_or_whipsaw`: volatility dead or distribution whipsaw → NOTRADE; volatility warm-up → NOTRADE).
+    - **Off (default):** answers TRADE but still computes the would-be decision, logged as `would=` and as a `Strategy_8 +fw` paper book (`Strategy_8 no-fw` when on). `fw_*` / `spread_pips` columns lead `regime_<day>.csv`; the journal's entry reason carries `[fw TRADE:…]`.
   - `tick_volume.py`: the only tick-volume module (V1-T50; the user's `TickVolumeTracker` was merged in by V1-T52, and `physics/tick_volume.py` is gone). Bar-based RVOL (rolling and time-of-day), spikes, CLV buy/sell split, delta/CVD, effort vs result and VPA. Live: `TickPressure`, which logs both strict and tick-rule quote pressure plus a pressure EMA, and `TodRVOL`, a streaming time-of-day RVOL that reads NaN for about 2 days after each restart. Since V1-T51 `CTraderApp` feeds every quote change into a per-symbol `TickPressure` (`_feed_tick_pressure`). At each bar close it logs a `TickVol` line and a row in `logs/tickvol_<day>.csv` (`TradeLogConfig.tick_volume_csv`, default on); with `--ml-capture` the same columns also go to the ML CSV. Observation only: no signal or strategy reads it. Evaluation results and the usage table are in `docs/design_v1.txt` V1-T50/T51 and G25.
 - `tools/`: `replay.py` (offline variant replay, `--resample`), `signal_eval.py`.
 
@@ -391,7 +416,7 @@ There are two layers with a strict dependency rule: **`capp` may import `csys`, 
 
 It has a 0.6 entry gate when flat (`s8_min_score`) and needs `position_side` passed into `evaluate`. Exact algorithms: `docs/design_v1.txt` §1.7 / §1.8. Replay results and open problems: V1-T44..T49, G23, G24.
 
-**Per-bar pipeline** (`CTraderApp._finish_signal_cycle`): `compute_indicators(ind)` → (live only) `fetch_position_pnls()` → `CStrategies.evaluate(ind, total_trade_profits, position_side)` (`init_sig` → `Strategy_N` → `SIG`) → optional `ProfitTrail` → `OrderExecutor.handle_signal` → `_sync_position_state` → `TradeLogAgent.on_cycle` (with the tick-volume row from `_tick_volume_row`). Separately, every spot quote change feeds `TickPressure` (`on_tick` → `_feed_tick_pressure`). Indicators and signals are computed **once per bar**. The rest of the cycle only reads `IndData` / `T_SIG`. The history seed runs with `execute=False`, and orders go out only after `_hist_ready`.
+**Per-bar pipeline** (`CTraderApp._finish_signal_cycle`): `compute_indicators(ind)` → (live only) `fetch_position_pnls()` → `CStrategies.evaluate(ind, total_trade_profits, position_side)` (`init_sig` → `Strategy_N` → `SIG`) → `MarketFirewall` (V1-T55, off by default) → optional `ProfitTrail` → `OrderExecutor.handle_signal` → `_sync_position_state` → `TradeLogAgent.on_cycle` (with the tick-volume row from `_tick_volume_row`). Separately, every spot quote change feeds `TickPressure` (`on_tick` → `_feed_tick_pressure`). Indicators and signals are computed **once per bar**. The rest of the cycle only reads `IndData` / `T_SIG`. The history seed runs with `execute=False`, and orders go out only after `_hist_ready`.
 
 **Lifecycle:** auth → `on_init` → subscribe spots → symbols → `get_symbols_by_id` (SymbolMeta) → `init_ind_data` seeds trendbars for each symbol → reconcile positions → subscribe live trendbars → `on_message` loop. A new bar is detected when the live trendbar minute rolls. A bar gap (host sleep) reloads history (V1-T39). Spot mid-price synthetic bars are the fallback until live trendbars flow.
 
@@ -408,10 +433,12 @@ It has a 0.6 entry gate when flat (`s8_min_score`) and needs `position_side` pas
   - A second connection (e.g. `replay.py --fetch`) uses the same token and can refresh it, so ask before running one while the bot is live.
 - Protobuf fields like `symbolId` can come back as repeated containers. Coerce them to `int` before using them as dict keys. The SDK also forwards every RPC response and event to `on_message`, so `on_tick` only handles `ProtoOASpotEvent` (`is_spot_event`); keep that gate in any new handler (V1-T03, partial).
 - `IndData.period` is in **seconds** (M1 → 60), via `period_seconds()`.
+- **Pips, not price (user rule, 2026-12-01):** convert every price distance, slope, range, ATR and threshold to **pips** (`resolve_pip(pip_size, point)`) before comparing or logging it. Never compare raw price differences with thresholds. Price levels such as a swing peak may be stored as prices, but distances between them are computed in pips. MQ4 code often mixed units, e.g. pips/bar slopes against a price-unit ATR; ports must normalize both sides to pips.
 - **Hardcoded defaults** (not yet config-driven, V1-T01):
   - `fxpair_arr=[4]` (USDJPY only; `[1, 4]` with EURUSD is commented out in `ctraderapp.py`)
   - M1, 2000-bar capacity/seed (`DEFAULT_HISTORY_BARS`), 10000 volume
   - Strategy 8: `pt_mode="candle"`, `s8_min_score=0.6`, `s8_candle_close=True`, ProfitTrail off
+  - Firewall (V1-T55): mode `off`, policy `fw_dead_or_whipsaw`, spread limit max(0.5 pip, 0.25 × ATR pips), `open_bars=1` (`FW_*` in `firewall.py`)
   - `decel_profit_close_threshold=2.0` (Strategy_7), `mq4_profit_close_threshold=2.0` (Strategy_6), `profit_close_threshold=4.0` (Strategy_2..5)
 - **Log times:** `trade_*.log` and `trades_*.csv` are in UTC. The user's cTrader screenshots are in UTC-5.
 - **Judging strategies:** use `tools/replay.py` over many days with costs (0.3 pip spread + 0.70 USD per round turn ≈ 1.4 pips on 10k USDJPY), not one day of live P&L. Report gross pips, trade count and net USD.

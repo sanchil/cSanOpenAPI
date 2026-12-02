@@ -12,6 +12,10 @@ Usage:
     python main.py --pt-mode structure --profit-trail
                                 # Strategy_8 variant: default swing, no trail
                                 # (V1-T44); env CTRADER_PT_MODE / CTRADER_PROFIT_TRAIL=1
+    python main.py --firewall regime [--firewall-policy fw_dead_or_whipsaw]
+                                # V1-T55 market firewall: off (default) | spread |
+                                # regime | spread+regime; NOTRADE only drops flat
+                                # entries; env CTRADER_FIREWALL / CTRADER_FIREWALL_POLICY
 """
 
 import argparse
@@ -20,6 +24,8 @@ import sys
 
 from csys import load_config
 from capp import CTraderApp
+from capp.signals.regime import DEFAULT_FIREWALL_POLICY, FIREWALL_POLICIES
+from capp.strategies.firewall import MODES as FIREWALL_MODES
 from capp.tradelog import LEVELS, TradeLogConfig
 
 
@@ -57,6 +63,18 @@ if __name__ == "__main__":
         default=None,
         help="Strategy_8 ATR trailing profit lock (default off; env CTRADER_PROFIT_TRAIL=1 enables)",
     )
+    parser.add_argument(
+        "--firewall",
+        choices=FIREWALL_MODES,
+        default=None,
+        help="market firewall over entries (V1-T55; default off; env CTRADER_FIREWALL)",
+    )
+    parser.add_argument(
+        "--firewall-policy",
+        choices=tuple(FIREWALL_POLICIES),
+        default=None,
+        help=f"firewall regime-stage policy (default {DEFAULT_FIREWALL_POLICY}; env CTRADER_FIREWALL_POLICY)",
+    )
     args = parser.parse_args()
 
     config = load_config()  # loads .env, so CTRADER_DRY_RUN may come from there
@@ -70,6 +88,13 @@ if __name__ == "__main__":
     if profit_trail is None:
         profit_trail = os.getenv("CTRADER_PROFIT_TRAIL", "0").strip().lower() in ("1", "true", "yes", "on")
     print(f"   Strategy_8: pt_mode={pt_mode} profit_trail={'on' if profit_trail else 'off'}")
+    firewall = args.firewall or os.getenv("CTRADER_FIREWALL", "off").strip().lower()
+    if firewall not in FIREWALL_MODES:
+        parser.error(f"CTRADER_FIREWALL must be one of {', '.join(FIREWALL_MODES)}, got {firewall!r}")
+    fw_policy = args.firewall_policy or os.getenv("CTRADER_FIREWALL_POLICY", DEFAULT_FIREWALL_POLICY).strip()
+    if fw_policy not in FIREWALL_POLICIES:
+        parser.error(f"CTRADER_FIREWALL_POLICY must be one of {', '.join(FIREWALL_POLICIES)}, got {fw_policy!r}")
+    print(f"   Firewall: {firewall} (policy {fw_policy})")
 
     trade_log = TradeLogConfig(
         level=args.log_level,
@@ -78,6 +103,7 @@ if __name__ == "__main__":
     app = CTraderApp(
         config, active_strategy=8, dry_run=dry_run, trade_log=trade_log,
         pt_mode=pt_mode, profit_trail=profit_trail,
+        firewall=firewall, firewall_policy=fw_policy,
     )  # peak/trough (7 = baseSlope v1, 6 = MQ4 parity)
     app.run()
     # Non-zero on an unrecoverable session error so a supervisor
