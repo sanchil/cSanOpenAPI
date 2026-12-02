@@ -257,6 +257,21 @@ cp deploy/ctrader-bot.service ~/.config/systemd/user/ && systemctl --user enable
 loginctl enable-linger $USER             # keep the user service running after logout; logs: journalctl --user -u ctrader-bot -f
 ```
 
+**Market firewall (V1-T55).** Plain `python main.py` runs with the firewall **off**, which is the default unless `CTRADER_FIREWALL` is set in `.env` or the environment. Off still logs the would-be decision. The switch (`--firewall`) picks which checks may block new entries. The policy (`--firewall-policy`) is the rule the regime check uses, and it matters only when the switch includes `regime`. The firewall never closes a trade or blocks an exit.
+
+```bash
+python main.py --firewall off                         # explicit off (overrides CTRADER_FIREWALL in .env)
+python main.py --firewall spread                      # block entries when ask − bid > max(0.5 pip, 0.25 × ATR pips)
+python main.py --firewall regime                      # block entries when the regime is dead or whipsaw (default policy)
+python main.py --firewall spread+regime               # both checks, spread first
+python main.py --firewall regime --firewall-policy fw_whipsaw   # policies: fw_dead_or_whipsaw (default) | fw_whipsaw | fw_dead
+systemd-inhibit --what=sleep:idle --why="cTrader bot" python main.py --firewall spread+regime   # laptop, kept awake
+python main.py --dry-run --firewall spread+regime     # try it with simulated orders first
+# or in .env: CTRADER_FIREWALL=spread+regime  CTRADER_FIREWALL_POLICY=fw_dead_or_whipsaw  (flags override .env)
+```
+
+Check the console after startup: it prints `Firewall: <mode> (policy <policy>)`.
+
 Healthy startup:
 - **Console:** `✅ LIVE — orders will be sent` (or `⚠️ DRY RUN`), then `Strategy_8: pt_mode=candle profit_trail=off` and `Firewall: off (policy fw_dead_or_whipsaw)`, then symbol, meta and history-seed lines (`✅ Loaded <k> historical bars … (capacity=2000)`) and the position reconcile.
 - **Log** (`logs/trade_<UTC day>.log`): `✅ TCP/TLS connected` → `✅ Application authenticated` → `✅ Account <id> authenticated — session ready` → `▶️  Session 1 ready — trading enabled (<n> open position(s))`.
