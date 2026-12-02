@@ -636,7 +636,7 @@ Out of scope (unless a task explicitly reopens them):
   V1-T56 BUILT       tick volume as regime lens "activity" (not a signal input) + firewall volume stage (fw_quiet); TodRVOL in SanSignals with a 7-day live seed (2026-12-01)
   V1-T57 BUILT       strategy profiles: firewall + exit rule (close_when) owned by CStrategies; --profile; replay variants = profiles (2026-12-02)
   V1-T58 BUILT       MQ4 metrics + math (TASK 32): 3 bugs fixed in V1-T33 ports; 6 metrics + acf imported into capp/physics in pips; review docs/metrics_math_review.md; not wired (2026-12-02)
-  V1-T59 BUILT       PACF metric (TASK 33): math.pacf (Durbin–Levinson over acf) + metrics.return_pacf (PacfProfile, pips, 95 % band); not wired (2026-12-02)
+  V1-T59 BUILT       PACF metric (TASK 33): math.pacf + metrics.return_pacf (PacfProfile, pips, 95 % band); rev 2: acf / pacf on statsmodels; not wired (2026-12-02)
   (2026-12-01)       working folder moved: claudeApp_v1 retired → cSanOpenAPI repo is the only root (see CLAUDE.md)
   (2026-12-02)       TASK 31 status report: docs/current_report.md (ideas TASK 26–30 + follow-ups, results, open decisions, next steps)
 
@@ -3358,10 +3358,22 @@ beyond lag p). Complements return_autocorr / variance_ratio (V1-T58).
 No MQ4 original.
 As built:
   - capp/physics/math.py pacf(x, nlags=5) → array lags 0..nlags (out[0]=1):
-    Durbin–Levinson over math.acf (Box–Jenkins, whole-window mean), i.e.
-    Yule–Walker MLE (statsmodels method "ywm"; statsmodels is not pinned).
-    Non-finite values dropped; lags with < k+2 values, a flat window or a
-    singular recursion → NaN; nlags < 1 raises ValueError.
+    Yule–Walker without adjustment on the Box–Jenkins ACF (whole-window
+    mean). Non-finite values dropped; a lag k needs k + 2 values and
+    k ≤ n // 2 (statsmodels' limit), else NaN; a flat window → NaN;
+    nlags < 1 raises ValueError.
+  - Rev 2 (user, 2026-12-02: statsmodels 0.15.0 added to the genai env):
+    math.acf and math.pacf are now thin wrappers over
+    statsmodels.tsa.stattools.acf(adjusted=False, fft=False) and
+    pacf(method="ywm"); the hand-written Box–Jenkins sum and the
+    Durbin–Levinson recursion are gone. The wrappers keep the project's
+    conventions (scalar acf at one lag, NaN instead of warnings or
+    errors). Old vs new on 2000 random series (some random walks, some with
+    NaN): acf equal to 1e-12, pacf to 5e-14 (14 005 checks). Only behaviour
+    change: pacf lags above n // 2 are now NaN (before: up to n − 2); the
+    metric's 60-return window with 5 lags is far inside that. statsmodels,
+    pandas and patsy are pinned in deploy/requirements.docker.txt
+    (capp.physics imports statsmodels at load, ≈ 0.7 s).
   - capp/physics/metrics.py return_pacf(series, nlags=5, n=60, shift=1,
     pip_size=1.0) → PacfProfile(pacf: lags 1..nlags, band = 1.96/√n,
     significant: lags with |pacf| > band, n: returns used; .at(lag)).
@@ -3488,7 +3500,8 @@ Verified (2026-12-02, 2111 checks):
                                (spread limit pips, accel floor, _at wrap);
                                6 metrics + acf in capp/physics; not wired
   V1-T59   B       BUILT       PACF metric (TASK 33): math.pacf +
-                               return_pacf (PacfProfile); not wired
+                               return_pacf (PacfProfile); acf / pacf on
+                               statsmodels (rev 2); not wired
 
 Legacy design.txt tasks T1–T11: COMPLETE (or LEARNING-only for T5–T6).
 

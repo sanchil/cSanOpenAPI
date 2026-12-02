@@ -1341,7 +1341,7 @@ class PacfProfile:
 def return_pacf(series: ArrayLike, nlags: int = 5, n: int = 60, shift: int = 1,
                 pip_size: float = 1.0) -> PacfProfile:
     """Partial autocorrelation of the last ``n`` bar returns (pips) at lags
-    1..``nlags`` (capp.physics.math.pacf, Yule–Walker / Durbin–Levinson).
+    1..``nlags`` (capp.physics.math.pacf, statsmodels Yule–Walker).
     Empty profile when the series is too short or the pip size is bad."""
     r = _returns_pips(series, n, shift, pip_size)
     if r.size < 3:

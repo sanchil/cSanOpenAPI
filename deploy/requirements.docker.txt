@@ -12,3 +12,6 @@ inputimeout==1.0.4
 numpy==2.5.2
 scipy==1.18.1
 python-dotenv==1.2.4
+statsmodels==0.15.0       # capp.physics.math acf / pacf (V1-T59); pulls pandas, patsy, formulaic
+pandas==3.0.6
+patsy==1.0.3

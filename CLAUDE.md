@@ -192,7 +192,7 @@ A prompt that works for Claude Code started in a fresh root: *"Read CLAUDE.md, d
 
 ### 1. Python environment (conda)
 
-The app runs in the conda env **`genai`** at `/home/azure/dev/miniconda3/envs/genai`. It currently has Python 3.12.15, Twisted 24.3.0, protobuf 3.20.1, numpy 2.5.2 and scipy 1.18.1.
+The app runs in the conda env **`genai`** at `/home/azure/dev/miniconda3/envs/genai`. It currently has Python 3.12.15, Twisted 24.3.0, protobuf 3.20.1, numpy 2.5.2, scipy 1.18.1 and statsmodels 0.15.0 (added 2026-12-02 for `capp/physics/math.py` acf / pacf).
 
 ```bash
 conda activate genai                                   # interactive shells
@@ -203,7 +203,7 @@ Three dependency files exist. They serve different purposes:
 
 | File | What it is | Use it for |
 |---|---|---|
-| `deploy/requirements.docker.txt` | **Tested minimal pins** for exactly what the bot imports: ctrader-open-api 0.9.2, **protobuf 3.20.1** (must stay 3.x for the SDK's `*_pb2`), Twisted 24.3.0, pyOpenSSL, service-identity, cryptography, requests, inputimeout, numpy, scipy, python-dotenv | **Recommended** for any new env or the container |
+| `deploy/requirements.docker.txt` | **Tested minimal pins** for exactly what the bot imports: ctrader-open-api 0.9.2, **protobuf 3.20.1** (must stay 3.x for the SDK's `*_pb2`), Twisted 24.3.0, pyOpenSSL, service-identity, cryptography, requests, inputimeout, numpy, scipy, statsmodels (+ pandas, patsy), python-dotenv | **Recommended** for any new env or the container |
 | `_requirements.txt` | Older minimal list (ctrader_open_api, Twisted 26.4.0, numpy, scipy, python-dotenv, fastapi, uvicorn). No protobuf pin, and its Twisted version differs from the tested one | Reference only |
 | `requirements.txt` | Full `pip freeze` of the `genai` ML env, 205 lines (torch ROCm, pandas, …). Made with `pip freeze \| grep -v "@ file://"` | Rebuilding the whole `genai` env, not needed by the bot |
 | `environment.yaml` | `conda env export` of `genai` (240 lines). Stale: it still lists python 3.11.15 | `conda env create -f environment.yaml` to clone the full env |
@@ -444,7 +444,7 @@ There are two layers with a strict dependency rule: **`capp` may import `csys`, 
   - `strategies/strategies.py`: `CStrategies.evaluate` with Strategy_1..9, plus `ProfitTrail`.
   - `tradelog/`: `agent.py` `TradeLogAgent` (daily log files, levels, signal comparison line, shadow paper books), `journal.py` `TradeJournal` (real fills, slippage, costs, MFE/MAE, exit reason → `trades_<day>.csv`), `ml.py` (feature CSV).
   - `utils.py`: `SanUtils.get_total_trade_profits` (pure math only).
-  - `physics/`: NumPy/SciPy helpers: `metrics.py` (MarketMetrics port V1-T33, `find_extrema`, `covariance_matrix_determinant`; V1-T58: `candle_character`, `slope_peak_retention`, `zscore_band`, `return_autocorr`, `variance_ratio`, `ma_cluster_spread`, `linreg_fit`; V1-T59: `return_pacf`; all in pips, not wired) and `math.py` (determinants, `acf`, `pacf`). Review table: `docs/metrics_math_review.md`.
+  - `physics/`: NumPy/SciPy helpers: `metrics.py` (MarketMetrics port V1-T33, `find_extrema`, `covariance_matrix_determinant`; V1-T58: `candle_character`, `slope_peak_retention`, `zscore_band`, `return_autocorr`, `variance_ratio`, `ma_cluster_spread`, `linreg_fit`; V1-T59: `return_pacf`; all in pips, not wired) and `math.py` (determinants; `acf`, `pacf` wrap statsmodels). Review table: `docs/metrics_math_review.md`.
   - `signals/regime.py`: market regime panel (V1-T54).
     - **Lenses:** structure (reuses the swing tracker), efficiency, atr_slope, volatility, adx, ma, kinetic, distribution, trend (EMA15 slope in pips/bar, V1-T55 rev 3), activity (tick volume, V1-T56). Trend and activity are not part of the consensus. Each returns a `RegimeView` (verdict, direction, strength, energy, reason, values in pips).
     - **Consensus:** a policy from `POLICIES` (default `structure_eff_veto`) gives `T_SIG.market_regime`; the full panel is in `T_SIG.regime`.

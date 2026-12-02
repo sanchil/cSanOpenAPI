@@ -4,7 +4,7 @@ This is the review TASK 32 asks for "before we pull the trigger".
 
 > **Status (2026-12-02): built as V1-T58.** Rows 1–6 of section 3 and `math.acf` are imported, and three bugs in the earlier V1-T33 ports are fixed: `dynamic_spread_limit` now returns pips, `trend_accel_strength` no longer floors ATR at a EURUSD point, and `_at` no longer wraps on short series. Nothing is wired into a signal. Checks and real-data ranges are in `docs/design_v1.txt` V1-T58.
 >
-> **Added later (TASK 33, V1-T59):** `math.pacf` (partial autocorrelation, Durbin–Levinson over `acf`) and `metrics.return_pacf` (`PacfProfile`, returns in pips with a 95 % band). There is no MQ4 original, and nothing is wired.
+> **Added later (TASK 33, V1-T59):** `math.pacf` (partial autocorrelation) and `metrics.return_pacf` (`PacfProfile`, returns in pips with a 95 % band). There is no MQ4 original, and nothing is wired. statsmodels 0.15.0 was then added to the env, and `acf` / `pacf` now wrap `statsmodels.tsa.stattools` (same results); the "statsmodels not installed" notes below describe the state at review time.
 
 - **Source:** `code_references/mq4/code_base_v98.txt` (= `../code_base/mq4_code_base_v98.txt`)
   - `class MarketMetrics` (lines 9889–12300)
