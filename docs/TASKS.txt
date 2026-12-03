@@ -817,6 +817,81 @@ Add a metric for PACF. Partial ACF in metrics.
 
 
 
+TASK 34:
+
+Exit strategy for peak_trough_sig_v2.
+
+Trades need to be held longer and ride trends longer.
+
+Fewer trades entered and filter out trades in noisy markets and sideways markets 
+(This is the firewall and currently switched off, besides the firewall is still rough and untested)
+
+If a trend is sell then a trade needs to hold a sell trade for long enough. 
+Instead it is observed that trend gets identified correctly but filled by multiple very short and noisy 
+trades that are consumed by trade costs.
+
+Observed that noisy trades in M1 window contribute to losses of around 1 to 2 dollars on avg with some losses reaching upto 5 dollars.
+
+Exit strategies for longer trades without market regime information and support from market firewall.
+
+For a new version of peak_trough_sig_v3
+Add a new current trade value input (profit or loss)
+
+Exit strategy 1:
+IF 
+ the signal says CLOSE AND quantum of loss(input param) is greater than 3 USD (configurable) then let the trade CLOSE
+ELSE 
+ continue to hold the Trade
+
+Note: Loss criteria is configurable
+
+
+Exit strategy 2:
+
+If 
+    Trend slope (ima30 or ima 60 and an input param) between +0.2, -0.2 (configurable) 
+THEN 
+   market is sideways
+
+IF Market is sideways OR Opposite of current trade and SIG says close 
+THEN CLOSE  
+
+If trend is + and trade is SELL then a BUY signal closes the trade
+If trend is - and trade is BUY then a SELL signal closes the trade
+
+TASK 35:
+Import closeOnProfitPercentageSIG into signal layer in cSanOpenAPI from MQL4
+
+TASK 36:
+
+Create a new Strategy_10.
+This strategy will have the Market firewall switched off by default, same as Strategy_8.
+Within this Strategy 10 we have the following exit strategy.
+
+
+Exit strategy 3:
+
+
+OPEN SIGNAL: Open the trade using the BUY/SELL signals of an inner signal, peak_trough_sig_v2 in this case.
+CLOSE SIGNAL: closeOnProfitPercentageSIG and peak_trough_sig_v2 <- conditional CLOSE by peak_trough_sig_v2
+
+
+IGNORE the bottom end of trade, the loss. Do not close on loss.
+
+FOR the first few pips of the top end (profit end) monitor by closeOnProfitPercentageSIG only.
+
+IF 
+ closeOnProfitPercentageSIG returns a close for the first few pips of the top end then return a CLOSE
+IGNORE all signals from the main inner signal, peak_trough_sig_v2 in this case for this range of first few pips of the top end.
+
+Once past the first few pips of the top end of the trade monitor close from both peak_trough_sig_v2 and  closeOnProfitPercentageSIG
+
+
+
+
+
+
+
 
 
 

@@ -25,6 +25,10 @@ Not MQ4 (V1-T32): kinetic_acceleration_sig_v2 — stateless, compares the
 Not MQ4 (V1-T34): slope_distribution_sig — shape of the 1-bar close-slope
 distribution (Kelly skew + median side, two-sided tail veto). Computed in
 init_sig; no strategy reads it yet.
+Ported in pips (V1-T60, TASK 35): close_on_profit_percentage_sig —
+SanSignals::closeOnProfitPercentageSIG profit-retention exit; stateless, the
+caller passes current and peak profit. Not part of init_sig / T_SIG (it needs
+position state); no strategy reads it yet.
   SanSignals::fastSlowSIG
   HSIG::fuseSIG
   HSIG::initSIG  (fast path: fsig* + base/slope30 kinetic + fused fastSIG)
@@ -91,6 +95,13 @@ KIN_V2_PERIODS = (5, 14, 30, 60, 120, 240, 500)
 SD_BARS = 60               # closed bars → 59 one-bar slopes
 SD_SKEW = 0.25             # |Kelly skewness| needed for BUY / SELL
 SD_TAIL = 2.6              # both tail ratios above this → NOTRADE (whipsaw)
+
+# close_on_profit_percentage_sig defaults (MQ4 SanSignals::closeOnProfitPercentageSIG,
+# V1-T60). MQ4 worked in account USD; ported in pips (user rule). TAKE_PROFIT
+# was an MQ4 input of 1.4 USD ≈ 2.2 pips at 10k USDJPY (0.633 USD/pip).
+COPP_PERCENTAGE = 0.05     # give back this share of the peak → CLOSE (keep 95 %)
+COPP_CLOSE_PIPS = 2.2      # MQ4 closeProfit (TAKE_PROFIT) in pips
+COPP_ARM_FACTOR = 1.2      # armed once (1 − pct) × peak > factor × close_pips
 
 # peak_trough_sig defaults (not MQ4; untuned starting points, V1-T29).
 PT_ORDER = 5               # find_extrema order (distinct values each side)
@@ -443,6 +454,57 @@ class SanSignals:
         return SIG.NOSIG
 
     slopeDistributionSIG = slope_distribution_sig
+
+    @staticmethod
+    def close_on_profit_percentage_sig(
+        curr_pips: float,
+        max_pips: float,
+        close_pips: float = COPP_CLOSE_PIPS,
+        percentage: float = COPP_PERCENTAGE,
+        *,
+        arm_factor: float = COPP_ARM_FACTOR,
+        allowance_pips: float = 0.0,
+        spread_pips: float = math.nan,
+        spread_limit_pips: float = math.nan,
+    ) -> SIG:
+        """
+        Profit-retention exit — SanSignals::closeOnProfitPercentageSIG
+        (TASKS.txt TASK 35, V1-T60). Stateless.
+
+        ``curr_pips`` is the open position's current profit and ``max_pips``
+        the highest profit it has reached (the caller tracks the peak, as
+        MQ4's MAXTRADEPROFIT did). Call it only while a position is open.
+
+        - threshold = (1 − percentage) × (max_pips − allowance_pips)
+        - armed when threshold > 0 and threshold > arm_factor × close_pips
+        - armed and curr_pips < threshold                → CLOSE
+        - otherwise (not armed, holding above threshold, NaN input,
+          spread at or above its limit)                  → NOSIG (hold)
+
+        Deviations from MQ4 (documented, pips rule):
+        - Units: MQ4 compared account-currency profit (USD) and then
+          subtracted ``spreadLimit × 5 × Point`` (a price-unit amount) from
+          it, mixing units. Here every input is in pips; the spread
+          allowance is an explicit ``allowance_pips`` (default 0).
+        - NormalizeDouble(…, 2) rounding to cents is dropped.
+        - MQ4's ``OrdersTotal() > 0`` check is the caller's job (only call
+          with an open position).
+        - The spread gate (MQ4: current spread < spreadLimit) applies only
+          when both ``spread_pips`` and ``spread_limit_pips`` are given.
+        """
+        if not 0.0 <= percentage < 1.0:
+            raise ValueError("percentage must be in [0, 1)")
+        if curr_pips != curr_pips or max_pips != max_pips:
+            return SIG.NOSIG
+        if spread_pips == spread_pips and spread_limit_pips == spread_limit_pips \
+                and spread_pips >= spread_limit_pips:
+            return SIG.NOSIG
+        threshold = (1.0 - percentage) * (max_pips - allowance_pips)
+        if threshold > 0.0 and threshold > arm_factor * close_pips and curr_pips < threshold:
+            return SIG.CLOSE
+        return SIG.NOSIG
+
+    closeOnProfitPercentageSIG = close_on_profit_percentage_sig
 
     @staticmethod
     def extrema_trend(points: Sequence[Tuple[int, float]], zone: float) -> Optional[int]:

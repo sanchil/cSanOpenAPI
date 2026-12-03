@@ -274,6 +274,7 @@ def replay(bars: List[dict], *, pip: float, digits: int, symbol_id: int, warm: i
             sig = v.strategies.decide(
                 ind, t_sigs[v.pt_mode], total_trade_profits=float_usd,
                 position_side=v.pos.side if v.pos else SIG.NOSIG,
+                entry_price=v.pos.entry if v.pos else NAN,
             )
             reason = sig.name if hasattr(sig, "name") else str(sig)
             if v.profit_trail is not None:

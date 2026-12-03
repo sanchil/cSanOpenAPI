@@ -1002,6 +1002,13 @@ class CTraderApp:
             log_tag=log_tag,
         )
 
+    def _entry_price(self, sid: int) -> float:
+        """Open position's fill price (NaN when flat or unknown, e.g. dry run
+        or an optimistic fill not yet reconciled) — Strategy_10 (V1-T61)."""
+        pos = self.executor.positions.get(int(sid))
+        px = float(getattr(pos, "entry_price", 0.0) or 0.0) if pos is not None else 0.0
+        return px if px > 0.0 else float("nan")
+
     def _finish_signal_cycle(
         self,
         data: IndData,
@@ -1022,6 +1029,7 @@ class CTraderApp:
             total_trade_profits=total_trade_profits,
             strategy=self.strategies.active,
             position_side=self.executor.position_side(sid),
+            entry_price=self._entry_price(sid),
         )
         t_sig = self.strategies.last_t_sig
         if t_sig is not None:
@@ -1041,6 +1049,8 @@ class CTraderApp:
                         f"CLOSE (trail: giveback >= {self.profit_trail.trail_atr:g} ATR "
                         f"after >= {self.profit_trail.activate_atr:g} ATR profit)"
                     )
+            if reason is None and self.strategies.active == 10 and trade_sig == SIG.CLOSE:
+                reason = self.strategies.s10_close_reason(sid)     # V1-T61
             if self.trade_log.enabled:
                 fw = self.strategies.last_fw.get(sid)
                 self.trade_log.on_decision(

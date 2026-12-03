@@ -31,6 +31,15 @@ unchanged). Off by default since V1-T44: on the swing regime it cut replay
 net from +909 to +56 pips (Aug 5 – Oct 21) by exiting trends on pullbacks;
 CTraderApp(profit_trail=True) opts in.
 
+Strategy_10 (V1-T61, not MQ4; TASKS.txt TASK 36, "exit strategy 3") opens
+on peak_trough_sig_v2 like Strategy_8 (same 0.6 entry gate) and exits by
+profit only, in two phases keyed on the position's peak profit (pips, bar
+closes): below s10_guard_pips only closeOnProfitPercentageSIG (V1-T60) may
+close and the signal's CLOSE / opposite outputs are ignored; past it a
+peak_trough CLOSE or opposite signal also closes. Never closes on a loss
+(no stop). Per-symbol state: entry price (live / replay pass it; else the
+close of the entry bar) and the peak.
+
 V1-T57: the market firewall and the exit rule belong to the strategy layer.
 CStrategies.from_profile(profile, signals) builds a strategy with its own
 MarketFirewall and close_when rule; decide() = run_strategy → firewall
@@ -45,6 +54,7 @@ from typing import Dict, Optional, Sequence
 
 from csys.ctypes import IndData, SIG, T_SIG
 from capp.signals import SanSignals
+from capp.signals.signals import COPP_CLOSE_PIPS, COPP_PERCENTAGE
 from capp.signals.stats import mql_at, resolve_pip
 
 from .firewall import FirewallDecision, MarketFirewall, atr_pips_of
@@ -56,6 +66,12 @@ from .profiles import CLOSE_WHEN, StrategyProfile
 # not gated. 0.6 with weights 1/.75/.56/.42/.32 = t-1 beats t-2 and t-3 and
 # misses at most one of t-4..t-6.
 S8_MIN_SCORE = 0.6
+
+# Strategy_10 (V1-T61, TASK 36): profit-guard phase length (peak pips before
+# the inner signal's exits count). Untuned; must exceed the retention arm
+# level (COPP_ARM_FACTOR × COPP_CLOSE_PIPS / (1 − pct) ≈ 2.78 pips) or the
+# first phase has no profit cover at all.
+S10_GUARD_PIPS = 5.0
 
 # ProfitTrail defaults (not MQ4; V1-T38). Checked on 2026-10-16 USDJPY M1
 # only: A=3 / K=2 turned the 15:46 BUY from +11.8p into about +33.6p.
@@ -83,9 +99,12 @@ class CStrategies:
         close_slope_min: float = 0.10,
         close_slope_span: int = 5,
         profile: Optional[StrategyProfile] = None,
+        s10_guard_pips: float = S10_GUARD_PIPS,
+        s10_close_pips: float = COPP_CLOSE_PIPS,
+        s10_percentage: float = COPP_PERCENTAGE,
     ) -> None:
         self.signals = signals or SanSignals()
-        self.active = int(active)  # Strategy_1 .. Strategy_9
+        self.active = int(active)  # Strategy_1 .. Strategy_10
         self.profit_close_threshold = float(profit_close_threshold)
         # Strategy_6: HSIG::initSIG uses getTotalTradeProfits(1002) >= 2.0
         self.mq4_profit_close_threshold = float(mq4_profit_close_threshold)
@@ -118,6 +137,13 @@ class CStrategies:
         self.last_raw_sig: Dict[int, SIG] = {}
         self.last_fw: Dict[int, FirewallDecision] = {}
         self.last_close_slope: Dict[int, float] = {}
+        # Strategy_10 (V1-T61): profit guard settings and per-symbol position state
+        self.s10_guard_pips = float(s10_guard_pips)
+        self.s10_close_pips = float(s10_close_pips)
+        self.s10_percentage = float(s10_percentage)
+        self._s10: Dict[int, _S10State] = {}
+        self._s10_pending_entry: Dict[int, float] = {}
+        self.last_s10: Dict[int, "_S10State"] = {}
 
     @classmethod
     def from_profile(cls, profile: StrategyProfile, signals: Optional[SanSignals] = None,
@@ -130,7 +156,9 @@ class CStrategies:
                    s8_min_score=profile.s8_min_score, regime_gate=profile.regime_gate,
                    firewall=fw, close_when=profile.close_when,
                    close_slope_ma=profile.close_slope_ma, close_slope_min=profile.close_slope_min,
-                   close_slope_span=profile.close_slope_span, profile=profile, **kw)
+                   close_slope_span=profile.close_slope_span, profile=profile,
+                   s10_guard_pips=profile.s10_guard_pips, s10_close_pips=profile.s10_close_pips,
+                   s10_percentage=profile.s10_percentage, **kw)
 
     # ------------------------------------------------------------------ API
     def evaluate(
@@ -141,18 +169,20 @@ class CStrategies:
         strategy: Optional[int] = None,
         shift: Optional[int] = None,
         position_side: Optional[SIG] = None,
+        entry_price: float = float("nan"),
     ) -> SIG:
         """
         Full cycle: init_sig(ind) → Strategy_N(t_sig).
 
         Call once per bar after ``compute_indicators(ind)``.
         ``position_side`` (BUY / SELL / NOSIG = flat; None = unknown, treated
-        as flat) feeds Strategy_8's entry gate.
+        as flat) feeds Strategy_8's entry gate. ``entry_price`` (NaN = unknown)
+        is the open position's fill price, read by Strategy_10.
         """
         t_sig = self.signals.init_sig(ind, shift=shift)
         self.last_t_sig = t_sig
         sig = self.decide(ind, t_sig, total_trade_profits=total_trade_profits, strategy=strategy,
-                          position_side=position_side)
+                          position_side=position_side, entry_price=entry_price)
         t_sig.strategy_sig = sig
         t_sig.open_sig = sig
         self.last_sig = sig
@@ -167,6 +197,7 @@ class CStrategies:
         strategy: Optional[int] = None,
         position_side: Optional[SIG] = None,
         spread_pips: Optional[float] = None,
+        entry_price: float = float("nan"),
     ) -> SIG:
         """Strategy_N → market firewall (entries only) → close_when (V1-T57).
         Call once per closed bar per symbol (the firewall keeps a per-symbol
@@ -175,8 +206,12 @@ class CStrategies:
         decision for logging."""
         sid = int(getattr(ind, "symbol_id", 0) or 0)
         n = self.active if strategy is None else int(strategy)
+        open_pips = (self._s10_open_pips(ind, sid, position_side, entry_price)
+                     if n == 10 else float("nan"))
         raw = self.run_strategy(n, t_sig, total_trade_profits, symbol_id=sid,
-                                position_side=position_side)
+                                position_side=position_side, open_pips=open_pips)
+        if n == 10 and raw in (SIG.BUY, SIG.SELL) and position_side not in (SIG.BUY, SIG.SELL):
+            self._s10_pending_entry[sid] = self._closed_close(ind)   # entry fallback
         self.last_raw_sig[sid] = raw
         sig, d = raw, None
         try:
@@ -198,6 +233,43 @@ class CStrategies:
                 sig = SIG.NOSIG              # market still tradable: hold
         return sig
 
+    @staticmethod
+    def _closed_close(ind: IndData) -> float:
+        try:
+            return float(mql_at(ind.close, 1))
+        except (IndexError, TypeError, ValueError, AttributeError):
+            return float("nan")
+
+    def _s10_open_pips(self, ind: IndData, sid: int, position_side: Optional[SIG],
+                       entry_price: float) -> float:
+        """Open profit in pips at the last closed bar's close (Strategy_10).
+        Flat → clears the symbol's state and returns NaN. Unknown side
+        (None, e.g. a shadow call) → NaN, state untouched. Entry price:
+        ``entry_price`` when given (> 0), else the state's, else the close of
+        the bar that issued the entry, else the first close seen."""
+        if position_side is None:
+            return float("nan")
+        if position_side not in (SIG.BUY, SIG.SELL):
+            self._s10.pop(sid, None)
+            return float("nan")
+        st = self._s10.get(sid)
+        if st is None or st.side != position_side:
+            st = _S10State(side=position_side)
+            pend = self._s10_pending_entry.pop(sid, float("nan"))
+            st.entry = pend if pend == pend else self._closed_close(ind)
+            self._s10[sid] = st
+        if entry_price == entry_price and entry_price > 0.0:
+            st.entry = float(entry_price)
+        close = self._closed_close(ind)
+        try:
+            pip = resolve_pip(getattr(ind, "pip_size", 0.0), getattr(ind, "point", 0.0))
+        except (TypeError, ValueError):
+            return float("nan")
+        if close != close or st.entry != st.entry or not pip:
+            return float("nan")
+        d = 1.0 if position_side == SIG.BUY else -1.0
+        return d * (close - st.entry) / pip
+
     def _close_slope(self, ind: IndData) -> float:
         """ima<close_slope_ma> slope of the closed bar in pips per bar."""
         try:
@@ -216,6 +288,7 @@ class CStrategies:
         *,
         symbol_id: int = 0,
         position_side: Optional[SIG] = None,
+        open_pips: float = float("nan"),
     ) -> SIG:
         dispatch = {
             1: self.strategy_1,
@@ -227,6 +300,7 @@ class CStrategies:
             7: self.strategy_7,
             8: self.strategy_8,
             9: self.strategy_9,
+            10: self.strategy_10,
         }
         fn = dispatch.get(int(n), self.strategy_1)
         if n == 1:
@@ -235,6 +309,9 @@ class CStrategies:
             return fn(t_sig, total_trade_profits, symbol_id=symbol_id)
         if n == 8:
             return fn(t_sig, total_trade_profits, position_side=position_side)
+        if n == 10:
+            return fn(t_sig, total_trade_profits, symbol_id=symbol_id,
+                      position_side=position_side, open_pips=open_pips)
         return fn(t_sig, total_trade_profits)
 
     # -------------------------------------------------------------- strategies
@@ -542,14 +619,105 @@ class CStrategies:
 
     Strategy_9 = strategy_9
 
+    def strategy_10(
+        self,
+        t_sig: T_SIG,
+        total_trade_profits: float = 0.0,
+        *,
+        symbol_id: int = 0,
+        position_side: Optional[SIG] = None,
+        open_pips: float = float("nan"),
+    ) -> SIG:
+        """
+        Profit-guard strategy (V1-T61, TASKS.txt TASK 36 "exit strategy 3").
+
+        Flat (or side unknown): Strategy_8's entry — peak_trough_sig BUY /
+        SELL past the s8_min_score gate (and the regime gate if set) →
+        that side, else NOSIG (no CLOSE while flat).
+
+        In a position, with ``open_pips`` = open profit in pips at the last
+        closed bar and peak = the highest such value since entry:
+          1. close_on_profit_percentage_sig(open_pips, peak) CLOSE → CLOSE
+             (keep 95 % of the peak once armed; any phase)
+          2. peak < s10_guard_pips (guard phase)                 → NOSIG:
+             the signal's CLOSE / SIDEWAYS / opposite are ignored
+          3. past the guard: peak_trough CLOSE / SIDEWAYS or the opposite
+             side → CLOSE
+          4. otherwise → NOSIG (hold)
+        No loss exit: a trade that never reaches the retention arm level
+        (≈ 2.8 pips) is held until it does. Unknown ``open_pips`` (NaN)
+        → NOSIG. ``total_trade_profits`` (avg USD) is unused. The last
+        decision is kept in last_s10[symbol_id] (phase, peak, reason).
+
+        Note: peak and profit are sampled at bar closes, not ticks (MQ4
+        sampled every tick), so the 95 % retention reads one pullback bar.
+        """
+        _ = total_trade_profits
+        pt = t_sig.peak_trough_sig
+        if position_side not in (SIG.BUY, SIG.SELL):
+            if pt not in (SIG.BUY, SIG.SELL):
+                return SIG.NOSIG
+            if (t_sig.peak_trough_mode == "candle" and self.s8_min_score > 0.0
+                    and not self._s8_strong(t_sig, pt)):
+                return SIG.NOSIG
+            if self.regime_gate and not self.regime_allows(t_sig, pt):
+                return SIG.NOSIG
+            return pt
+        st = self._s10.get(int(symbol_id))
+        if st is None or open_pips != open_pips:
+            return SIG.NOSIG
+        st.curr = float(open_pips)
+        st.peak = max(st.peak, st.curr)
+        st.bars += 1
+        self.last_s10[int(symbol_id)] = st
+        if SanSignals.close_on_profit_percentage_sig(
+                st.curr, st.peak, self.s10_close_pips, self.s10_percentage) == SIG.CLOSE:
+            st.reason = "retention"
+            return SIG.CLOSE
+        if st.peak < self.s10_guard_pips:
+            st.reason = "guard"
+            return SIG.NOSIG
+        opposite = SIG.SELL if position_side == SIG.BUY else SIG.BUY
+        if pt in (SIG.CLOSE, SIG.SIDEWAYS, opposite):
+            st.reason = f"signal {pt.name}"
+            return SIG.CLOSE
+        st.reason = "hold"
+        return SIG.NOSIG
+
+    Strategy_10 = strategy_10
+
+    def s10_close_reason(self, symbol_id: int) -> Optional[str]:
+        """Journal reason for a Strategy_10 CLOSE on this bar (None if not)."""
+        st = self.last_s10.get(int(symbol_id))
+        if st is None or st.reason in ("guard", "hold", ""):
+            return None
+        return (f"CLOSE (s10 {st.reason}: {st.curr:+.1f}p, peak {st.peak:+.1f}p, "
+                f"guard {self.s10_guard_pips:g}p)")
+
     def reset_state(self, symbol_id: Optional[int] = None) -> None:
         """Clear Strategy_6 sticky state and the v1 flat regime (Strategy_7)
         for one symbol, or all — MQ4 baseInit()."""
         if symbol_id is None:
             self._hsig_state.clear()
+            self._s10.clear()
+            self._s10_pending_entry.clear()
         else:
             self._hsig_state.pop(int(symbol_id), None)
+            self._s10.pop(int(symbol_id), None)
+            self._s10_pending_entry.pop(int(symbol_id), None)
         self.signals.reset_state(symbol_id)
+
+
+@dataclass
+class _S10State:
+    """Strategy_10 per-symbol open-position state (V1-T61)."""
+
+    side: SIG
+    entry: float = float("nan")
+    curr: float = float("nan")
+    peak: float = float("-inf")
+    bars: int = 0
+    reason: str = ""
 
 
 @dataclass

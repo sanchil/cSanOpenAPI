@@ -56,10 +56,17 @@ class StrategyProfile:
     firewall_volume_policy: str = DEFAULT_FW_VOLUME_POLICY
     profit_trail: bool = False
     trail_atr: Tuple[float, float] = field(default=(3.0, 2.0))   # (activate, giveback) ATRs
+    # Strategy_10 (V1-T61, TASK 36): guard phase length and retention signal (pips)
+    s10_guard_pips: float = 5.0
+    s10_close_pips: float = 2.2
+    s10_percentage: float = 0.05
 
     def __post_init__(self) -> None:
-        if not 1 <= int(self.strategy) <= 9:
-            raise ValueError(f"profile {self.name}: strategy must be 1..9")
+        if not 1 <= int(self.strategy) <= 10:
+            raise ValueError(f"profile {self.name}: strategy must be 1..10")
+        if self.s10_guard_pips < 0 or self.s10_close_pips < 0 or not 0 <= self.s10_percentage < 1:
+            raise ValueError(f"profile {self.name}: s10_guard_pips, s10_close_pips >= 0, "
+                             "s10_percentage in [0, 1)")
         if self.pt_mode not in PT_MODES:
             raise ValueError(f"profile {self.name}: pt_mode must be one of {PT_MODES}")
         if self.close_when not in CLOSE_WHEN:
@@ -83,10 +90,13 @@ class StrategyProfile:
 
     def summary(self) -> str:
         parts = [f"Strategy_{self.strategy}"]
-        if self.strategy == 8:
+        if self.strategy in (8, 10):
             parts.append(f"pt_mode={self.pt_mode}")
             if self.pt_mode == "candle":
                 parts.append(f"min_score={self.s8_min_score:g}")
+        if self.strategy == 10:
+            parts.append(f"guard={self.s10_guard_pips:g}p retain={1 - self.s10_percentage:.0%}"
+                         f"(arm {self.s10_close_pips:g}p)")
         close = self.close_when
         if close == "sloping":
             close += f"(ima{self.close_slope_ma} > {self.close_slope_min:g}p/bar over {self.close_slope_span})"
@@ -163,6 +173,11 @@ _ALL = [
     _p("s8_peaks_trail", "peaks + ProfitTrail", pt_mode="peaks", profit_trail=True),
     _p("s8_structure", "structure (V1-T31)", pt_mode="structure"),
     _p("s8_structure_trail", "structure + ProfitTrail", pt_mode="structure", profit_trail=True),
+    # --- Strategy_10 profit guard (V1-T61, TASK 36 exit strategy 3) ---
+    _p("s10_guard", "S10: open on candle vote (gate 0.6); retention exit only until +5p peak, "
+       "then also the candle CLOSE / opposite; no loss close", strategy=10),
+    _p("s10_guard3", "S10 with a 3-pip guard phase", strategy=10, s10_guard_pips=3.0),
+    _p("s10_guard10", "S10 with a 10-pip guard phase", strategy=10, s10_guard_pips=10.0),
     _p("s7", "Strategy_7 kinetic v1", strategy=7, pt_mode="peaks"),
     _p("s6", "Strategy_6 MQ4 parity", strategy=6, pt_mode="peaks"),
 ]

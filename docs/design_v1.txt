@@ -637,6 +637,8 @@ Out of scope (unless a task explicitly reopens them):
   V1-T57 BUILT       strategy profiles: firewall + exit rule (close_when) owned by CStrategies; --profile; replay variants = profiles (2026-12-02)
   V1-T58 BUILT       MQ4 metrics + math (TASK 32): 3 bugs fixed in V1-T33 ports; 6 metrics + acf imported into capp/physics in pips; review docs/metrics_math_review.md; not wired (2026-12-02)
   V1-T59 BUILT       PACF metric (TASK 33): math.pacf + metrics.return_pacf (PacfProfile, pips, 95 % band); rev 2: acf / pacf on statsmodels; not wired (2026-12-02)
+  V1-T60 BUILT       closeOnProfitPercentageSIG (TASK 35): SanSignals.close_on_profit_percentage_sig, pips, stateless (caller tracks the peak); not wired (2026-12-02)
+  V1-T61 BUILT       Strategy_10 profit guard (TASK 36): open on peak_trough_sig_v2, closeOnProfitPercentageSIG guard phase then also peak_trough exits, no loss close; profiles s10_guard*, opt-in (2026-12-02)
   (2026-12-01)       working folder moved: claudeApp_v1 retired → cSanOpenAPI repo is the only root (see CLAUDE.md)
   (2026-12-02)       TASK 31 status report: docs/current_report.md (ideas TASK 26–30 + follow-ups, results, open decisions, next steps)
 
@@ -3395,6 +3397,110 @@ Verified (2026-12-02, 2111 checks):
     → M1 returns over 60 bars show no memory beyond noise, apart from a
     slight lag-1 mean reversion; consistent with V1-T58 (VR 0.89).
 
+TASK V1-T60:  [BUILT 2026-12-02; nothing wired]  closeOnProfitPercentageSIG import (TASKS.txt TASK 35)
+
+Purpose: the MQ4 profit-retention exit, as a signal-layer building block
+for the TASK 36 Strategy_9 exit (open on peak_trough_sig_v2, close on this
+signal plus a conditional peak_trough CLOSE). peak_trough_sig_v2,
+Strategy_8 and every profile are unchanged.
+MQ4 original: SanSignals::closeOnProfitPercentageSIG(currProfit, maxProfit,
+closeProfit = TAKE_PROFIT input 1.4, percentage = 0.05):
+  adjMax = maxProfit − spreadLimit × 5 × Point;  thr = (1 − pct) × adjMax
+  CLOSE if OrdersTotal() > 0 and spread < spreadLimit and thr > 0
+           and thr > 1.2 × closeProfit and currProfit < thr;  else NOSIG
+As built: capp/signals/signals.py SanSignals.close_on_profit_percentage_sig
+(curr_pips, max_pips, close_pips=2.2, percentage=0.05, *, arm_factor=1.2,
+allowance_pips=0.0, spread_pips=nan, spread_limit_pips=nan) → SIG; alias
+closeOnProfitPercentageSIG. Constants COPP_PERCENTAGE / COPP_CLOSE_PIPS /
+COPP_ARM_FACTOR. Stateless: the caller tracks the position's peak profit
+(MQ4 MAXTRADEPROFIT). Not computed in init_sig / T_SIG (needs position
+state).
+Deviations (pips rule):
+  - Inputs in pips, not account USD. TAKE_PROFIT 1.4 USD ≈ 2.2 pips at 10k
+    USDJPY, so with defaults it arms once the peak exceeds ≈ 2.78 pips
+    (0.95 × peak > 2.64) and closes below 95 % of the peak.
+  - MQ4's spread allowance (price units subtracted from USD) becomes an
+    explicit allowance_pips, default 0. NormalizeDouble rounding dropped.
+  - OrdersTotal() > 0 is the caller's job; the spread gate applies only
+    when spread_pips and spread_limit_pips are both given.
+  - There is no loss exit here: a trade that was never above the arm level
+    never gets CLOSE from this signal.
+Verified (2026-12-02, 40 016 checks): equal to a literal transcription of the
+MQ4 body on 20 000 random inputs (with and without allowance; spread gate
+on another 20 000); hand cases (not armed at peak 2.7; CLOSE at 2.0 / 2.8;
+hold at 9.5 / 10, CLOSE at 9.4 / 10; CLOSE when a guarded trade falls to
+−3; NOSIG for a trade never in profit; NaN → NOSIG; percentage outside
+[0, 1) raises). Smoke test unchanged; replay s8_candle 1406 / −1145.36,
+s8_candle_opp 515 / −369.87 (unchanged).
+Replay of the idea as an exit: docs/task34_exit_review.md follow-ups 3–5.
+Next: wired by V1-T61 (Strategy_10, TASK 36).
+
+TASK V1-T61:  [BUILT 2026-12-02; opt-in profiles, live default unchanged]  Strategy_10 profit guard (TASKS.txt TASK 36)
+
+Purpose: "exit strategy 3". Open on peak_trough_sig_v2, exit on profit only:
+a guard phase watched by closeOnProfitPercentageSIG (V1-T60) alone, then
+that signal plus a conditional peak_trough exit. No loss close. Strategy_9
+(kinetic v2) is kept; the new strategy is number 10 (user decision).
+As built (capp/strategies/strategies.py CStrategies.strategy_10, alias
+Strategy_10; profiles.py):
+  - Flat: Strategy_8's entry (peak_trough_sig BUY / SELL, s8_min_score 0.6
+    gate in candle mode, optional regime gate) → BUY / SELL, else NOSIG.
+    No CLOSE while flat.
+  - In a position: open_pips = profit at the last closed bar's close, in
+    pips; peak = highest open_pips since entry.
+      1. close_on_profit_percentage_sig(open_pips, peak, s10_close_pips 2.2,
+         s10_percentage 0.05) CLOSE → CLOSE ("retention"; any phase)
+      2. peak < s10_guard_pips (5) → NOSIG; peak_trough CLOSE / SIDEWAYS /
+         opposite ignored ("guard")
+      3. else peak_trough CLOSE / SIDEWAYS / opposite → CLOSE ("signal …")
+      4. else NOSIG ("hold"). Unknown open_pips → NOSIG.
+  - State per symbol (_S10State: side, entry, curr, peak, bars, reason),
+    cleared when flat and by reset_state. Entry price: decide(entry_price=)
+    when > 0 (live: OrderExecutor position entryPrice via
+    CTraderApp._entry_price; replay: the simulated fill), else the close of
+    the bar that issued the entry, else the first close seen. A call with
+    position_side=None (shadow) leaves the state untouched.
+  - decide() / evaluate() / run_strategy() gained entry_price / open_pips
+    keywords (default NaN; other strategies ignore them). CTraderApp passes
+    s10_close_reason() as the journal's close reason
+    ("CLOSE (s10 retention: +2.8p, peak +3.0p, guard 5p)").
+  - Profile fields s10_guard_pips / s10_close_pips / s10_percentage;
+    strategy range 1..10. Profiles: s10_guard (guard 5), s10_guard3,
+    s10_guard10. Firewall off, close_when always, trail off.
+Verified (2026-12-02): scripted phase checks (weak entry gated; CLOSE and
+opposite ignored in the guard; −10 p held; retention CLOSE at +2.8 after a
++3.0 peak; flat resets; past the guard a signal CLOSE / opposite closes;
+explicit entry price used). Smoke test unchanged; s8 replay totals unchanged
+(1406 / −1145.36, 515 / −369.87).
+Replay (USDJPY 2026-10-07..21, net of 0.3 p + 0.70 USD; mtm = closed net +
+open trade at the last close; maxDD / worst MAE in pips; uw = longest time
+below the equity high):
+  TF   profile          n  closedUSD  open p  mtmUSD  maxDD  MAE   uw h
+  M1   s8_candle_opp  515   −369.87    +3.7  −368.42  −108.5 −20.9  101
+  M1   s10_guard       40    +60.43   −38.5   +35.17  −112.3 −110.2 122
+  M5   s8_candle_opp   97    −52.90    +6.9   −49.42  −109.0 −19.9  160
+  M5   s10_guard       40    +94.93   −29.5   +75.37   −86.0 −82.9  116
+  M15  s8_candle_opp   38   −176.30    +7.3  −172.57  −283.0 −31.3  168
+  M15  s10_guard        8    +18.77   −56.0   −17.57  −129.8 −120.5 162
+Findings:
+  - The guard length does nothing at 95 % retention: guard 3 / 5 / 10 give
+    identical trades on M1, M5 and M15, and every exit is "retention". Once
+    the peak passes the arm level (≈ 2.8 p) the first bar close below 95 % of
+    the peak closes, so peak_trough can only add an exit on a bar that closes
+    within 5 % of the peak. Guard 0 (signal exits from the start) is worse:
+    M1 79 trades, mtm −25.93; M5 mtm −4.34.
+  - The guard matters only with looser retention (scratch runs at 50 %):
+    M1 guard 5 / 10 / 20 → mtm −17.6 / −0.1 / −19.9; M5 −25.7 / −27.6 /
+    −30.7. Not better than 95 %.
+  - Closed trades win (M1 40 / 40), but with no loss close a trade that never
+    reaches +2.8 p is held: worst MAE −83 to −120 p, longest time under water
+    116–162 h, and the result depends on where the last open trade sits.
+    Same caveat as TASK 34 follow-ups 4–5. Range-bound in-sample window
+    (157.6–158.9); needs the 60-day validation with a trending stretch.
+  - Peak and profit are sampled at bar closes (MQ4 sampled ticks).
+Open: guard / retention defaults; whether to add a loss cover on M5+ (user
+philosophy: none on M1, cover on higher timeframes).
+
 ================================================================================
 10. TASK STATUS BOARD (update as work lands)
 ================================================================================
@@ -3502,6 +3608,10 @@ Verified (2026-12-02, 2111 checks):
   V1-T59   B       BUILT       PACF metric (TASK 33): math.pacf +
                                return_pacf (PacfProfile); acf / pacf on
                                statsmodels (rev 2); not wired
+  V1-T60   B       BUILT       closeOnProfitPercentageSIG (TASK 35) in
+                               SanSignals, pips; not wired
+  V1-T61   B       BUILT       Strategy_10 profit guard (TASK 36); profiles
+                               s10_guard / 3 / 10; live default unchanged
 
 Legacy design.txt tasks T1–T11: COMPLETE (or LEARNING-only for T5–T6).
 
