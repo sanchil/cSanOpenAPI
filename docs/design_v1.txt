@@ -638,7 +638,7 @@ Out of scope (unless a task explicitly reopens them):
   V1-T58 BUILT       MQ4 metrics + math (TASK 32): 3 bugs fixed in V1-T33 ports; 6 metrics + acf imported into capp/physics in pips; review docs/metrics_math_review.md; not wired (2026-12-02)
   V1-T59 BUILT       PACF metric (TASK 33): math.pacf + metrics.return_pacf (PacfProfile, pips, 95 % band); rev 2: acf / pacf on statsmodels; not wired (2026-12-02)
   V1-T60 BUILT       closeOnProfitPercentageSIG (TASK 35): SanSignals.close_on_profit_percentage_sig, pips, stateless (caller tracks the peak); not wired (2026-12-02)
-  V1-T61 BUILT       Strategy_10 profit guard (TASK 36): open on peak_trough_sig_v2, closeOnProfitPercentageSIG guard phase then also peak_trough exits, no loss close; profiles s10_guard*, opt-in (2026-12-02)
+  V1-T61 BUILT       Strategy_10 profit guard (TASK 36): open on peak_trough_sig_v2, closeOnProfitPercentageSIG guard phase then also peak_trough exits, no loss close; profiles s10_guard*, opt-in (2026-12-02); rev 2: peak persisted to strategy_state.json, missed bars folded in on reseed
   (2026-12-01)       working folder moved: claudeApp_v1 retired → cSanOpenAPI repo is the only root (see CLAUDE.md)
   (2026-12-02)       TASK 31 status report: docs/current_report.md (ideas TASK 26–30 + follow-ups, results, open decisions, next steps)
 
@@ -3498,6 +3498,34 @@ Findings:
     Same caveat as TASK 34 follow-ups 4–5. Range-bound in-sample window
     (157.6–158.9); needs the 60-day validation with a trending stretch.
   - Peak and profit are sampled at bar closes (MQ4 sampled ticks).
+Rev 2 (2026-12-02, persistence and reseed; user request):
+  - CStrategies stays I/O-free: s10_snapshot() → {sid: {side, entry, peak,
+    bars, pip, last_time}}, s10_load(records) → stash, s10_observe(sid,
+    [(time, close)]) → raise the peak with closed bars newer than the
+    state's last_time (live state, else stash). _S10State gained pip and
+    last_time (closed bar time, ind.time at shift 1).
+  - A state that sees a flat book is stashed, not dropped. A new state
+    adopts the stash only for the same position: same side and fill price
+    within 0.1 pip, or (fill unknown) when the cycle is not a fresh entry.
+    So the reseed cycle that runs before the reconcile (book still empty
+    on a restart) cannot erase a live peak, and a new trade never inherits
+    an old one.
+  - CTraderApp owns the file: CTRADER_STRATEGY_STATE, else
+    strategy_state.json next to the token store (root locally,
+    /app/state in the container), JSON {"s10": snapshot, "saved": time}.
+    Loaded at construction, written after each live trading cycle when
+    the snapshot changed (tmp + os.replace). Only for Strategy_10 and not
+    in dry run. on_historical_bars_received calls s10_observe with the
+    closed bars of every seed (startup and reconnect) before the seed
+    cycle. Git- and docker-ignored.
+  Verified: scripted reconnect (flat seed → same position keeps the peak),
+  missed bars raise the peak and the retention CLOSE fires on return,
+  restart via JSON round trip + missed bars, other entry / other side /
+  fresh dry-run entry do not adopt; CTraderApp file save, unchanged-skip,
+  load, missed-bar update; dry run and Strategy_8 do not persist. Replay
+  s8_candle 1406 / −1145.36, s10_guard 40 / +60.43 (unchanged).
+  Limits: peaks still come from bar closes; bars older than the 2000-bar
+  seed window are not recovered after a long stop.
 Open: guard / retention defaults; whether to add a loss cover on M5+ (user
 philosophy: none on M1, cover on higher timeframes).
 

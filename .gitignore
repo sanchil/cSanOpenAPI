@@ -116,3 +116,9 @@ tempCodeRunnerFile.py
 # docs/inputs/: see docs/inputs/.gitignore (ignores every file there)
 # plaintext-credential notes must never be committed
 env_setup.txt
+
+# Strategy_10 open-position peak state (V1-T61), runtime only
+strategy_state.json*
+
+# Refreshed OAuth tokens (V1-T42), secrets — never commit
+.ctrader_tokens.*

@@ -14,3 +14,4 @@ requirements.txt
 environment.yaml
 *.png
 .git/
+strategy_state.json*

@@ -38,7 +38,12 @@ closes): below s10_guard_pips only closeOnProfitPercentageSIG (V1-T60) may
 close and the signal's CLOSE / opposite outputs are ignored; past it a
 peak_trough CLOSE or opposite signal also closes. Never closes on a loss
 (no stop). Per-symbol state: entry price (live / replay pass it; else the
-close of the entry bar) and the peak.
+close of the entry bar) and the peak. Persistence (V1-T61 rev 2): the
+strategy does no I/O; s10_snapshot() / s10_load() hand the state to
+CTraderApp, which keeps it in a JSON file, and s10_observe() folds bars
+missed during a disconnect or restart into the peak. A state that sees a
+flat book is stashed, not dropped, so a reseed cycle that runs before the
+reconcile cannot erase the peak of a position that is still open.
 
 V1-T57: the market firewall and the exit rule belong to the strategy layer.
 CStrategies.from_profile(profile, signals) builds a strategy with its own
@@ -50,12 +55,13 @@ orchestrator only selects a profile (capp/strategies/profiles.py).
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Dict, Optional, Sequence
+from datetime import datetime
+from typing import Any, Dict, Iterable, Optional, Sequence, Tuple
 
 from csys.ctypes import IndData, SIG, T_SIG
 from capp.signals import SanSignals
 from capp.signals.signals import COPP_CLOSE_PIPS, COPP_PERCENTAGE
-from capp.signals.stats import mql_at, resolve_pip
+from capp.signals.stats import mql_at, mql_index, resolve_pip
 
 from .firewall import FirewallDecision, MarketFirewall, atr_pips_of
 from .profiles import CLOSE_WHEN, StrategyProfile
@@ -143,6 +149,7 @@ class CStrategies:
         self.s10_percentage = float(s10_percentage)
         self._s10: Dict[int, _S10State] = {}
         self._s10_pending_entry: Dict[int, float] = {}
+        self._s10_stash: Dict[int, _S10State] = {}    # last state seen flat / loaded from file
         self.last_s10: Dict[int, "_S10State"] = {}
 
     @classmethod
@@ -250,15 +257,21 @@ class CStrategies:
         if position_side is None:
             return float("nan")
         if position_side not in (SIG.BUY, SIG.SELL):
-            self._s10.pop(sid, None)
+            old = self._s10.pop(sid, None)
+            if old is not None:
+                self._s10_stash[sid] = old       # may be a reseed before the reconcile
             return float("nan")
+        known = entry_price == entry_price and entry_price > 0.0
         st = self._s10.get(sid)
         if st is None or st.side != position_side:
-            st = _S10State(side=position_side)
             pend = self._s10_pending_entry.pop(sid, float("nan"))
-            st.entry = pend if pend == pend else self._closed_close(ind)
+            st = self._s10_adopt(sid, position_side, entry_price if known else float("nan"),
+                                 new_trade=pend == pend)
+            if st is None:
+                st = _S10State(side=position_side)
+                st.entry = pend if pend == pend else self._closed_close(ind)
             self._s10[sid] = st
-        if entry_price == entry_price and entry_price > 0.0:
+        if known:
             st.entry = float(entry_price)
         close = self._closed_close(ind)
         try:
@@ -267,8 +280,71 @@ class CStrategies:
             return float("nan")
         if close != close or st.entry != st.entry or not pip:
             return float("nan")
+        st.pip = float(pip)
+        try:
+            st.last_time = ind.time[mql_index(len(ind.time), 1)]   # closed bar time
+        except (IndexError, TypeError, AttributeError):
+            pass
         d = 1.0 if position_side == SIG.BUY else -1.0
         return d * (close - st.entry) / pip
+
+    def _s10_adopt(self, sid: int, side: SIG, entry_price: float,
+                   new_trade: bool) -> Optional["_S10State"]:
+        """Take the stashed state back for the same position: same side, and
+        the same fill price when it is known (within 0.1 pip); with an
+        unknown fill price only when this cycle is not a fresh entry. The
+        stash is consumed either way."""
+        old = self._s10_stash.pop(sid, None)
+        if old is None or old.side != side:
+            return None
+        if entry_price == entry_price:
+            tol = 0.1 * (old.pip if old.pip == old.pip and old.pip > 0 else 0.0)
+            if old.entry != old.entry or abs(old.entry - entry_price) > tol + 1e-12:
+                return None
+        elif new_trade:
+            return None
+        return old
+
+    # ---- Strategy_10 persistence hooks (no I/O here; CTraderApp owns the file)
+    def s10_snapshot(self) -> Dict[str, Dict[str, Any]]:
+        """JSON-ready open-position states, keyed by symbol id (str)."""
+        out: Dict[str, Dict[str, Any]] = {}
+        for sid, st in self._s10.items():
+            if st.peak == float("-inf") or st.entry != st.entry:
+                continue
+            out[str(sid)] = st.to_dict()
+        return out
+
+    def s10_load(self, records: Dict[str, Dict[str, Any]]) -> int:
+        """Stash states saved by s10_snapshot (startup). Each one is adopted
+        only by a matching live position (_s10_adopt). Returns the count."""
+        n = 0
+        for key, rec in (records or {}).items():
+            try:
+                self._s10_stash[int(key)] = _S10State.from_dict(rec)
+                n += 1
+            except (KeyError, TypeError, ValueError):
+                continue
+        return n
+
+    def s10_observe(self, symbol_id: int, bars: Iterable[Tuple[datetime, float]]) -> int:
+        """Raise the peak with closed bars (time, close) newer than the
+        state's last bar (bars missed while disconnected or stopped). Acts
+        on the live state, else the stash. Returns the number of bars used."""
+        sid = int(symbol_id)
+        st = self._s10.get(sid) or self._s10_stash.get(sid)
+        if (st is None or st.last_time is None or st.entry != st.entry
+                or not (st.pip == st.pip and st.pip > 0)):
+            return 0
+        d = 1.0 if st.side == SIG.BUY else -1.0
+        n = 0
+        for t, c in bars:
+            if t is None or t <= st.last_time or c != c:
+                continue
+            st.peak = max(st.peak, d * (float(c) - st.entry) / st.pip)
+            st.last_time = t
+            n += 1
+        return n
 
     def _close_slope(self, ind: IndData) -> float:
         """ima<close_slope_ma> slope of the closed bar in pips per bar."""
@@ -701,10 +777,12 @@ class CStrategies:
             self._hsig_state.clear()
             self._s10.clear()
             self._s10_pending_entry.clear()
+            self._s10_stash.clear()
         else:
             self._hsig_state.pop(int(symbol_id), None)
             self._s10.pop(int(symbol_id), None)
             self._s10_pending_entry.pop(int(symbol_id), None)
+            self._s10_stash.pop(int(symbol_id), None)
         self.signals.reset_state(symbol_id)
 
 
@@ -718,6 +796,23 @@ class _S10State:
     peak: float = float("-inf")
     bars: int = 0
     reason: str = ""
+    pip: float = float("nan")
+    last_time: Optional[datetime] = None     # last closed bar folded into peak
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {"side": self.side.name, "entry": self.entry, "peak": self.peak,
+                "bars": self.bars, "pip": self.pip,
+                "last_time": self.last_time.isoformat() if self.last_time else None}
+
+    @classmethod
+    def from_dict(cls, d: Dict[str, Any]) -> "_S10State":
+        side = SIG[d["side"]]
+        if side not in (SIG.BUY, SIG.SELL):
+            raise ValueError("side")
+        lt = d.get("last_time")
+        return cls(side=side, entry=float(d["entry"]), peak=float(d["peak"]),
+                   bars=int(d.get("bars", 0)), pip=float(d.get("pip", float("nan"))),
+                   last_time=datetime.fromisoformat(lt) if lt else None)
 
 
 @dataclass

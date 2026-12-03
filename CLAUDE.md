@@ -79,6 +79,7 @@ The reference sources are read-only.
 │                                          #   ml/ (if --ml-capture), bars/<sym>_M1_<from>_<to>.csv (replay data), ctrader_*.png, report_*.md
 ├── AGENTS.md, design.txt                  # agent conventions; historical task log (TASK 1–11)
 ├── .env                                   # credentials; never print (.ctrader_tokens.json appears here after a token refresh)
+├── strategy_state.json                    # Strategy_10 open-position peaks (runtime, git-ignored; only with --profile s10_guard*)
 ├── .claude/settings.local.json            # Claude Code permissions (git-ignored)
 ├── _requirements.txt, requirements.txt, environment.yaml   # see Setup §1
 ├── .gitignore, Python.gitignore
@@ -230,6 +231,7 @@ pip install -r deploy/requirements.docker.txt
 | `CTRADER_REDIRECT_URI` | no | – | OAuth redirect (only for manual token flows) |
 | `CTRADER_HOST` | no | `demo` | `demo` or `live` endpoint (port 5035) |
 | `CTRADER_TOKEN_STORE` | no | `./.ctrader_tokens.json` (container: `/app/state/.ctrader_tokens.json`) | where refreshed tokens are persisted; keep this file |
+| `CTRADER_STRATEGY_STATE` | no | `strategy_state.json` next to the token store (root; container: `/app/state/strategy_state.json`) | Strategy_10 open-position peak file (V1-T61); written only by a live (not dry-run) Strategy_10 run; keep it with the token store |
 | `CTRADER_HEALTH_FILE` | no | unset (container: `/app/state/health.json`) | watchdog health file for the Docker HEALTHCHECK |
 | `CTRADER_DRY_RUN` | no | off | `1` = simulated orders (same as `--dry-run`) |
 | `CTRADER_LOG_LEVEL` | no | `signals` | `off` / `bar` / `signals` / `debug` (same as `--log-level`) |
@@ -348,7 +350,7 @@ Host → container mapping:
 | Host (this root) | Container | Contents |
 |---|---|---|
 | `data/logs/` | `/app/logs` | `trade_<day>.log`, `trades_<day>.csv`, `ml/` |
-| `data/state/` | `/app/state` | `.ctrader_tokens.json` (refreshed tokens, keep), `health.json` |
+| `data/state/` | `/app/state` | `.ctrader_tokens.json` (refreshed tokens, keep), `health.json`, `strategy_state.json` (Strategy_10 peaks) |
 | `.env` | process env | `CTRADER_*` credentials and options |
 
 From this root:
@@ -443,7 +445,7 @@ There are two layers with a strict dependency rule: **`capp` may import `csys`, 
 - `capp/` (business):
   - `ctraderapp.py` `CTraderApp` is the orchestrator (~1100 lines). Defaults: `pt_mode="candle"`, `profit_trail=False`.
   - `signals/`: `signals.py` `SanSignals.init_sig` builds a `T_SIG` (kinetic MQ4/v1/v2, slope distribution, peak/trough). `body_vote.py` is `peak_trough_sig_v2`. `swing.py` is `SwingStructure`. `stats.py` has `slope_val`, `slope_distribution`, `compute_stencil_kinematics`, `mql_at`. `SanSignals.close_on_profit_percentage_sig` (V1-T60, MQ4 `closeOnProfitPercentageSIG`) is a stateless profit-retention exit in pips; the caller passes current and peak profit; not wired yet.
-  - `strategies/strategies.py`: `CStrategies.evaluate` with Strategy_1..10, plus `ProfitTrail`. Strategy_10 (V1-T61, TASK 36) opens like Strategy_8 and exits by profit only: `close_on_profit_percentage_sig` alone until the peak passes `s10_guard_pips`, then also the peak_trough CLOSE / opposite; no loss close. It keeps per-symbol entry / peak state and gets the fill price through `evaluate(entry_price=…)` (`CTraderApp._entry_price`).
+  - `strategies/strategies.py`: `CStrategies.evaluate` with Strategy_1..10, plus `ProfitTrail`. Strategy_10 (V1-T61, TASK 36) opens like Strategy_8 and exits by profit only: `close_on_profit_percentage_sig` alone until the peak passes `s10_guard_pips`, then also the peak_trough CLOSE / opposite; no loss close. It keeps per-symbol entry / peak state and gets the fill price through `evaluate(entry_price=…)` (`CTraderApp._entry_price`). The strategy does no I/O: `CTraderApp` saves `s10_snapshot()` to `strategy_state.json` after live cycles, loads it at startup, and on every history seed folds the missed bars into the peak (`s10_observe`). A state that sees a flat book is stashed, so the pre-reconcile seed cycle can't erase it.
   - `tradelog/`: `agent.py` `TradeLogAgent` (daily log files, levels, signal comparison line, shadow paper books), `journal.py` `TradeJournal` (real fills, slippage, costs, MFE/MAE, exit reason → `trades_<day>.csv`), `ml.py` (feature CSV).
   - `utils.py`: `SanUtils.get_total_trade_profits` (pure math only).
   - `physics/`: NumPy/SciPy helpers: `metrics.py` (MarketMetrics port V1-T33, `find_extrema`, `covariance_matrix_determinant`; V1-T58: `candle_character`, `slope_peak_retention`, `zscore_band`, `return_autocorr`, `variance_ratio`, `ma_cluster_spread`, `linreg_fit`; V1-T59: `return_pacf`; all in pips, not wired) and `math.py` (determinants; `acf`, `pacf` wrap statsmodels). Review table: `docs/metrics_math_review.md`.

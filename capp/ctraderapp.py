@@ -1,5 +1,8 @@
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Dict, List, Optional, Union
+import json
+import os
 import time
 
 from twisted.internet import defer
@@ -166,6 +169,7 @@ class CTraderApp:
         )
         # TASK 7/10: pure PnL average; cTrader filter = label
         self.utils = SanUtils(default_label=trade_label)
+        self._s10_init_state(config)           # V1-T61: Strategy_10 peak file
 
         # V1-T35: per-bar trade log (file per day, signal comparison, paper books)
         self.trade_log = TradeLogAgent(trade_log)
@@ -381,6 +385,8 @@ class CTraderApp:
             self.profit_trail.observe(
                 symbol_id, [b["high"] for b in missed], [b["low"] for b in missed]
             )
+
+        self._s10_observe_missed(symbol_id, decoded)    # V1-T61: peak over missed bars
 
         # Once-per-seed: indicators + signals only (no live trading until ready)
         trade_sig = SIG.NOSIG
@@ -1002,6 +1008,54 @@ class CTraderApp:
             log_tag=log_tag,
         )
 
+    # ---- Strategy_10 state file (V1-T61 rev 2) --------------------------------
+    S10_STATE_NAME = "strategy_state.json"
+
+    def _s10_init_state(self, config) -> None:
+        """Path: CTRADER_STRATEGY_STATE, else next to the token store (root
+        locally, /app/state in the container). Loaded only for Strategy_10
+        and not in dry run (simulated positions must not reach the file)."""
+        store = getattr(config, "token_store", None)
+        base = Path(store).parent if store else Path(__file__).resolve().parent.parent
+        self.s10_state_path = Path(os.getenv("CTRADER_STRATEGY_STATE") or base / self.S10_STATE_NAME)
+        self._s10_persist = self.strategies.active == 10 and not self.executor.dry_run
+        self._s10_saved: Optional[dict] = None
+        if not self._s10_persist or not self.s10_state_path.exists():
+            return
+        try:
+            data = json.loads(self.s10_state_path.read_text())
+            n = self.strategies.s10_load(data.get("s10", {}))
+            self._s10_saved = data.get("s10", {})
+            print(f"✅ Strategy_10 state loaded: {n} position(s) from {self.s10_state_path}")
+        except (OSError, ValueError, AttributeError) as e:
+            print(f"⚠️  Strategy_10 state not loaded ({self.s10_state_path}): {e} — peaks start fresh")
+
+    def _s10_save_state(self) -> None:
+        """Write the open-position peaks when they change (atomic replace)."""
+        if not self._s10_persist:
+            return
+        snap = self.strategies.s10_snapshot()
+        if snap == self._s10_saved:
+            return
+        tmp = self.s10_state_path.with_name(self.s10_state_path.name + ".tmp")
+        try:
+            tmp.write_text(json.dumps({"s10": snap, "saved": datetime.now(timezone.utc)
+                                       .replace(tzinfo=None).isoformat()}, indent=1))
+            os.replace(tmp, self.s10_state_path)
+            self._s10_saved = snap
+        except OSError as e:
+            print(f"⚠️  Strategy_10 state not saved ({self.s10_state_path}): {e}")
+
+    def _s10_observe_missed(self, symbol_id: int, decoded: List[dict]) -> None:
+        """Reseed (startup or reconnect): fold the closed bars the strategy
+        did not see into the open position's peak."""
+        if self.strategies.active != 10:
+            return
+        n = self.strategies.s10_observe(symbol_id, [(b["time"], b["close"]) for b in decoded[:-1]])
+        if n:
+            print(f"✅ Strategy_10 [{self.symbol_map.get(symbol_id, symbol_id)}]: "
+                  f"peak updated from {n} missed bar(s)")
+
     def _entry_price(self, sid: int) -> float:
         """Open position's fill price (NaN when flat or unknown, e.g. dry run
         or an optimistic fill not yet reconciled) — Strategy_10 (V1-T61)."""
@@ -1066,6 +1120,7 @@ class CTraderApp:
                 )
             self.executor.handle_signal(sid, trade_sig)
             self._sync_position_state(data, sid, trade_sig)
+            self._s10_save_state()                         # V1-T61: persist the peak
 
         if log_bar:
             self._log_cycle_result(data, sid, trade_sig, total_trade_profits, log_tag)
