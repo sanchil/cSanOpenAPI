@@ -887,9 +887,83 @@ IGNORE all signals from the main inner signal, peak_trough_sig_v2 in this case f
 Once past the first few pips of the top end of the trade monitor close from both peak_trough_sig_v2 and  closeOnProfitPercentageSIG
 
 
+TASK 37: 
+
+Leaving the current entry strategy as is.
+
+Exit strategy 4:
+
+W.R.T three EMA of different speeds, any of the following sets of EMAs (EMA30, EMA60, EMA120) or (EMA15, EMA30, EMA60) or (EMA5,EMA15,EMA30) 
+
+IF
+((CONDITION A 
+OR
+CONDITION B)
+AND CONDITION C)
+THEN CLOSE
+
+CONDITION A:
+IF the current trade is BUY AND CP is below the slowest EMA  
+
+CONDITION B:
+IF the current trade is SELL AND CP is above the slowest EMA 
+
+CONDITION C:
+Slopes of fastest EMA and second fastest EMA are aligned opposite or have opposite signals
+
+The logic for CONDITION C, being that while CP below or above slowest EMA appears good in cases of steep falls or rise
+the trade needs to hold one and not not make and jerky decisions. On the other hand gradual slopes are indicators of stronger and steady trends and so may be used for planning exits.
+In fact the slopes may be fine tuned so that if they are deemed within a reasonalbe range .. such as medium slope being near flat and fast slope dipping or rising gradually.
+However, let's tune the exits based on slope in iterations.
+
+Review this exit strategy first before implementation.
+
+
+TASK 38:
+
+
+Leaving the current entry strategy as is.
+
+Exit strategy 5:
+
+W.R.T three IMA (SMMA) of different speeds, any of the following sets of IMAs (IMA30, IMA60, IMA120) 
+or (IMA15, IMA30, IMA60) or (IMA5,IMA15,IMA30) 
+
+IF
+((CONDITION A 
+OR
+CONDITION B)
+AND CONDITION C)
+THEN CLOSE
+
+CONDITION A:
+IF the current trade is BUY AND CP is below the slowest IMA  
+
+CONDITION B:
+IF the current trade is SELL AND CP is above the slowest IMA 
+
+CONDITION C:
+Slopes of fastest IMA in a near flat zone or sideways zone and second fastest IMA is in a slightly wider slope zone
+
+For example if slope zone of fastest IMA is (+0.05,-0.05) the slope zone of medium IMA is (+0.2,-0.2). 
+
+Now this is a narrow zone for exiting trades. 
+If for any purpose this condition is missed then the trade is still in a free fall.
+However, this is still a little better than no loss cover.
+
+The objective is to retain the potency of the current signal while gently introducing loss 
+covers for bottom end of trades and ruling out losses from excessive booking of losses.
+
+Review this exit strategy first before implementation.
 
 
 
+TASK 39:
+
+IF the slopes of fast IMA (SMMA) and slow IMA are in no trade zones then it is a CLOSE or a NOTRADE.
+
+Never place a trade if the CLOSE signal is on. In fact before placing a trade the CLOSE signal must be in NOSIG
+condition. Will that improve Exit 5 ? Please review and evaluate.
 
 
 

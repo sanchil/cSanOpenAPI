@@ -45,6 +45,12 @@ missed during a disconnect or restart into the peak. A state that sees a
 flat book is stashed, not dropped, so a reseed cycle that runs before the
 reconcile cannot erase the peak of a position that is still open.
 
+Entry MA gate (TASK 39 follow-up, opt-in, any strategy): with
+entry_ma_gate=(fast, mid) a flat-book BUY needs ima<fast> > ima<mid> at the
+last closed bar, a SELL ima<fast> < ima<mid>; otherwise the entry becomes
+NOSIG. Exits and in-position signals are untouched; unknown MA values
+(warm-up) block the entry. Off by default; profile s10_guard_fm uses (5, 14).
+
 V1-T57: the market firewall and the exit rule belong to the strategy layer.
 CStrategies.from_profile(profile, signals) builds a strategy with its own
 MarketFirewall and close_when rule; decide() = run_strategy → firewall
@@ -108,6 +114,7 @@ class CStrategies:
         s10_guard_pips: float = S10_GUARD_PIPS,
         s10_close_pips: float = COPP_CLOSE_PIPS,
         s10_percentage: float = COPP_PERCENTAGE,
+        entry_ma_gate: Optional[Tuple[int, int]] = None,
     ) -> None:
         self.signals = signals or SanSignals()
         self.active = int(active)  # Strategy_1 .. Strategy_10
@@ -151,6 +158,10 @@ class CStrategies:
         self._s10_pending_entry: Dict[int, float] = {}
         self._s10_stash: Dict[int, _S10State] = {}    # last state seen flat / loaded from file
         self.last_s10: Dict[int, "_S10State"] = {}
+        # entry MA gate (TASK 39 follow-up): (fast, mid) IMA periods or None = off
+        self.entry_ma_gate: Optional[Tuple[int, int]] = (
+            (int(entry_ma_gate[0]), int(entry_ma_gate[1])) if entry_ma_gate else None)
+        self.last_entry_gate: Dict[int, str] = {}
 
     @classmethod
     def from_profile(cls, profile: StrategyProfile, signals: Optional[SanSignals] = None,
@@ -165,7 +176,8 @@ class CStrategies:
                    close_slope_ma=profile.close_slope_ma, close_slope_min=profile.close_slope_min,
                    close_slope_span=profile.close_slope_span, profile=profile,
                    s10_guard_pips=profile.s10_guard_pips, s10_close_pips=profile.s10_close_pips,
-                   s10_percentage=profile.s10_percentage, **kw)
+                   s10_percentage=profile.s10_percentage,
+                   entry_ma_gate=profile.entry_ma_gate, **kw)
 
     # ------------------------------------------------------------------ API
     def evaluate(
@@ -217,6 +229,12 @@ class CStrategies:
                      if n == 10 else float("nan"))
         raw = self.run_strategy(n, t_sig, total_trade_profits, symbol_id=sid,
                                 position_side=position_side, open_pips=open_pips)
+        if (self.entry_ma_gate and raw in (SIG.BUY, SIG.SELL)
+                and position_side not in (SIG.BUY, SIG.SELL)):
+            ok, why = self._entry_ma_allows(ind, raw)
+            self.last_entry_gate[sid] = why
+            if not ok:
+                raw = SIG.NOSIG
         if n == 10 and raw in (SIG.BUY, SIG.SELL) and position_side not in (SIG.BUY, SIG.SELL):
             self._s10_pending_entry[sid] = self._closed_close(ind)   # entry fallback
         self.last_raw_sig[sid] = raw
@@ -239,6 +257,22 @@ class CStrategies:
             elif self.close_when == "firewall" and d is not None and d.sig == SIG.TRADE:
                 sig = SIG.NOSIG              # market still tradable: hold
         return sig
+
+    def _entry_ma_allows(self, ind: IndData, side: SIG) -> Tuple[bool, str]:
+        """Entry MA gate: BUY needs fast IMA > mid IMA at the last closed
+        bar, SELL fast < mid. Unknown values block (returns ok, reason)."""
+        fp, mp = self.entry_ma_gate
+        try:
+            f = float(mql_at(getattr(ind, f"ima{fp}"), 1))
+            m = float(mql_at(getattr(ind, f"ima{mp}"), 1))
+        except (IndexError, TypeError, ValueError, AttributeError):
+            return False, f"ima{fp}/ima{mp} unknown"
+        if f != f or m != m:
+            return False, f"ima{fp}/ima{mp} unknown"
+        d = 1.0 if side == SIG.BUY else -1.0
+        ok = d * (f - m) > 0.0
+        rel = ">" if f > m else ("<" if f < m else "=")
+        return ok, f"ima{fp}{rel}ima{mp} {'pass' if ok else 'block'} {side.name}"
 
     @staticmethod
     def _closed_close(ind: IndData) -> float:

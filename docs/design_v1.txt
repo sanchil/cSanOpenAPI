@@ -640,6 +640,7 @@ Out of scope (unless a task explicitly reopens them):
   V1-T60 BUILT       closeOnProfitPercentageSIG (TASK 35): SanSignals.close_on_profit_percentage_sig, pips, stateless (caller tracks the peak); not wired (2026-12-02)
   V1-T61 BUILT       Strategy_10 profit guard (TASK 36): open on peak_trough_sig_v2, closeOnProfitPercentageSIG guard phase then also peak_trough exits, no loss close; profiles s10_guard*, opt-in (2026-12-02); rev 2: peak persisted to strategy_state.json, missed bars folded in on reseed
   V1-T62 FIXED       order rejections (OrderErrorEvent / ORDER_REJECTED) raised as OrderRejectedError and logged; were silent and re-sent every bar (2026-12-03)
+  V1-T63 BUILT       entry MA gate (TASK 37–39 follow-up): flat BUY needs ima5 > ima14, SELL ima5 < ima14; profile s10_guard_fm, opt-in; Exits 4/5 reviewed, not built (2026-12-03)
   (2026-12-01)       working folder moved: claudeApp_v1 retired → cSanOpenAPI repo is the only root (see CLAUDE.md)
   (2026-12-02)       TASK 31 status report: docs/current_report.md (ideas TASK 26–30 + follow-ups, results, open decisions, next steps)
 
@@ -3558,6 +3559,35 @@ rejecting API → action "error", no position. Smoke test unchanged. Takes
 effect after a restart; the rejection reason for the live account is then
 in trade_<day>.log.
 
+
+TASK V1-T63:  [BUILT 2026-12-03]  Entry MA gate; profile s10_guard_fm
+
+Origin: TASKS.txt TASK 37–39 (Exit 4 / Exit 5 loss covers, flat-zone entry
+gate), reviewed in docs/task37_exit_review.md, task38_exit_review.md and
+task39_exit_review.md (§6–7). Exits 4 and 5 lost on every timeframe in
+replay and are NOT built. The one useful result was an entry filter; the
+user asked for it as profile s10_guard_fm with IMA 5 > 14.
+Spec (capp/strategies/strategies.py, profiles.py):
+  - StrategyProfile.entry_ma_gate: Optional[(fast, mid)] IMA periods from
+    SLOPE_MAS, fast < mid; None = off (every existing profile).
+  - CStrategies(entry_ma_gate=…); applied in decide() right after
+    run_strategy, before the Strategy_10 pending entry and the firewall:
+    flat book (position_side not BUY/SELL) and raw BUY → needs
+    ima<fast> > ima<mid> at shift 1; SELL → ima<fast> < ima<mid>; else the
+    entry becomes NOSIG. Unknown / NaN MAs (warm-up) block. Exits and
+    in-position signals are never touched. Any strategy can use it.
+  - last_entry_gate[sid]: "ima5>ima14 pass BUY" / "… block SELL" (debug).
+  - Profile s10_guard_fm = s10_guard + entry_ma_gate=(5, 14); summary shows
+    "entry=ima5>ima14". Intended for M1 (the bot's timeframe).
+Replay (logs/bars/4_M1_2026-10-05_2026-10-21.csv, net of 0.3p + 0.70 USD):
+  s10_guard     40 trades, closed +60.43 USD, open BUY −38.5p → mtm +35.17
+  s10_guard_fm  59 trades, closed +97.39 USD, open SELL −7.0p → mtm +92.07
+  Worst trade and max drawdown unchanged (−110p / −112p). Matches the
+  TASK 39 prototype. Other timeframes (prototype): M5 +29.74 vs +75.37
+  (worse), M15 −16.74 vs −17.57; IMA 14 > 30 on M1 −28.91, on M15 −37.43.
+  One 2-week in-sample window: confirm on the 60-day data before live use.
+Verified: --list-profiles shows it; invalid gates ((14, 5), (5, 15))
+raise ValueError; CTraderApp smoke test unchanged; replay as above.
 ================================================================================
 10. TASK STATUS BOARD (update as work lands)
 ================================================================================
@@ -3671,6 +3701,9 @@ in trade_<day>.log.
                                s10_guard / 3 / 10; live default unchanged
   V1-T62   B       FIXED       silent order rejections: OrderRejectedError +
                                ❌ log lines
+  V1-T63   B       BUILT       entry MA gate (fast > mid IMA) for flat
+                               entries; profile s10_guard_fm (M1), opt-in;
+                               live default unchanged
 
 Legacy design.txt tasks T1–T11: COMPLETE (or LEARNING-only for T5–T6).
 
