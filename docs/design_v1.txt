@@ -640,6 +640,8 @@ Out of scope (unless a task explicitly reopens them):
   V1-T60 BUILT       closeOnProfitPercentageSIG (TASK 35): SanSignals.close_on_profit_percentage_sig, pips, stateless (caller tracks the peak); not wired (2026-12-02)
   V1-T61 BUILT       Strategy_10 profit guard (TASK 36): open on peak_trough_sig_v2, closeOnProfitPercentageSIG guard phase then also peak_trough exits, no loss close; profiles s10_guard*, opt-in (2026-12-02); rev 2: peak persisted to strategy_state.json, missed bars folded in on reseed
   V1-T62 FIXED       order rejections (OrderErrorEvent / ORDER_REJECTED) raised as OrderRejectedError and logged; were silent and re-sent every bar (2026-12-03)
+  V1-T65 BUILT       dataset builder (TASK 41): capp/dataset (column registry + presets, swing label y BUY/SELL/CLOSE, y_ret/mfe/mae, rotation by bar day); live capture on by default (--dataset std|off); tools/build_dataset.py offline (2026-12-03)
+  V1-T64 BUILT       IMA 5/14/30 slope + ATR-normalised angle columns (TASK 40) in regime_<day>.csv and the ML CSV; logging only; 60-day M1 bars fetched (2026-12-03)
   V1-T63 BUILT       entry MA gate (TASK 37–39 follow-up): flat BUY needs ima5 > ima14, SELL ima5 < ima14; profile s10_guard_fm, opt-in; Exits 4/5 reviewed, not built (2026-12-03)
   (2026-12-01)       working folder moved: claudeApp_v1 retired → cSanOpenAPI repo is the only root (see CLAUDE.md)
   (2026-12-02)       TASK 31 status report: docs/current_report.md (ideas TASK 26–30 + follow-ups, results, open decisions, next steps)
@@ -3586,8 +3588,77 @@ Replay (logs/bars/4_M1_2026-10-05_2026-10-21.csv, net of 0.3p + 0.70 USD):
   TASK 39 prototype. Other timeframes (prototype): M5 +29.74 vs +75.37
   (worse), M15 −16.74 vs −17.57; IMA 14 > 30 on M1 −28.91, on M15 −37.43.
   One 2-week in-sample window: confirm on the 60-day data before live use.
+60-day re-run (2026-12-03, logs/bars/4_M1_2026-10-02_2026-12-03.csv, M1):
+  s10_guard     220 trades, closed +333.28, open −55.5p  → mtm +297.26
+  s10_guard_fm  122 trades, closed +203.18, open SELL since 10-30 −355.9p
+                → mtm −22.99, maxDD −433p. NOT confirmed: one stuck trade
+                (no loss close) decides the total; see
+                docs/task40_slope_angle_review.md §7.
 Verified: --list-profiles shows it; invalid gates ((14, 5), (5, 15))
 raise ValueError; CTraderApp smoke test unchanged; replay as above.
+
+TASK V1-T64:  [BUILT 2026-12-03]  IMA slope-angle logging (TASK 40)
+
+Origin: TASKS.txt TASK 40 (slope angles of three IMAs as go / no-go
+zones); review and studies in docs/task40_slope_angle_review.md. The user
+asked for steps 1 (logging) and 2 (60-day study); step 3 (fold into the ML
+dataset) is waiting on the user.
+Spec:
+  - capp/signals/stats.py ma_slope_angles(ind, periods=(5, 14, 30),
+    span=5, shift=1) → {"ima<p>_slope": pips/bar over span bars,
+    "ima<p>_angle": degrees(atan(slope / ATR_pips))}; 1 ATR/bar = 45°.
+    NaN when a series or the ATR is unavailable. Pure, pips (user rule).
+  - TradeLogAgent._angle_row(data) adds the six columns to every
+    regime_<day>.csv row and to the --ml-capture feature row. No signal,
+    strategy or firewall reads them.
+Data: logs/bars/4_M1_2026-10-02_2026-12-03.csv (62,773 M1 bars, fetched
+read-only with replay.py --fetch --days 60 while the bot was live).
+Study result (60 days, M1/M5/M15, per session): no angle zone clears the
+1.4 p cost in both halves; stacked alignment follows through slightly
+negative on M1; possible no-go: chasing steep falls in London (rebounds on
+M5 and M15 in both halves, small samples).
+Verified: synthetic series (+2 p/bar at ATR 2 p → 45°, −1 → −26.57°,
+flat → 0°, short series → NaN); real IndData from the bar CSV; a
+TradeLogAgent regime row carries the columns; CTraderApp smoke test
+unchanged. Takes effect after a restart (the regime CSV header changes, so
+that day's rows continue in regime_<day>_1.csv).
+
+TASK V1-T65:  [BUILT 2026-12-03]  Dataset builder (TASK 41)
+
+Origin: TASKS.txt TASK 41; design, user decisions and checks in
+docs/task41_dataset_design.md (§6 = as built).
+Spec (capp/dataset/):
+  - columns.py  COLUMNS registry: name → fn(ind, ctx), read at shift 1;
+    NaN / None → empty cell (NULL). @column("name") adds one. PRESETS
+    {"std": time, symbol, o, h, l, c, v, bid, ask, ima5/14/30/60/120,
+    slopeFast/Medium/Slow, angleFast/Medium/Slow (ma_slope_angles, IMA
+    5/14/30, 5 bars, pips/bar and atan(slope/ATR) deg), atr_pips, pt_sig,
+    sig, position}. bid / ask = last live quote at the bar close.
+  - labels.py   SwingLabeler(swing_pips=10, k_atr=None, horizon=30):
+    ZigZag on closes; pivot confirmed when the close moves the threshold
+    back from the leg extreme; bars P_j+1 … P_j+1−1 = leg side (BUY /
+    SELL), P_j+1 = CLOSE, next leg from the following bar; "" before the
+    first pivot and for an unfinished leg at a flush. y_ret = close[t+H] −
+    close[t] pips; mfe / mae (highs / lows) in the y side on BUY / SELL
+    rows. A row is released when its y is final and H bars have passed.
+  - writer.py   DatasetWriter: rotation by BAR time (day default), new
+    <name>_<n>.csv on a header change, <file>.meta.json (columns, label).
+  - builder.py  DatasetConfig(preset="std"|"off", out_dir="logs/datasets",
+    rotation, swing_pips, swing_k_atr, horizon, columns) and
+    DatasetBuilder.on_bar(ind, symbol_id, symbol, **ctx): dedupe by
+    (symbol, bar time); a gap > 1.5 bars flushes the symbol's labeller;
+    close() flushes all.
+Wiring: CTraderApp(dataset=DatasetConfig) — on_bar in _finish_signal_cycle
+for execute=True cycles (never the history seed), position = side before
+this bar's order; flushed on reactor shutdown. main.py --dataset std|off,
+env CTRADER_DATASET, default std (on). CTraderApp without a config = off.
+Offline: tools/build_dataset.py <bars.csv> [--resample N] [--no-signals]
+→ logs/datasets/offline/ (bid / ask / sig / position empty).
+Verified: synthetic zigzag (0→15→3→25 p) labels BUY…CLOSE / SELL…CLOSE /
+BUY…CLOSE with an empty first pivot and unfinished leg; offline build of
+2026-10-07..21: 15,194 rows, 186 swing trades, entry→CLOSE move median
+16.2 p (min 5.4), angles never empty after warm-up; CTraderApp smoke test
+unchanged; main.py --help lists --dataset. Takes effect after a restart.
 ================================================================================
 10. TASK STATUS BOARD (update as work lands)
 ================================================================================
@@ -3701,6 +3772,10 @@ raise ValueError; CTraderApp smoke test unchanged; replay as above.
                                s10_guard / 3 / 10; live default unchanged
   V1-T62   B       FIXED       silent order rejections: OrderRejectedError +
                                ❌ log lines
+  V1-T65   B       BUILT       dataset builder (TASK 41): logs/datasets/
+                               std_<day>.csv, swing-labelled; capture only
+  V1-T64   B       BUILT       IMA slope-angle logging (TASK 40); study in
+                               docs/task40_slope_angle_review.md
   V1-T63   B       BUILT       entry MA gate (fast > mid IMA) for flat
                                entries; profile s10_guard_fm (M1), opt-in;
                                live default unchanged

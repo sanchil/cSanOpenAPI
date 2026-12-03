@@ -32,6 +32,7 @@ from capp.strategies import (DEFAULT_PROFILE, CStrategies, ProfitTrail, Strategy
 from capp.strategies.firewall import spread_pips_of
 from capp.signals.stats import resolve_pip
 from capp.tradelog import TradeLogAgent, TradeLogConfig
+from capp.dataset import DatasetBuilder, DatasetConfig
 from capp.tick_volume import (TICK_FIELDS, TickPressure, TickVolumeSnapshot, tick_volume_fields,
                               tick_volume_snapshot)
 from capp.utils import PositionPnL, SanUtils
@@ -81,6 +82,7 @@ class CTraderApp:
         firewall_policy: Optional[str] = None,
         firewall_volume_policy: Optional[str] = None,
         profile: Union[str, StrategyProfile, None] = None,
+        dataset: Optional[DatasetConfig] = None,
     ):
         self.api = CTraderOpenAPI(config)
         self.api.on_ready = self.on_init
@@ -176,6 +178,9 @@ class CTraderApp:
         if self.trade_log.enabled:
             self.executor.on_action = self.trade_log.log_execution
             self.trade_log.name_of = lambda sid: self.symbol_map.get(sid, f"ID_{sid}")
+
+        # TASK 41 / V1-T65: per-bar dataset rows (features + swing label y); None / "off" = no capture
+        self.dataset = DatasetBuilder(dataset) if dataset is not None and dataset.enabled else None
 
         self.on_bar_handlers = []
 
@@ -1078,11 +1083,12 @@ class CTraderApp:
         # V1-T57: spread for the strategy's firewall (live quote; unknown on seed)
         data.spread_pips = (spread_pips_of(self.quotes.get(sid), float(data.pip_size or 0.0))
                             if execute else float("nan"))
+        pos_before = self.executor.position_side(sid)
         trade_sig = self.strategies.evaluate(
             data,
             total_trade_profits=total_trade_profits,
             strategy=self.strategies.active,
-            position_side=self.executor.position_side(sid),
+            position_side=pos_before,
             entry_price=self._entry_price(sid),
         )
         t_sig = self.strategies.last_t_sig
@@ -1121,6 +1127,14 @@ class CTraderApp:
             self.executor.handle_signal(sid, trade_sig)
             self._sync_position_state(data, sid, trade_sig)
             self._s10_save_state()                         # V1-T61: persist the peak
+
+        if execute and self.dataset is not None:          # live bars only (seed bars: execute=False)
+            try:
+                self.dataset.on_bar(data, sid, self.symbol_map.get(sid, f"ID_{sid}"),
+                                    quote=self.quotes.get(sid), t_sig=t_sig, sig=trade_sig,
+                                    position=pos_before)
+            except Exception as e:  # noqa: BLE001 — data capture must never stop trading
+                print(f"⚠️  dataset row failed for {sid}: {e}")
 
         if log_bar:
             self._log_cycle_result(data, sid, trade_sig, total_trade_profits, log_tag)
@@ -1309,4 +1323,6 @@ class CTraderApp:
 
         # Flush the trade log's period summary on Ctrl-C / reactor stop
         reactor.addSystemEventTrigger("before", "shutdown", self.trade_log.close)
+        if self.dataset is not None:                      # TASK 41: write pending rows (unknown y → "")
+            reactor.addSystemEventTrigger("before", "shutdown", self.dataset.close)
         self.api.run()

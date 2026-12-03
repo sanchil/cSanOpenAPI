@@ -13,7 +13,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 The goal is to port the **live execution path** of an MQ4 trading EA (and its partial C# cBot port) to Python on the **cTrader Open API**. Port the behavior, not every line. MQ4 has a lot of unused code, and only the path that starts at `HSIG::initSIG` matters. Since TASK 21 the live strategy (Strategy_8) is an intentional non-MQ4 design. Strategy_6 remains the MQ4-parity baseline.
 
-- **`docs/TASKS.txt`:** the user's numbered task list (TASK 1 … TASK 39 so far). Requests like "execute TASK N" refer to it. Task inputs live in `docs/inputs/`; trade screenshots and logs live in `logs/`.
+- **`docs/TASKS.txt`:** the user's numbered task list (TASK 1 … TASK 41 so far). Requests like "execute TASK N" refer to it. Task inputs live in `docs/inputs/`; trade screenshots and logs live in `logs/`.
 - **The app:** this folder. Its internal name is "grokApp_v6". The trade label is `cSanOpenAPI` (set by `CTraderApp`, overriding `OrderExecutor`'s own default `GrokApp`).
 - **MQ4 reference:** `code_references/mq4/code_base_v98.txt` (~18k lines; also `~/spaces/cTrader/code_base/mq4_code_base_v98.txt`). This is the original source and the reference for behavior. Useful anchors: `class SanStrategies`, `class SanSignals`, `class HSIG`, `HSIG::initSIG`, `class MarketMetrics`, `class Stats` (`slopeVal`, `computeStencilKinematics`), `class SanUtils` (`getTotalTradeProfits`), `class CircularBuffer`. Use grep; the file is too large to read whole.
 - **C# reference:** `code_references/cBot/` (`PhyBot.cs`, `CSignal.cs`, `CStrategies.cs`, `CStats.cs`, `CTypes.cs`, `PhysicsEngine.cs`). The concatenated version is `~/spaces/cTrader/code_base/cb_v1_v2.txt`.
@@ -42,12 +42,14 @@ The reference sources are read-only.
 ├── CLAUDE.md                              # this file (setup, run, structure)
 ├── docs/
 │   ├── design_v1.txt                      # authoritative blueprint (spec, gaps, tasks, status board)
-│   ├── TASKS.txt                          # user's task list (TASK 1 … 39)
+│   ├── TASKS.txt                          # user's task list (TASK 1 … 41)
 │   ├── current_report.md                  # TASK 31 status report: ideas, replay results, open decisions, next steps (2026-12-02)
 │   ├── task34_exit_review.md              # TASK 34: Exit 1 (loss-gated CLOSE) / Exit 2 (trend-gated CLOSE) replay evaluation + implementation options
 │   ├── task37_exit_review.md              # TASK 37: Exit 4 (close past slow EMA + fast/mid EMA slope condition) review + replay; not implemented
 │   ├── task38_exit_review.md              # TASK 38: Exit 5 (close past slow SMMA + flat fast/mid slope zones) loss-cover review + replay; not implemented
 │   ├── task39_exit_review.md              # TASK 39: flat-zone entry gate (no entry while the Exit 5 close is on) review + replay; not implemented
+│   ├── task40_slope_angle_review.md       # TASK 40: IMA 5/14/30 slope angles (ATR-normalised) as go / no-go zones; study, no stable zone; features for the ML dataset
+│   ├── task41_dataset_design.md           # TASK 41: dataset builder design, user decisions, as-built (V1-T65) and checks
 │   ├── metrics_math_review.md             # TASK 32: MQ4 metrics / math → Python table (ported, import, library, drop), MQ4 defects
 │   ├── inputs/                            # task inputs, all git-ignored (own .gitignore): screenshots, TASK 27 draft,
 │   │                                      #   statement.html, resumes
@@ -70,16 +72,18 @@ The reference sources are read-only.
 │   │                                      #   firewall.py (MarketFirewall: spread → regime TRADE / NOTRADE, V1-T55),
 │   │                                      #   profiles.py (StrategyProfile registry: strategy + exit + firewall, V1-T57)
 │   ├── tradelog/                          #   agent.py (TradeLogAgent), journal.py (TradeJournal), ml.py (feature CSV)
+│   ├── dataset/                           #   TASK 41 / V1-T65: columns.py (registry + presets), labels.py (SwingLabeler: y),
+│   │                                      #   writer.py (rotation by bar day), builder.py (DatasetBuilder, DatasetConfig)
 │   ├── physics/                           #   metrics.py (MarketMetrics, find_extrema, cov-det, V1-T58/T59 metrics), math.py (det, acf, pacf)
 │   ├── tick_volume.py                     #   tick-volume metrics: RVOL, TodRVOL, CLV pressure, VPA, quote pressure (V1-T50..T52; read by the regime "activity" lens, V1-T56)
 │   └── utils.py                           #   SanUtils (pure math)
-├── tools/                                 # offline: replay.py (variant replay, --resample, --fetch, --regime-er), signal_eval.py,
+├── tools/                                 # offline: replay.py (variant replay, --resample, --fetch, --regime-er), signal_eval.py, build_dataset.py,
 │                                          #   tick_volume_eval.py, regime_eval.py
 ├── deploy/                                # ctrader-bot.service (systemd), healthcheck.py, requirements.docker.txt
 ├── Dockerfile, compose.yaml, .dockerignore   # container (V1-T43); compose maps data/logs, data/state
 ├── code_references/                       # read-only copies: mq4/code_base_v98.txt, cBot/*.cs (+ .csproj)
 ├── logs/                                  # runtime output (UTC, git-ignored): trade_<day>.log, trades_<day>.csv, tickvol_<day>.csv, regime_<day>.csv,
-│                                          #   ml/ (if --ml-capture), bars/<sym>_M1_<from>_<to>.csv (replay data), ctrader_*.png, report_*.md
+│                                          #   datasets/std_<day>.csv (+ .meta.json; TASK 41, on by default), ml/ (if --ml-capture), bars/<sym>_M1_<from>_<to>.csv (replay data; 60-day file 4_M1_2026-10-02_2026-12-03.csv), ctrader_*.png, report_*.md
 ├── AGENTS.md, design.txt                  # agent conventions; historical task log (TASK 1–11)
 ├── .env                                   # credentials; never print (.ctrader_tokens.json appears here after a token refresh)
 ├── strategy_state.json                    # Strategy_10 open-position peaks (runtime, git-ignored; only with --profile s10_guard*)
@@ -109,7 +113,7 @@ Around it (not part of the repo):
   - the as-built architecture (§1; §1.0 and §1.2 point to this file)
   - the signal specs (§1.7, including the exact `peak_trough_sig_v2` and swing algorithms) and the strategies (§1.8)
   - the gaps (G1–G25) and the invariants (I1–I10)
-  - the task specs `V1-T01..T63` (§9; V1-T63 entry MA gate built as opt-in profile `s10_guard_fm` (ima5 > ima14 for BUY); V1-T62 silent order rejections fixed; V1-T61 Strategy_10 profit guard is built as opt-in profiles `s10_guard*`; V1-T60 closeOnProfitPercentageSIG is built in the signal layer, used by Strategy_10; V1-T59 PACF metric is built, not wired; V1-T58 MQ4 metrics/math import is built, not wired; V1-T57 strategy profiles are built, default profile `s8_candle` = unchanged live behaviour; V1-T54 market regime panel is built and logged, gate off; V1-T55 market firewall is built, default off; V1-T56 tick-volume "activity" lens + firewall volume stage is built, volume stage off by default) with a status board (§10)
+  - the task specs `V1-T01..T65` (§9; V1-T65 dataset builder `capp/dataset/` (swing-labelled rows → `logs/datasets/`, live capture on by default); V1-T64 IMA 5/14/30 slope-angle columns logged in the regime / ML CSVs; V1-T63 entry MA gate built as opt-in profile `s10_guard_fm` (ima5 > ima14 for BUY); V1-T62 silent order rejections fixed; V1-T61 Strategy_10 profit guard is built as opt-in profiles `s10_guard*`; V1-T60 closeOnProfitPercentageSIG is built in the signal layer, used by Strategy_10; V1-T59 PACF metric is built, not wired; V1-T58 MQ4 metrics/math import is built, not wired; V1-T57 strategy profiles are built, default profile `s8_candle` = unchanged live behaviour; V1-T54 market regime panel is built and logged, gate off; V1-T55 market firewall is built, default off; V1-T56 tick-volume "activity" lens + firewall volume stage is built, volume stage off by default) with a status board (§10)
   - the "definition of done"
 
   When a task lands, add or update its §9 entry, the §2 registry line and the §10 status line.
@@ -239,6 +243,7 @@ pip install -r deploy/requirements.docker.txt
 | `CTRADER_DRY_RUN` | no | off | `1` = simulated orders (same as `--dry-run`) |
 | `CTRADER_LOG_LEVEL` | no | `signals` | `off` / `bar` / `signals` / `debug` (same as `--log-level`) |
 | `CTRADER_ML_CAPTURE` | no | off | `1` = per-bar feature CSV (same as `--ml-capture`) |
+| `CTRADER_DATASET` | no | `std` | dataset capture (V1-T65): preset name or `off` (same as `--dataset`); rows with swing label `y` → `logs/datasets/<preset>_<day>.csv` |
 | `CTRADER_PROFILE` | no | `s8_candle` | strategy profile (V1-T57): strategy, signal mode, exit rule, firewall and trail in one name (same as `--profile`; list with `python main.py --list-profiles`) |
 | `CTRADER_PT_MODE` | no | profile's | Strategy_8 signal: `candle` / `swing` / `structure` / `peaks` |
 | `CTRADER_PROFIT_TRAIL` | no | profile's | `1` = ProfitTrail over Strategy_8 |
@@ -324,7 +329,8 @@ Healthy startup:
   - `Total Trade Profits: … Active Strategy: 8`
   - `Signals [USDJPY] Strategy_8 (active): … | Peak/Trough: … | Peak/Trough alt: …`
   - plus `EXEC` / `FILL` / `TRADE` lines when it trades
-  - and one row each in `logs/tickvol_<day>.csv` and `logs/regime_<day>.csv`
+  - and one row each in `logs/tickvol_<day>.csv` and `logs/regime_<day>.csv` (the regime row ends with `ima5/14/30_slope` and `_angle`, V1-T64)
+  - dataset rows in `logs/datasets/std_<day>.csv` (V1-T65) arrive late: a row is written once its swing label is known (minutes to hours); the console shows `Dataset: std → logs/datasets/` at startup
 - **In dry-run:** orders are simulated (`[EXEC] … (dry_run)`), the startup reconcile is skipped and average PnL is 0.
 
 Container and VPS setup: see §7 below.
@@ -413,6 +419,7 @@ python main.py                          # live trading app (connects to cTrader 
 python main.py --dry-run                # orders simulated (or CTRADER_DRY_RUN=1 in env/.env)
 python main.py --log-level debug        # off | bar | signals (default) | debug (debug also logs every T_SIG field, e.g. pt2_data scores)
 python main.py --ml-capture             # per-bar feature rows → logs/ml/features_<day>.csv
+python main.py --dataset off            # TASK 41 dataset capture: std (default) | off (env CTRADER_DATASET) → logs/datasets/std_<day>.csv
 python main.py --profile s8_candle_sloping   # V1-T57 strategy profile (default s8_candle; env CTRADER_PROFILE); --list-profiles
 python main.py --pt-mode swing          # override: Strategy_8 signal: candle (default) | swing | structure | peaks  (env CTRADER_PT_MODE)
 python main.py --profit-trail           # ATR ProfitTrail over Strategy_8 (default off; env CTRADER_PROFIT_TRAIL=1)
@@ -425,6 +432,7 @@ python tools/replay.py logs/bars/4_M1_2026-10-05_2026-10-21.csv                 
 python tools/replay.py logs/bars/4_M1_*.csv --resample 5 --warm 600                       # M5 built from M1 (M15: --resample 15 --warm 520)
 python tools/replay.py logs/bars/*.csv --window 2026-10-20T01:00 2026-10-20T05:30         # mark-to-market detail for a window
 python tools/replay.py --fetch --symbol 4 --days 60                                       # read-only M1 download; connects with the live token, so ask first
+python tools/build_dataset.py logs/bars/4_M1_2026-10-02_2026-12-03.csv [--resample 5] [--no-signals]   # offline dataset (V1-T65) → logs/datasets/offline/
 python tools/signal_eval.py ...                                                            # forward-return evaluation of logged signals (V1-T37)
 python tools/tick_volume_eval.py logs/tickvol_*.csv                                      # rank tick-volume metrics: activity vs direction (V1-T51)
 python tools/regime_eval.py logs/bars/4_M1_*.csv [--resample 5 --warm 600] [--regime-er 0.25 0.25]  # rank regime lenses / policies (V1-T54)

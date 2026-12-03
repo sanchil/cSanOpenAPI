@@ -42,6 +42,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 from csys.ctypes import DTYPE, IndData, SIG, T_SIG
 
 from capp.signals.regime import regime_fields, regime_line
+from capp.signals.stats import ma_slope_angles
 from capp.strategies.firewall import FirewallDecision, MarketFirewall
 from capp.tradelog.journal import TradeJournal
 from capp.tradelog.ml import MLRecorder
@@ -464,7 +465,8 @@ class TradeLogAgent:
                 avg_pnl=avg_pnl, position_side=position_side, outputs=outputs,
                 extra={**(tick_volume or {}),
                        **{f"rg_{k}": v for k, v in self._regime_row(t_sig).items()},
-                       **MarketFirewall.fields(firewall)},
+                       **MarketFirewall.fields(firewall),
+                       **self._angle_row(data)},
             )
 
     def _firewall_shadow(self, sid: int, active: int, d: FirewallDecision,
@@ -478,6 +480,14 @@ class TradeLogAgent:
         pos = self.book.positions.get((sid, name))
         return {name: MarketFirewall.apply(raw_sig, (d.would, d.would_reason),
                                            pos.side if pos is not None else SIG.NOSIG)}
+
+    @staticmethod
+    def _angle_row(data: IndData) -> Dict[str, Any]:
+        """IMA 5/14/30 slopes (pips/bar) and ATR-normalised angles (TASK 40)."""
+        try:
+            return ma_slope_angles(data)
+        except Exception:  # noqa: BLE001 — logging must never stop trading
+            return {}
 
     @staticmethod
     def _regime_row(t_sig: Optional[T_SIG]) -> Dict[str, Any]:
@@ -501,6 +511,7 @@ class TradeLogAgent:
         }
         row.update(MarketFirewall.fields(firewall))     # V1-T55 fw_* / spread_* columns
         row.update(regime_fields(mr))
+        row.update(self._angle_row(data))               # TASK 40 ima*_slope / ima*_angle
         try:
             self.regime_rec.write(row)
         except Exception as e:  # logging must never stop trading

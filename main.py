@@ -26,6 +26,7 @@ import sys
 from capp.signals.regime import FIREWALL_POLICIES, FW_VOLUME_POLICIES
 from capp.strategies import DEFAULT_PROFILE, PROFILES, get_profile, with_overrides
 from capp.strategies.firewall import MODES as FIREWALL_MODES, normalize_mode
+from capp.dataset import PRESETS as DATASET_PRESETS, DatasetConfig
 from capp.tradelog import LEVELS, TradeLogConfig
 
 
@@ -94,6 +95,12 @@ if __name__ == "__main__":
         default=None,
         help="override: firewall volume-stage policy (env CTRADER_FIREWALL_VOLUME_POLICY)",
     )
+    parser.add_argument(
+        "--dataset",
+        choices=("off", *DATASET_PRESETS),
+        default=None,
+        help="TASK 41 dataset capture: preset or off (default std; env CTRADER_DATASET) → logs/datasets/",
+    )
     args = parser.parse_args()
 
     if args.list_profiles:
@@ -146,7 +153,12 @@ if __name__ == "__main__":
         level=args.log_level,
         ml_capture=args.ml_capture or _env_flag("CTRADER_ML_CAPTURE"),
     )
-    app = CTraderApp(config, dry_run=dry_run, trade_log=trade_log, profile=profile)
+    ds = (args.dataset or _env("CTRADER_DATASET") or "std").lower()
+    if ds != "off" and ds not in DATASET_PRESETS:
+        parser.error(f"CTRADER_DATASET must be off or one of {sorted(DATASET_PRESETS)}")
+    print(f"   Dataset: {ds}" + (" → logs/datasets/ (swing 10p, H=30)" if ds != "off" else ""))
+    app = CTraderApp(config, dry_run=dry_run, trade_log=trade_log, profile=profile,
+                     dataset=DatasetConfig(preset=ds))
     app.run()
     # Non-zero on an unrecoverable session error so a supervisor
     # (deploy/ctrader-bot.service, Restart=always) restarts us (V1-T42)

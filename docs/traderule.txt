@@ -18,5 +18,8 @@ For noisy market it is
 
 For larger time frames
  - Mathematical models can get you better results. Simple ema based tools can also get you back fairly decent results
-  
+
+
+Simplicity is better and preferable. More simpler a signal is truer is its behavior. A signal layered by many complex inputs may result in 
+unreliable or hard to control and shape outputs.  
    

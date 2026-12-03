@@ -965,6 +965,55 @@ IF the slopes of fast IMA (SMMA) and slow IMA are in no trade zones then it is a
 Never place a trade if the CLOSE signal is on. In fact before placing a trade the CLOSE signal must be in NOSIG
 condition. Will that improve Exit 5 ? Please review and evaluate.
 
+TASK 40:
+
+Trade theory: 
+Let's take the slopes of ima 5, ima14 and ima30 o9r any such three sets of imas 
+and plot the slopes as unit vectors in standard positions within a circle. 
+All the three vibrate at different frequencies around a mean as a sinusoidal. 
+For example the ima5 may be vibrating around a mean of 45 degrees 
+and ima15 around 30 degrees and ima30 around a mean of 20 degrees. These vibrations may have important 
+information as FFT or Hilbert transforms. 
+
+For now we can keep the study simple and from am ML dataset perspective.
+
+Refer to ctrader_10.png and the ima lines. Pinning optimal buy sell trades on this chart we may record 
+the slopes. These slopes tell us at what precise angles of slopes of ima fast,medium and slow was a trade picked 
+up and what precise slopes was it sold. So then plotting a list of three slope values we know when a buy sell or 
+close occurs. This depends on the fx pair and time frame and time of the day. Ofcourse there is no guarantee 
+that the same slope values can result in similar trade but it is a way of summarizing a learnable sentiment of
+market and view it probablistically which a model may then learn better.
+
+Even if we leave out the ML aspect. The slope values can identify an common zones for taking trades and avoiding pitfalls.
+
+It is second aspect that I am interested in building. Angles of fast,medium and slow imas which may be a potential go zone 
+and some others which may be no go zones. Trade volume can be an interesting put later as a unit vector. 
+
+Please evaluate the idea and let me know ...
+
+TASK 41:
+
+Add a dataset builder module to build datasets as csv files. set of columns and and a Y column with result.
+Build them so that they may rotate once each period. The common default being a day.
+
+Easy way to switch the data capture on and off
+
+The datasetbuilder should be able to build and a dataset config object tells which columns to add.
+Inddata holds all the information from which derived/calculated columns can be generated
+
+the std columns
+time,o,h,l,c,v,spread,ima5,ima14,ima30,ima60,ima120,slopeFast,slopeMedium,slopeSlow,angleFast,angleMedium,angleSlow,y
+
+Architecturally I suppose we can have a DataSetGenerator as common base model to write and rotate files
+and have a separate customer builder DataSetBuilder to each specific type of feature vector capture because each column may need its own calculation.
+Like for instance the slope. It would be nice if the DataSetBuilder is able to use existing libraries and resusable 
+functions to calculate the column values, like for instance slope and angles. However it is also free to create custom functions for use cases.
+
+The above architecture is merely a suggestion and a guideline. If there is a better one then feel free to make use it.
+
+Think it out carefully and evaluate and share findings before pulling the trigger to write it out.
+
+
 
 
 

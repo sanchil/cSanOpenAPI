@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
-from typing import Union
+from typing import Any, Dict, Union
 
 import numpy as np
 
@@ -51,6 +51,38 @@ def resolve_pip(pip_size: float = 0.0, point: float = 0.0) -> float:
     if point and point > 0:
         return float(point)
     return DEFAULT_PIP
+
+
+# TASK 40: slope angles of three IMAs (logging / dataset features only)
+ANGLE_PERIODS = (5, 14, 30)
+ANGLE_SPAN = 5                 # bars
+
+
+def ma_slope_angles(ind: Any, periods: Sequence[int] = ANGLE_PERIODS, span: int = ANGLE_SPAN,
+                    shift: int = 1) -> Dict[str, float]:
+    """Slope of each ``ind.ima<p>`` over ``span`` bars at ``shift`` in pips
+    per bar, and its ATR-normalised angle in degrees:
+    angle = atan(slope_pips_per_bar / ATR_pips), so 1 ATR per bar = 45°.
+    Keys ``ima<p>_slope`` and ``ima<p>_angle``; NaN when the series or the
+    ATR is unavailable. Pure; reads only the closed bars (TASK 40)."""
+    out: Dict[str, float] = {}
+    pip = resolve_pip(getattr(ind, "pip_size", 0.0), getattr(ind, "point", 0.0))
+    try:
+        atr_p = float(mql_at(ind.atr, shift)) / pip
+    except (IndexError, TypeError, ValueError, AttributeError):
+        atr_p = math.nan
+    for p in periods:
+        slope = math.nan
+        try:
+            s = getattr(ind, f"ima{int(p)}")
+            slope = (float(mql_at(s, shift)) - float(mql_at(s, shift + span))) / span / pip
+        except (IndexError, TypeError, ValueError, AttributeError):
+            pass
+        ang = (math.degrees(math.atan(slope / atr_p))
+               if slope == slope and atr_p == atr_p and atr_p > 0 else math.nan)
+        out[f"ima{int(p)}_slope"] = slope
+        out[f"ima{int(p)}_angle"] = ang
+    return out
 
 
 def slope_val(
