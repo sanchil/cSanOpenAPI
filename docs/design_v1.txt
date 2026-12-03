@@ -639,6 +639,7 @@ Out of scope (unless a task explicitly reopens them):
   V1-T59 BUILT       PACF metric (TASK 33): math.pacf + metrics.return_pacf (PacfProfile, pips, 95 % band); rev 2: acf / pacf on statsmodels; not wired (2026-12-02)
   V1-T60 BUILT       closeOnProfitPercentageSIG (TASK 35): SanSignals.close_on_profit_percentage_sig, pips, stateless (caller tracks the peak); not wired (2026-12-02)
   V1-T61 BUILT       Strategy_10 profit guard (TASK 36): open on peak_trough_sig_v2, closeOnProfitPercentageSIG guard phase then also peak_trough exits, no loss close; profiles s10_guard*, opt-in (2026-12-02); rev 2: peak persisted to strategy_state.json, missed bars folded in on reseed
+  V1-T62 FIXED       order rejections (OrderErrorEvent / ORDER_REJECTED) raised as OrderRejectedError and logged; were silent and re-sent every bar (2026-12-03)
   (2026-12-01)       working folder moved: claudeApp_v1 retired → cSanOpenAPI repo is the only root (see CLAUDE.md)
   (2026-12-02)       TASK 31 status report: docs/current_report.md (ideas TASK 26–30 + follow-ups, results, open decisions, next steps)
 
@@ -3529,6 +3530,34 @@ Rev 2 (2026-12-02, persistence and reseed; user request):
 Open: guard / retention defaults; whether to add a loss cover on M5+ (user
 philosophy: none on M1, cover on higher timeframes).
 
+TASK V1-T62:  [FIXED 2026-12-03]  Order rejections were silent (live bug)
+
+Symptom (live, 2026-12-02 15:31 → 2026-12-03): EXEC "open SELL/BUY" almost
+every minute, no FILL, no trades CSV, nothing on the cTrader web UI; last
+fill 2026-12-02 06:00 (pos 156213451, closed 06:11).
+Cause: a rejected ProtoOANewOrderReq is answered with ProtoOAOrderErrorEvent
+(2132) or a ProtoOAExecutionEvent with executionType ORDER_REJECTED. Only
+ProtoOAErrorRes raised ApiError (V1-T42), so the rejection reached
+OrderExecutor._open's success path: an optimistic position, wiped by the
+next reconcile, then the same order again; the reason was never logged.
+Fix (csys/ctrader_api/client.py, capp/tradelog/agent.py):
+  - OrderRejectedError(ApiError): _extract_or_raise raises it for both
+    replies (code + description), so open / close errbacks run:
+    OrderExecutor result "error", detail "open failed: <code> <desc>", no
+    optimistic position.
+  - CTraderOpenAPI._on_message logs every rejection via on_status (also an
+    async one after ORDER_ACCEPTED): "❌ Order rejected by server: <code>
+    <desc> (order=…, position=…)"; the message is still forwarded.
+  - TradeLogAgent.log_execution writes errors as WARNING
+    "❌ EXEC [USDJPY] error BUY — open failed: …".
+  Execution policy unchanged: a rejected entry is retried on the next bar
+  that signals it (one logged error per attempt).
+Verified: synthetic OrderErrorEvent / ORDER_REJECTED raise with the code;
+ORDER_ACCEPTED passes; _on_message logs and forwards; OrderExecutor with a
+rejecting API → action "error", no position. Smoke test unchanged. Takes
+effect after a restart; the rejection reason for the live account is then
+in trade_<day>.log.
+
 ================================================================================
 10. TASK STATUS BOARD (update as work lands)
 ================================================================================
@@ -3640,6 +3669,8 @@ philosophy: none on M1, cover on higher timeframes).
                                SanSignals, pips; not wired
   V1-T61   B       BUILT       Strategy_10 profit guard (TASK 36); profiles
                                s10_guard / 3 / 10; live default unchanged
+  V1-T62   B       FIXED       silent order rejections: OrderRejectedError +
+                               ❌ log lines
 
 Legacy design.txt tasks T1–T11: COMPLETE (or LEARNING-only for T5–T6).
 

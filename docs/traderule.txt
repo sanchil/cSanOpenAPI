@@ -1,0 +1,22 @@
+Two types of markets, noisy and quiet stable based on timeframes alone.
+ - Time frames from m1 to m15  and even m30 can be considered to be as noisy markets
+ - Tiem frames from m30, h1 onwards are stabler and quieter markets
+
+mathematical models based signals alone give excellent enttries. from simplest to model to complex ones are failry good with entries. 
+exits are tricky always and more so depending on the time frames. 
+
+For noisy market it is 
+ - Advisable to use separate signals for entry and exits. 
+ - Be quick to capture profits and returns
+ - Use separate entry and exit signals. Because because the  logic which got you into the market at a specific level
+   also triggers an exit at the same exit level. So even if the trade moves into profit it will not capture the
+   profit and wait till all of it disappears and very likly it will close on a loss. Whic is why use separate entry and exit logic. 
+   It may be combined into one function as well but entry exit logics must be different for noisy markets.
+ - Noisy markets tend to zigzag and are usually flat for most of the time. So two important ways to play in this market are
+   - Add a profit capture
+   - Switch off the bottom end loss protetion cover. Close manually for better results
+
+For larger time frames
+ - Mathematical models can get you better results. Simple ema based tools can also get you back fairly decent results
+  
+   

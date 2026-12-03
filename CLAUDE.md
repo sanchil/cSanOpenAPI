@@ -106,7 +106,7 @@ Around it (not part of the repo):
   - the as-built architecture (§1; §1.0 and §1.2 point to this file)
   - the signal specs (§1.7, including the exact `peak_trough_sig_v2` and swing algorithms) and the strategies (§1.8)
   - the gaps (G1–G25) and the invariants (I1–I10)
-  - the task specs `V1-T01..T61` (§9; V1-T61 Strategy_10 profit guard is built as opt-in profiles `s10_guard*`; V1-T60 closeOnProfitPercentageSIG is built in the signal layer, used by Strategy_10; V1-T59 PACF metric is built, not wired; V1-T58 MQ4 metrics/math import is built, not wired; V1-T57 strategy profiles are built, default profile `s8_candle` = unchanged live behaviour; V1-T54 market regime panel is built and logged, gate off; V1-T55 market firewall is built, default off; V1-T56 tick-volume "activity" lens + firewall volume stage is built, volume stage off by default) with a status board (§10)
+  - the task specs `V1-T01..T62` (§9; V1-T62 silent order rejections fixed; V1-T61 Strategy_10 profit guard is built as opt-in profiles `s10_guard*`; V1-T60 closeOnProfitPercentageSIG is built in the signal layer, used by Strategy_10; V1-T59 PACF metric is built, not wired; V1-T58 MQ4 metrics/math import is built, not wired; V1-T57 strategy profiles are built, default profile `s8_candle` = unchanged live behaviour; V1-T54 market regime panel is built and logged, gate off; V1-T55 market firewall is built, default off; V1-T56 tick-volume "activity" lens + firewall volume stage is built, volume stage off by default) with a status board (§10)
   - the "definition of done"
 
   When a task lands, add or update its §9 entry, the §2 registry line and the §10 status line.
@@ -331,6 +331,7 @@ Container and VPS setup: see §7 below.
 - **`❌ Auth failed before ready` / Open API error at startup:** bad client id/secret, an expired token with no refresh token, or an account/host mismatch. Auth failures before the first ready session are fatal and exit with code 1. Later ones retry and become fatal after 5 in a row (`MAX_AUTH_FAILURES`).
 - **`Dropping connection: host sleep / stall detected` or `no inbound data`:** expected after sleep or network drops. The app reconnects, re-authenticates, reseeds and reconciles by itself (V1-T42). Trading pauses until `Session N ready`.
 - **Far fewer than 2000 history bars (Monday morning):** the seed window spans the weekend gap, so long MAs have less warm-up (G16).
+- **`EXEC … open` every bar but no `FILL`, nothing on the cTrader web UI:** the server is rejecting the orders. Since V1-T62 the log shows `❌ Order rejected by server: <code> <description>` and `❌ EXEC [USDJPY] error …`. Check the account in cTrader (active, balance / free margin, trading allowed, market open) and try one manual order.
 - **No `New bar closed` lines:** the market is closed, or the live trendbar subscribe failed (look for `❌`).
 - **Existing positions not managed:** they were opened under another label (legacy `GrokApp`). Only `cSanOpenAPI` is reconciled (G21).
 

@@ -595,10 +595,15 @@ class TradeLogAgent:
         self._check_rollover()
         sid = getattr(result, "symbol_id", 0)
         detail = getattr(result, "detail", "")
-        self.logger.info(
-            "EXEC [%s] %s %s — %s", self._sym(sid), result.action,
-            _name(getattr(result, "signal", "")), detail,
-        )
+        if result.action == "error":      # e.g. an order rejected by the server
+            self.logger.warning(
+                "❌ EXEC [%s] error %s — %s", self._sym(sid), _name(getattr(result, "signal", "")), detail,
+            )
+        else:
+            self.logger.info(
+                "EXEC [%s] %s %s — %s", self._sym(sid), result.action,
+                _name(getattr(result, "signal", "")), detail,
+            )
         # Dry run: no broker deal will arrive — fill at the decision quote
         if self.journal is not None and "[dry_run]" in detail and result.action in ("open", "close"):
             pos = getattr(result, "position", None)

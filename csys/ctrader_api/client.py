@@ -52,6 +52,8 @@ from ctrader_open_api.messages.OpenApiMessages_pb2 import (
     ProtoOAClosePositionReq,
     ProtoOADealOffsetListReq,
     ProtoOAErrorRes,
+    ProtoOAExecutionEvent,
+    ProtoOAOrderErrorEvent,
     ProtoOAGetAccountListByAccessTokenReq,
     ProtoOAGetPositionUnrealizedPnLReq,
     ProtoOAGetTickDataReq,
@@ -76,6 +78,7 @@ from ctrader_open_api.messages.OpenApiMessages_pb2 import (
     ProtoOAVersionReq,
 )
 from ctrader_open_api.messages.OpenApiModelMessages_pb2 import (
+    ProtoOAExecutionType,
     ProtoOAOrderType,
     ProtoOAQuoteType,
     ProtoOATradeSide,
@@ -116,6 +119,13 @@ class ApiError(RuntimeError):
     def __init__(self, code: str, description: str = "") -> None:
         super().__init__(f"{code} {description}".rstrip())
         self.code = code
+
+
+class OrderRejectedError(ApiError):
+    """An order request answered with ProtoOAOrderErrorEvent or an
+    ORDER_REJECTED execution event. Before this was raised the reply counted
+    as success: OrderExecutor assumed a position, the next reconcile found
+    none and the same order went out every bar without a logged reason."""
 
 
 class AuthError(RuntimeError):
@@ -927,6 +937,14 @@ class CTraderOpenAPI:
             self._drop_connection("account disconnected by server")
             return
 
+        if payload_type in _ORDER_REJECT_PAYLOADS:
+            res = Protobuf.extract(message)
+            rej = _order_rejection(payload_type, res)
+            if rej is not None:      # also logged when no request Deferred is waiting
+                ids = " ".join(f"{k}={v}" for k, v in (("order", getattr(res, "orderId", 0)),
+                               ("position", getattr(res, "positionId", 0))) if v)
+                self._status(f"❌ Order rejected by server: {rej}{(' (' + ids + ')') if ids else ''}")
+
         if self.on_message:
             self.on_message(Protobuf.extract(message))
 
@@ -962,10 +980,30 @@ _SESSION_EVENTS = frozenset(
 )
 
 
+_ORDER_ERROR_PT = ProtoOAOrderErrorEvent().payloadType
+_EXECUTION_PT = ProtoOAExecutionEvent().payloadType
+_ORDER_REJECT_PAYLOADS = frozenset({_ORDER_ERROR_PT, _EXECUTION_PT})
+
+
+def _order_rejection(payload_type: int, res: Any) -> OrderRejectedError | None:
+    """OrderRejectedError for an order error / rejected execution, else None."""
+    if payload_type == _ORDER_ERROR_PT:
+        return OrderRejectedError(str(getattr(res, "errorCode", "") or "ORDER_ERROR"),
+                                  str(getattr(res, "description", "") or ""))
+    if (payload_type == _EXECUTION_PT
+            and getattr(res, "executionType", None) == ProtoOAExecutionType.ORDER_REJECTED):
+        return OrderRejectedError(str(getattr(res, "errorCode", "") or "ORDER_REJECTED"),
+                                  "order rejected")
+    return None
+
+
 def _extract_or_raise(message: Any) -> Any:
     res = Protobuf.extract(message)
     if message.payloadType == ProtoOAErrorRes().payloadType:
         raise ApiError(str(getattr(res, "errorCode", "?")), str(getattr(res, "description", "")))
+    rej = _order_rejection(message.payloadType, res)
+    if rej is not None:
+        raise rej
     return res
 
 
