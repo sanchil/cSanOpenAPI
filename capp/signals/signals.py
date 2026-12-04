@@ -57,6 +57,7 @@ from .stats import mql_at, resolve_pip, slope_distribution, slope_val
 from capp.tick_volume import TodRVOL
 from .regime import (DEFAULT_POLICY, REG_ER_OFF, REG_ER_ON, REG_TREND_EMA, REG_TREND_MIN, REG_TREND_SPAN,
                      RegimeContext, RegimeTracker, default_lenses)
+from .slope_thermostat import SlopeRetention, SlopeThermostat
 from .swing import SwingStructure
 
 # MQ4 SS::update slope windows (fast, wide) for baseSlope / slope30
@@ -158,16 +159,24 @@ class SanSignals:
         self._kin_v1_flat: Dict[Tuple[int, str], bool] = {}
         # pt_mode="swing" swing structure per symbol_id
         self._swing: Dict[int, SwingStructure] = {}
+        # TASK 42 / V1-T66: MQ4 SlopeDouble::tradeSlopeSIG (IMA120 / IMA240), stateful per symbol
+        self.slope_thermo = SlopeThermostat()
+        # TASK 44 / V1-T68: MQ4 SlopeSingle::analyze (slopeAnalyzerSIG, IMA120 slope retention)
+        self.slope_ret = SlopeRetention()
 
     def reset_state(self, symbol_id: Optional[int] = None) -> None:
         """Forget v1 flat-regime and swing-structure state (one symbol, or all)."""
         if symbol_id is None:
             self._kin_v1_flat.clear()
             self._swing.clear()
+            self.slope_thermo.reset()
+            self.slope_ret.reset()
         else:
             for key in [k for k in self._kin_v1_flat if k[0] == int(symbol_id)]:
                 del self._kin_v1_flat[key]
             self._swing.pop(int(symbol_id), None)
+            self.slope_thermo.reset(symbol_id)
+            self.slope_ret.reset(symbol_id)
 
     # ------------------------------------------------------------------ primitives
     @staticmethod
@@ -739,6 +748,10 @@ class SanSignals:
         t.base_slope_sig_v2 = self.kinetic_acceleration_sig_v2(
             t.kin_v2_data.val1, t.kin_v2_data.val2, atr_pips
         )
+
+        # --- slope thermostat (TASK 42 / V1-T66): MQ4 tradeSlopeSIG v8, units / ghost entry fixed ---
+        t.trade_slope_sig = self.slope_thermo.update(ind, sh)
+        t.slope_analyzer_sig = self.slope_ret.update(ind, sh)      # TASK 44 / V1-T68
 
         # --- slope distribution shape (V1-T34): 1-bar close slopes ---
         t.slope_dist_data = slope_distribution(

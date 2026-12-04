@@ -640,6 +640,9 @@ Out of scope (unless a task explicitly reopens them):
   V1-T60 BUILT       closeOnProfitPercentageSIG (TASK 35): SanSignals.close_on_profit_percentage_sig, pips, stateless (caller tracks the peak); not wired (2026-12-02)
   V1-T61 BUILT       Strategy_10 profit guard (TASK 36): open on peak_trough_sig_v2, closeOnProfitPercentageSIG guard phase then also peak_trough exits, no loss close; profiles s10_guard*, opt-in (2026-12-02); rev 2: peak persisted to strategy_state.json, missed bars folded in on reseed
   V1-T62 FIXED       order rejections (OrderErrorEvent / ORDER_REJECTED) raised as OrderRejectedError and logged; were silent and re-sent every bar (2026-12-03)
+  V1-T68 BUILT       slope retention (TASK 44): SlopeRetention = MQ4 SlopeSingle::analyze (slopeAnalyzerSIG, IMA120) with units fixed + decay_bars + follow() exit mode; T_SIG.slope_analyzer_sig, logged only; stand-alone and as s10_guard exit both lose (exit caps the tail but re-entry churn) (2026-12-03)
+  V1-T67 BUILT       kinetic hold (TASK 43): KineticThermostat in slope_thermostat.py = MQ4 kineticAccelerationSIG gates + in-trade state + decay_bars; opt-in class, not wired; MQ4 / v1 / v2 / hold all lose on 60 days (2026-12-03)
+  V1-T66 BUILT       slope thermostat (TASK 42): MQ4 SlopeDouble::tradeSlopeSIG (v8, IMA120/240) → capp/signals/slope_thermostat.py, T_SIG.trade_slope_sig; units + ghost entry fixed; decay_bars / require_order / veto opt-in; not used by a strategy; stand-alone replay loses on M1/M5/M15 (2026-12-03)
   V1-T65 BUILT       dataset builder (TASK 41): capp/dataset (column registry + presets, swing label y BUY/SELL/CLOSE, y_ret/mfe/mae, rotation by bar day); live capture on by default (--dataset std|off); tools/build_dataset.py offline (2026-12-03)
   V1-T64 BUILT       IMA 5/14/30 slope + ATR-normalised angle columns (TASK 40) in regime_<day>.csv and the ML CSV; logging only; 60-day M1 bars fetched (2026-12-03)
   V1-T63 BUILT       entry MA gate (TASK 37–39 follow-up): flat BUY needs ima5 > ima14, SELL ima5 < ima14; profile s10_guard_fm, opt-in; Exits 4/5 reviewed, not built (2026-12-03)
@@ -3659,6 +3662,76 @@ BUY…CLOSE with an empty first pivot and unfinished leg; offline build of
 2026-10-07..21: 15,194 rows, 186 swing trades, entry→CLOSE move median
 16.2 p (min 5.4), angles never empty after warm-up; CTraderApp smoke test
 unchanged; main.py --help lists --dataset. Takes effect after a restart.
+
+TASK V1-T66:  [BUILT 2026-12-03]  Slope thermostat (TASK 42, MQ4 tradeSlopeSIG)
+
+Origin: TASKS.txt TASK 42; review, defects and replay in
+docs/task42_trade_slope_review.md. The live MQ4 call is
+SlopeDouble::tradeSlopeSIG (v8; line 7336) on slopeVal(ima120 / ima240, 5,
+21).val1; tradeSlopeSIG_v5 is commented out at the call site.
+Spec (capp/signals/slope_thermostat.py, SlopeThermostat):
+  ratio = fast / slow slope (pips/bar over span=5). Own in-trade state
+  (peak > 0) per symbol, bars deduplicated by time.
+  floor: in trade |slow| < exit_gate (0.05) → CLOSE; flat |slow| <
+  entry_gate (0.07) → NOSIG. veto (flat, opt-in veto_atr): |slow| / ATR pips
+  ≤ veto_atr · (1 − 0.12 k), k = atrKineticNorm. spark (flat): ratio > 1.12
+  → BUY / SELL by fast sign, peak = min(ratio, 2). flow: peak = max(peak,
+  ratio); ratio ≥ peak · leash (0.65 + 0.25 · clamp((|slow| − 0.07) / 0.18))
+  → hold side; else after decay_bars (default 1 = MQ4) consecutive bars →
+  CLOSE. require_order (opt-in): spark needs fast MA above slow MA for BUY.
+Deviations from MQ4: pips throughout (MQ4 divided pips/bar by the pip size
+again: 7 / 5 meant 0.07 / 0.05 pips/bar on JPY; veto mixed pips with price
+ATR); ghost entry fixed (MQ4 set peak before the spark test, so a ratio in
+(0, 1.12] entered one bar later; ghost_entry=True restores it).
+Wiring: SanSignals.slope_thermo (IMA120 / IMA240 defaults) →
+T_SIG.trade_slope_sig in init_sig; reset_state clears it. No strategy
+reads it.
+Verified: synthetic slopes (spark, leash close, ghost entry, decay 3, exit
+gate); 60-day stand-alone replay M1 / M5 / M15: every variant loses, gross
+pips negative (M1 MQ4 −346.90 USD, fixed −312.98, 120/240 decay 5 −302.30;
+s10_guard +297.26); CTraderApp smoke test unchanged; s8 replay unchanged.
+
+TASK V1-T67:  [BUILT 2026-12-03]  Kinetic hold (TASK 43, kineticAccelerationSIG)
+
+Origin: TASKS.txt TASK 43; review and replay in docs/task43_kinetic_review.md.
+The MQ4 signal is already ported (kinetic_acceleration_sig, TASK 3; v1 TASK
+3/4; v2 TASK 9). New: capp/signals/slope_thermostat.py KineticThermostat
+(subclass of SlopeThermostat: per-symbol state, bar-time dedupe).
+Spec: one MA (period=30), f = slope over 5 bars, s = slope over 21 bars
+(slope_val val1 / val2, pips/bar), r = (f − s) / s. |s| ≤ flat (0.015) →
+CLOSE in trade / NOSIG flat; flat book, f·s > 0, r ≥ open_limit (−0.05) →
+BUY / SELL; in trade: s against the side → CLOSE; r < close_limit (−0.2)
+for decay_bars consecutive bars → CLOSE, else hold (count reset when r ≥
+close_limit). decay_bars=1 = MQ4 under one-position execution.
+Wiring: none (no T_SIG field, no strategy).
+Verified: synthetic SMMA path (rise → BUY, slow-down → CLOSE 2 bars later
+with decay 3, fall → SELL); 60-day replay M1 / M5 / M15: hold decay 1 =
+MQ4 slope30 exactly (2126 trades, −2115.06 USD M1); every variant (MQ4,
+v1, v2, hold) loses, gross pips negative; best v1 IMA240 (M1 −637.58).
+
+TASK V1-T68:  [BUILT 2026-12-03]  Slope retention (TASK 44, MQ4 SlopeSingle)
+
+Origin: TASKS.txt TASK 44; review and replay in
+docs/task44_slope_retention_review.md. MQ4 SlopeSingle::analyze (line
+7220), called as slopeAnalyzerSIG = slopesing.analyze(imaSlope120Data, atr).
+Spec (capp/signals/slope_thermostat.py SlopeRetention, subclass of
+SlopeThermostat): s = slope_val(ima<period>, 5).val1 pips/bar. In trade:
+|s| < exit_gate (0.056) → CLOSE; peak = max(peak, d·s); d·s < peak · leash
+(leash fixed, or MQ4 dynamic 0.65 + 0.25 · clamp((peak − 0.07) / 0.18)) for
+decay_bars bars in a row → CLOSE, else hold side. Flat: |s| > entry_gate
+(0.07) (and > atr_entry · ATR pips, default off) → BUY / SELL by sign.
+follow(ind, side): exit-only mode for another signal's position (starts at
+the fill, peak floor = exit_gate).
+Deviation from MQ4: pips throughout (MQ4 divided the pips/bar slope by the
+pip size again: 7 / 5.6 meant 0.07 / 0.056 pips/bar on JPY; its ATR test
+was effectively off); decay_bars and follow() are TASK 44 additions.
+Wiring: SanSignals.slope_ret (IMA120, MQ4 rules) → T_SIG.slope_analyzer_sig.
+No strategy reads it.
+Verified: synthetic slopes (MQ4, decay 3, fixed 0.5); 60-day replays M1 /
+M5 / M15: stand-alone loses on every variant (best M1 IMA240 0.5 decay 5
+−356.35 USD); as s10_guard exit it caps the worst trade (M5 −365 → −48 p)
+but re-entries raise trades 220 → 2700–3900 on M1 and every variant loses;
+CTraderApp smoke test unchanged.
 ================================================================================
 10. TASK STATUS BOARD (update as work lands)
 ================================================================================
@@ -3772,6 +3845,12 @@ unchanged; main.py --help lists --dataset. Takes effect after a restart.
                                s10_guard / 3 / 10; live default unchanged
   V1-T62   B       FIXED       silent order rejections: OrderRejectedError +
                                ❌ log lines
+  V1-T68   B       BUILT       slope retention (TASK 44); logged only;
+                               review docs/task44_slope_retention_review.md
+  V1-T67   B       BUILT       kinetic hold (TASK 43); class only; review
+                               docs/task43_kinetic_review.md
+  V1-T66   B       BUILT       slope thermostat signal (TASK 42); logged
+                               only; review docs/task42_trade_slope_review.md
   V1-T65   B       BUILT       dataset builder (TASK 41): logs/datasets/
                                std_<day>.csv, swing-labelled; capture only
   V1-T64   B       BUILT       IMA slope-angle logging (TASK 40); study in

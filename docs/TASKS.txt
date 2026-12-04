@@ -1014,7 +1014,93 @@ The above architecture is merely a suggestion and a guideline. If there is a bet
 Think it out carefully and evaluate and share findings before pulling the trigger to write it out.
 
 
+TASK 42:
 
 
+Analyse tradeSlopeSIG_v5 in MQ4. The fundamental behavior for the signal is that two closely aligned indicators must agree.
+If there is a disagreement then the trend is broken and trade is exit. However the exit depends on the quantum of disagreement.
+This quantum itself depends on various factors such as efficiencyRatio, atr, timeframe etc ...
+
+It acts as thermostat for a market.
+
+For example we take slopes of two imas such as ima14 and ima20. They must be parallel most of the time and ima14 needs to be \
+above ima20, and slope of ima14 must be greater than slope of ima20 for about 5 candles/periods. 
+ima14 will freq converge with ima20 but that is no reason for exit. It is the amount of slope decay and for how many bars it stays decayed without 
+revival is what triggers and exit.
+
+Please review this signal algorithm and import it into openapi bot.
+
+
+TASK 43:
+
+Analyse kineticAccelerationSIG. In a sense this is a variation of the thermostat signal. 
+In this case as well two slopes are compared. However the two slopes are fromt eh same signal curve.
+Say ima30, 20 periods form the slow signal and a percentage teh most recent 5 for the active end of the signal.
+In a way the active fast slope is being compared to an average. 
+If the slopes are spreading and the active one slope is greater than slower slope then BUY on up trend 
+and SELL on down trend.
+If the active slope decays for some time within a percentage then exit.
+
+Please evaluate this signal and import it into openapi bot.
+
+
+TASK 44:
+
+Please evaluate the following signal. Irrespective of the state of the market and speed of the indicator signal 
+it all gets recorded on the signal. Let's say on the slope of an ima30. If the market is up then the slope is +ve 
+and if the market is down then the slope is -ve. 
+
+Let's build a closeOnProfitPercentageSIG version of slope where instaed of profit the value of the abs(slope) 
+is monitored. As the abs slope increases you trade in the direction of the trend and as the slope decreases you exit 
+based on the measure of the decay of the slope. As the slope increases mark a max slope val and then measure the 
+decay against the max slope. If the slope breaches max val then record teh new max val. If the slope falls 
+then measure the decay. If the decay breaches a set value and stays decayed for a set period then exit the trade.
+
+I believe a version of this was coded in mq4 however I am not sure which signal was that. 
+This is a lone sing signal that give open and close signals. Has potential on larger time frames. 
+It could be effective on smaller time frames as well. Perhaps as an exit signal.
+
+Please evaluate this signal and report. If need be we can build it from ground up.
+
+TASK 45:
+
+Catch exit right at top for BUY and at the very bottom for SELL. 
+The peak_trough signal .. why does it fail to catch the exits? Entries are at 0.6 Peak and 0.6 trough.
+The exits are also the same ....Oh I see ... the top end of trade is with closeOnProfitPercentage and 
+handed over to peak trough after a a few pips ... 
+here is a proposed change. please evaluate it and let me know before writing it in.
+
+Currently:
+    The top end of the trade ie BUY when up and SELL when down, is with closeOnProfitPercentage for a few pips
+    THEN peak_trough kicks and both closeOnProfitPercentage and peakTrough monitor exits.
+
+Proposed change: 
+    The top end of the trade ie BUY when up and SELL when down, is with closeOnProfitPercentage if the trade is +ve.
+    IF trade is -ve then the EXIT is with only peak_trough.
+
+The still retains the behaviour largely but allows for better exits via peak_trough. As soon as an entry is made
+the trade will be -ve for a while. The peak and trough hopefully is not closing hte trade and will hold on till 
+the trade becomes +ve and then closeOnProfitPercentage can keep an eye exclusively for a few pips as before.
+After a few pips both peak_trough_sg and closeOnProfitPercentage will monitor exit. The second half behavior remains same.
+Only the initial portion management will switch between peak_trough and closeOnProfitPercentageSIG depending on the
++ve (profit trade) and -ve trade (loss trade).     
+
+Note: there is still a chance that the trade escapes the bottom net and will cause losses. So a sendary exit net may be necessary.
+
+TASK 46:
+
+Evaluate the idea below.
+EXIT 6:
+Smoke test: Check for profit after (5 bar,10 bars). If -ve then close.
+
+TASK 47: 
+
+Evaluate the idea below.
+EXIT 7:
+Exit when fast, medium and slow turn against a trade 
+ fast > medium AND medium > slow for SELL trade
+ OR
+ fast < medium AND medium < slow for BUY trade
+    
 
 
