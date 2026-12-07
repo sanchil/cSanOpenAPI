@@ -58,7 +58,8 @@ Principles:
   4. Strict layer split: capp → csys; csys must never import capp.
   5. Extend by well-scoped tasks (this file), not drive-by refactors.
 
-Signal structure (user, TASKS.txt TASK 55 / 57, 2026-12-06; design frame, not a module yet):
+Signal structure (user, TASKS.txt TASK 55 / 57, 2026-12-06; a recommended general structure,
+not a hard rule for every signal; not a module yet):
   SIGNAL(any) + GUARD_WINDOW(sensors) + COOLING(optional).
   - Signals decide BUY / SELL / CLOSE.
   - Sensors never open trades; they estimate the odds that an open trade succeeds or fails and

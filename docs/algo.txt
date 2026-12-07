@@ -18,7 +18,7 @@ Sections
   9. Slope distribution                        capp/signals/signals.py, stats.py    V1-T34
  10. EXIT 9 failure checks: touch / close / armed   replay only (not built)          TASK 53
  11. Where they stand (replay summary)
- 12. Signal structure: SIGNAL + GUARD_WINDOW (sensors) + COOLING   design frame         TASK 55 / 57
+ 12. Signal structure: SIGNAL + GUARD_WINDOW (sensors) + COOLING   recommended            TASK 55 / 57
 
 
 0. CONVENTIONS
@@ -520,11 +520,12 @@ Execution policy (all strategies)
     One-year checks (2025-12 … 2026-12): see section 10 (EXIT 9) and task51 / task52 reviews.
 
 
-12. SIGNAL STRUCTURE: SIGNAL + GUARD_WINDOW (SENSORS) + COOLING (TASK 55 / 57; design frame)
+12. SIGNAL STRUCTURE: SIGNAL + GUARD_WINDOW (SENSORS) + COOLING (TASK 55 / 57; recommended)
 ---------------------------------------------------------------------------------------------
 
-    Adopted by the user as the frame for signal and exit work (2026-12-06). Not a module yet:
-    the parts below exist as separate pieces (built, logged only, or replay only).
+    Recommended by the user as a general structure for signal and exit work (2026-12-06). It is
+    a guideline, not a hard rule: a signal may follow it, part of it, or none of it. Not a module
+    yet: the parts below exist as separate pieces (built, logged only, or replay only).
 
         SIGNAL(any)  +  GUARD_WINDOW(sensors)  +  COOLING(optional)
 
@@ -562,7 +563,7 @@ Execution policy (all strategies)
       ATR ≈ 2.6 · √TF pips, k ≈ 0.095 · TF^0.24, T = k · ATR, N ≈ 10 candles, s = k / √N.
 
     Rules of thumb
-      - Keep signals pure: a signal is not changed to carry sensor logic, and a sensor never
+      - Where the structure is used, keep signals pure: a signal is not changed to carry sensor logic, and a sensor never
         opens a trade.
       - A sensor should be cheap and specific: the best loss sensor (touch) asks one question,
         "did it move a meaningful bit my way at all?".

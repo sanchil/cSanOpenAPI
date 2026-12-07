@@ -30,7 +30,7 @@ The reference sources are read-only.
 
 **Focus now: fine-tune the inner signals.** Entries from simple slope or peak/trough signals are accurate; the exits and the trade count are what lose money on M1 (`docs/current_report.md`). Work goes into the inner signals and their exit rules (Strategy_8 candle, `close_when`, profiles), judged with `tools/replay.py`.
 
-**Signal structure (user, TASK 55 / 57, 2026-12-06): SIGNAL(any) + GUARD_WINDOW(sensors) + COOLING(optional).** This is the frame for signal and exit work.
+**Signal structure (user, TASK 55 / 57, 2026-12-06): SIGNAL(any) + GUARD_WINDOW(sensors) + COOLING(optional).** A recommended general structure for signal and exit work, not a hard rule: a signal may follow it, part of it, or none of it.
 - **Signals** say what to do (BUY / SELL / CLOSE).
 - **Sensors** never open trades. They estimate the odds that an open trade succeeds or fails and act within a guard window: pardon, hold or close.
   - **Profit sensors** watch the top end (today: `closeOnProfitPercentageSIG` in `s10_guard`).
