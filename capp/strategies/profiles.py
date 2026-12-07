@@ -62,6 +62,10 @@ class StrategyProfile:
     s10_guard_pips: float = 5.0
     s10_close_pips: float = 2.2
     s10_percentage: float = 0.05
+    # Strategy_10 touch guard (TASK 56 / 57): loss sensor k × ATR pips within
+    # N closed candles, else CLOSE. k = 0 → off
+    s10_touch_k: float = 0.0
+    s10_touch_n: int = 20
     # entry MA gate (TASK 39 follow-up): (fast, mid) IMA periods; flat entries
     # need fast > mid for BUY, fast < mid for SELL. None = off
     entry_ma_gate: Optional[Tuple[int, int]] = None
@@ -72,6 +76,8 @@ class StrategyProfile:
         if self.s10_guard_pips < 0 or self.s10_close_pips < 0 or not 0 <= self.s10_percentage < 1:
             raise ValueError(f"profile {self.name}: s10_guard_pips, s10_close_pips >= 0, "
                              "s10_percentage in [0, 1)")
+        if self.s10_touch_k < 0 or int(self.s10_touch_n) < 1:
+            raise ValueError(f"profile {self.name}: s10_touch_k >= 0, s10_touch_n >= 1")
         if self.entry_ma_gate is not None:
             g = tuple(int(x) for x in self.entry_ma_gate)
             if len(g) != 2 or g[0] not in SLOPE_MAS or g[1] not in SLOPE_MAS or g[0] >= g[1]:
@@ -108,6 +114,8 @@ class StrategyProfile:
         if self.strategy == 10:
             parts.append(f"guard={self.s10_guard_pips:g}p retain={1 - self.s10_percentage:.0%}"
                          f"(arm {self.s10_close_pips:g}p)")
+            if self.s10_touch_k > 0:
+                parts.append(f"touch={self.s10_touch_k:g}ATR/{self.s10_touch_n}bars")
         if self.entry_ma_gate:
             parts.append(f"entry=ima{self.entry_ma_gate[0]}>ima{self.entry_ma_gate[1]}")
         close = self.close_when
@@ -189,6 +197,9 @@ _ALL = [
     # --- Strategy_10 profit guard (V1-T61, TASK 36 exit strategy 3) ---
     _p("s10_guard", "S10: open on candle vote (gate 0.6); retention exit only until +5p peak, "
        "then also the candle CLOSE / opposite; no loss close", strategy=10),
+    _p("s10_touch", "S10 guard + touch loss sensor: CLOSE if the trade has not moved "
+       "0.1 ATR its way (candle high / low) within 20 closed candles (TASK 56 / 57; M1)",
+       strategy=10, s10_touch_k=0.1, s10_touch_n=20),
     _p("s10_guard3", "S10 with a 3-pip guard phase", strategy=10, s10_guard_pips=3.0),
     _p("s10_guard10", "S10 with a 10-pip guard phase", strategy=10, s10_guard_pips=10.0),
     _p("s10_guard_fm", "S10 guard + entry gate: BUY only if ima5 > ima14, SELL only if "

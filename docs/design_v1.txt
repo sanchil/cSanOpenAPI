@@ -661,6 +661,7 @@ Out of scope (unless a task explicitly reopens them):
   V1-T60 BUILT       closeOnProfitPercentageSIG (TASK 35): SanSignals.close_on_profit_percentage_sig, pips, stateless (caller tracks the peak); not wired (2026-12-02)
   V1-T61 BUILT       Strategy_10 profit guard (TASK 36): open on peak_trough_sig_v2, closeOnProfitPercentageSIG guard phase then also peak_trough exits, no loss close; profiles s10_guard* (2026-12-02; s10_guard default since 2026-12-07, tag v0.2-s10-guard); rev 2: peak persisted to strategy_state.json, missed bars folded in on reseed
   V1-T62 FIXED       order rejections (OrderErrorEvent / ORDER_REJECTED) raised as OrderRejectedError and logged; were silent and re-sent every bar (2026-12-03)
+  V1-T70 BUILT       Strategy_10 touch guard (TASK 53/56/57): loss sensor k·ATR within N closed candles else CLOSE; opt-in profile s10_touch (k 0.1, N 20); default s10_guard unchanged (2026-12-07)
   V1-T69 BUILT       loss-deepening exit (TASK 52, EXIT 8): SanSignals.close_on_loss_percentage_sig + LossTracker (swing / step reference, arm floor), not wired; on candle + s10_guard it loses on every timeframe over a year (2026-12-04)
   V1-T68 BUILT       slope retention (TASK 44): SlopeRetention = MQ4 SlopeSingle::analyze (slopeAnalyzerSIG, IMA120) with units fixed + decay_bars + follow() exit mode; T_SIG.slope_analyzer_sig, logged only; stand-alone and as s10_guard exit both lose (exit caps the tail but re-entry churn) (2026-12-03)
   V1-T67 BUILT       kinetic hold (TASK 43): KineticThermostat in slope_thermostat.py = MQ4 kineticAccelerationSIG gates + in-trade state + decay_bars; opt-in class, not wired; MQ4 / v1 / v2 / hold all lose on 60 days (2026-12-03)
@@ -3795,9 +3796,39 @@ stops at 1.2·arm: base M1 +893 / M5 +657 / M15 +160 USD; every EXIT 8
 variant on M5 / M15 loses, M1 best step arm20 30 % +157 (60 days: +385 vs
 +297, not confirmed); base trades with MAE ≥ 20 p still end positive 86 %
 (M1), 76 % (M5), 78 % (M15). CTraderApp smoke test unchanged.
+
+TASK V1-T70:  [BUILT 2026-12-07; opt-in profile s10_touch]  Strategy_10 touch guard (TASKS.txt TASK 58; from TASK 53 / 56 / 57; not MQ4)
+
+Origin: TASKS.txt TASK 58; EXIT 9 "touch" check (TASK 53), sensor / window scaling (TASK 56),
+signal structure SIGNAL + GUARD_WINDOW (sensors) + COOLING (TASK 57,
+sensor hierarchy: touch → closeOnProfitPercentageSIG → +5 p peak_trough).
+Reviews: docs/task53_quick_exit_review.md, docs/task56_sensor_window_review.md;
+algorithm and scaling table: docs/algo.txt §10, §12.
+Spec (capp/strategies/strategies.py, Strategy_10, pips, closed candles):
+  - Off unless s10_touch_k > 0 (CStrategies / StrategyProfile fields
+    s10_touch_k, s10_touch_n; constants S10_TOUCH_K = 0, S10_TOUCH_N = 20).
+  - Sensor size: at the first in-trade closed candle, k × ATR pips of that
+    candle (atr_pips_of(ind, 1)); 1 pip if ATR is unknown. Fixed per trade.
+  - Touch: a closed candle's high (BUY) / low (SELL) reaches entry ± size
+    → touched; the trade then runs as plain s10_guard.
+  - Failure: not touched after s10_touch_n in-trade closed candles and no
+    other CLOSE this bar → CLOSE, reason "touch_fail" (journal: "touch X p
+    not reached in N bars"). Retention and past-guard signal exits keep
+    priority. No cooling.
+  - Persistence: touch_thr / touched in strategy_state.json; missed bars on
+    reseed count as window candles and can set touched from closes only.
+  - A loss close: the default profile stays s10_guard (user decision).
+Profile: s10_touch = s10_guard + s10_touch_k 0.1, s10_touch_n 20 (M1).
+Verified: smoke test unchanged (cSanOpenAPI 2000 [4] 8 candle; no profile →
+s10_guard, touch off); 4_M1_2026-10-05_2026-10-21: s10_guard 40 trades
++60.43 USD (unchanged), s10_touch 39 trades +41.95 USD; the deltas (−30.6 p,
+−18.48 USD, 40 → 39 trades) equal the scratch harness (logs/scratch/t57c.py).
+@@YEAR@@
 ================================================================================
 10. TASK STATUS BOARD (update as work lands)
 ================================================================================
+  V1-T70   B       BUILT       Strategy_10 touch guard (TASK 53/56/57);
+                               opt-in profile s10_touch (k 0.1 ATR, N 20)
 
   Task     Phase   Status      Title
   -------  ------  ----------  -----------------------------------------------

@@ -550,7 +550,8 @@ Execution policy (all strategies)
                opens at arm, ends on a 5 % pullback)
       profit   s10 guard phase (peak trough exits only     built, live (s10_guard)   2.2
                after +5 p)
-      loss     touch (k · ATR within N candles; pardon)    replay only (TASK 53/56)  10
+      loss     touch (k · ATR within N candles; pardon)    built, opt-in profile     10
+                                                           s10_touch (V1-T70)
       loss     close (a close above entry; pardon)         replay only (TASK 53)     10
       loss     armed (close ≥ +2.78 p; pardon)             replay only (TASK 53)     10
       loss     LossTracker / closeOnLossPercentageSIG      built, not wired (TASK 52; V1-T69)

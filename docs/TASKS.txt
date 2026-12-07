@@ -1293,8 +1293,16 @@ In short application of Bayesian probabilities.
 Let me know ... if this understanding was correct and if this captures the spirit of all that was worked out thus far?
 
 
+TASK 58:
 
+(Recorded by Claude at the user's request, 2026-12-07.) Lock the current default and build the simple touch guard.
 
-
-
+1. Lock the default: make s10_guard the code default profile (DEFAULT_PROFILE, was s8_candle; the live bot already
+   runs --profile s10_guard since 2026-12-03), check that the code and docs capture everything understood so far,
+   and tag it on GitHub as v0.2-s10-guard.
+2. Build the simple touch guard that worked in replay (TASK 53 / 56 / 57), keeping the original touch with k values:
+   profile s10_touch = s10_guard + loss sensor "touch": CLOSE if no closed candle's high (BUY) / low (SELL) reached
+   k x ATR pips in the trade's favour within N closed candles. k = 0.1, N = 20 (M1). Opt-in; s10_guard stays the default.
+   Tag it as the second working version (v0.3-touch-guard).
+3. Bayesian sensors come later, as a modification of touch.
 

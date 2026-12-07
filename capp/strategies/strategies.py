@@ -45,6 +45,15 @@ missed during a disconnect or restart into the peak. A state that sees a
 flat book is stashed, not dropped, so a reseed cycle that runs before the
 reconcile cannot erase the peak of a position that is still open.
 
+Strategy_10 touch guard (TASK 53 / 56 / 57, opt-in, profile s10_touch): a
+loss sensor on a fixed guard window. At the first in-trade closed candle the
+sensor size is set to s10_touch_k × ATR pips (that candle's ATR; 1 pip if
+unknown). The trade passes ("touch") once a closed candle's high (BUY) / low
+(SELL) reaches entry ± size. If it has not touched after s10_touch_n
+in-trade candles and nothing else closes it, Strategy_10 emits CLOSE
+(reason "touch_fail"). After a touch the trade runs as plain s10_guard.
+No cooling. This is a loss close: off by default (s10_touch_k = 0).
+
 Entry MA gate (TASK 39 follow-up, opt-in, any strategy): with
 entry_ma_gate=(fast, mid) a flat-book BUY needs ima<fast> > ima<mid> at the
 last closed bar, a SELL ima<fast> < ima<mid>; otherwise the entry becomes
@@ -84,6 +93,11 @@ S8_MIN_SCORE = 0.6
 # level (COPP_ARM_FACTOR × COPP_CLOSE_PIPS / (1 − pct) ≈ 2.78 pips) or the
 # first phase has no profit cover at all.
 S10_GUARD_PIPS = 5.0
+# Strategy_10 touch guard (TASK 56 / 57): sensor = k × ATR pips, window N
+# closed candles; k = 0 → off (s10_guard). s10_touch uses k 0.1, N 20 (M1).
+S10_TOUCH_K = 0.0
+S10_TOUCH_N = 20
+S10_TOUCH_FALLBACK_PIPS = 1.0
 
 # ProfitTrail defaults (not MQ4; V1-T38). Checked on 2026-10-16 USDJPY M1
 # only: A=3 / K=2 turned the 15:46 BUY from +11.8p into about +33.6p.
@@ -115,6 +129,8 @@ class CStrategies:
         s10_close_pips: float = COPP_CLOSE_PIPS,
         s10_percentage: float = COPP_PERCENTAGE,
         entry_ma_gate: Optional[Tuple[int, int]] = None,
+        s10_touch_k: float = S10_TOUCH_K,
+        s10_touch_n: int = S10_TOUCH_N,
     ) -> None:
         self.signals = signals or SanSignals()
         self.active = int(active)  # Strategy_1 .. Strategy_10
@@ -154,6 +170,8 @@ class CStrategies:
         self.s10_guard_pips = float(s10_guard_pips)
         self.s10_close_pips = float(s10_close_pips)
         self.s10_percentage = float(s10_percentage)
+        self.s10_touch_k = float(s10_touch_k)          # 0 = touch guard off
+        self.s10_touch_n = int(s10_touch_n)
         self._s10: Dict[int, _S10State] = {}
         self._s10_pending_entry: Dict[int, float] = {}
         self._s10_stash: Dict[int, _S10State] = {}    # last state seen flat / loaded from file
@@ -177,7 +195,8 @@ class CStrategies:
                    close_slope_span=profile.close_slope_span, profile=profile,
                    s10_guard_pips=profile.s10_guard_pips, s10_close_pips=profile.s10_close_pips,
                    s10_percentage=profile.s10_percentage,
-                   entry_ma_gate=profile.entry_ma_gate, **kw)
+                   entry_ma_gate=profile.entry_ma_gate,
+                   s10_touch_k=profile.s10_touch_k, s10_touch_n=profile.s10_touch_n, **kw)
 
     # ------------------------------------------------------------------ API
     def evaluate(
@@ -320,6 +339,18 @@ class CStrategies:
         except (IndexError, TypeError, AttributeError):
             pass
         d = 1.0 if position_side == SIG.BUY else -1.0
+        if self.s10_touch_k > 0.0:
+            # touch guard: size fixed at the first in-trade candle; best
+            # excursion of the closed candle (high for BUY, low for SELL)
+            if st.touch_thr != st.touch_thr:
+                atr = atr_pips_of(ind, 1)
+                st.touch_thr = (self.s10_touch_k * atr if atr == atr and atr > 0
+                                else S10_TOUCH_FALLBACK_PIPS)
+            try:
+                ext = float(mql_at(ind.high if d > 0 else ind.low, 1))
+                st.fav = d * (ext - st.entry) / pip
+            except (IndexError, TypeError, ValueError, AttributeError):
+                st.fav = float("nan")
         return d * (close - st.entry) / pip
 
     def _s10_adopt(self, sid: int, side: SIG, entry_price: float,
@@ -376,6 +407,9 @@ class CStrategies:
             if t is None or t <= st.last_time or c != c:
                 continue
             st.peak = max(st.peak, d * (float(c) - st.entry) / st.pip)
+            st.bars += 1                     # touch guard: missed candles count
+            if st.touch_thr == st.touch_thr and st.peak >= st.touch_thr:
+                st.touched = True            # closes only (no highs here): conservative
             st.last_time = t
             n += 1
         return n
@@ -780,18 +814,21 @@ class CStrategies:
         st.peak = max(st.peak, st.curr)
         st.bars += 1
         self.last_s10[int(symbol_id)] = st
+        if (self.s10_touch_k > 0.0 and not st.touched
+                and st.fav == st.fav and st.fav >= st.touch_thr):
+            st.touched = True
         if SanSignals.close_on_profit_percentage_sig(
                 st.curr, st.peak, self.s10_close_pips, self.s10_percentage) == SIG.CLOSE:
             st.reason = "retention"
             return SIG.CLOSE
-        if st.peak < self.s10_guard_pips:
-            st.reason = "guard"
-            return SIG.NOSIG
         opposite = SIG.SELL if position_side == SIG.BUY else SIG.BUY
-        if pt in (SIG.CLOSE, SIG.SIDEWAYS, opposite):
+        if st.peak >= self.s10_guard_pips and pt in (SIG.CLOSE, SIG.SIDEWAYS, opposite):
             st.reason = f"signal {pt.name}"
             return SIG.CLOSE
-        st.reason = "hold"
+        if self.s10_touch_k > 0.0 and not st.touched and st.bars >= self.s10_touch_n:
+            st.reason = "touch_fail"         # loss sensor: no touch within the window
+            return SIG.CLOSE
+        st.reason = "guard" if st.peak < self.s10_guard_pips else "hold"
         return SIG.NOSIG
 
     Strategy_10 = strategy_10
@@ -801,8 +838,10 @@ class CStrategies:
         st = self.last_s10.get(int(symbol_id))
         if st is None or st.reason in ("guard", "hold", ""):
             return None
+        extra = (f", touch {st.touch_thr:.2f}p not reached in {st.bars} bars"
+                 if st.reason == "touch_fail" else "")
         return (f"CLOSE (s10 {st.reason}: {st.curr:+.1f}p, peak {st.peak:+.1f}p, "
-                f"guard {self.s10_guard_pips:g}p)")
+                f"guard {self.s10_guard_pips:g}p{extra})")
 
     def reset_state(self, symbol_id: Optional[int] = None) -> None:
         """Clear Strategy_6 sticky state and the v1 flat regime (Strategy_7)
@@ -832,11 +871,15 @@ class _S10State:
     reason: str = ""
     pip: float = float("nan")
     last_time: Optional[datetime] = None     # last closed bar folded into peak
+    touch_thr: float = float("nan")          # touch guard: sensor size (pips)
+    touched: bool = False                    # touch guard: passed
+    fav: float = float("nan")                # closed candle's best excursion (pips)
 
     def to_dict(self) -> Dict[str, Any]:
         return {"side": self.side.name, "entry": self.entry, "peak": self.peak,
                 "bars": self.bars, "pip": self.pip,
-                "last_time": self.last_time.isoformat() if self.last_time else None}
+                "last_time": self.last_time.isoformat() if self.last_time else None,
+                "touch_thr": self.touch_thr, "touched": self.touched}
 
     @classmethod
     def from_dict(cls, d: Dict[str, Any]) -> "_S10State":
@@ -846,7 +889,9 @@ class _S10State:
         lt = d.get("last_time")
         return cls(side=side, entry=float(d["entry"]), peak=float(d["peak"]),
                    bars=int(d.get("bars", 0)), pip=float(d.get("pip", float("nan"))),
-                   last_time=datetime.fromisoformat(lt) if lt else None)
+                   last_time=datetime.fromisoformat(lt) if lt else None,
+                   touch_thr=float(d.get("touch_thr", float("nan"))),
+                   touched=bool(d.get("touched", False)))
 
 
 @dataclass
