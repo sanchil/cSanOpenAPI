@@ -38,7 +38,12 @@ The reference sources are read-only.
 - Sensors are built from atomic market metrics (ATR, ADX, StdDev, RSI, OBV, tick volume, …) with simple scaling heuristics (e.g. k · ATR, N candles).
 - Windows are fixed (N candles, e.g. touch) or variable and price-driven (the profit sensor's window runs from the arm point to a 5 % pullback). One window may hold several sensors, or each sensor may have its own window.
 - A sensor may be a simple scaled metric (k · ATR) or a probability updated candle by candle (Bayesian P(trade ends positive | tick count, shadows, open / close so far)): success switches the window off and the main signal takes over; failure at the window's end closes the trade.
-- Preferred organisation (user, TASK 57): a **hierarchy of sensors**, one active at a time: touch (k · ATR, N candles) → on success hands over to `closeOnProfitPercentageSIG` → after +5 p the peak_trough exits join; touch failure closes the trade. Open point: nothing guards a trade between the touch and the 2.78 p arm point (`docs/algo.txt` §12 a2).
+- Behaviour as built (TASK 64, validated; `docs/algo.txt` §12 g):
+  - **Touch / touch_bayes window:** success (PASS) closes the window and the trade lives on; failure is the clock only (no PASS in N candles) and closes the trade.
+  - **Profit retention:** no success / failure pair. It watches from the first candle, opens its window at the ≈ 2.78 p arm point, stretches it with every new peak, and closes the trade **in profit** on a 5 % pullback (verdict CLOSE).
+  - **Closing a window deactivates only the sensors in that window.** Windows (touch, profit, loss) run in parallel from entry. Each bar Strategy_10 checks profit CLOSE → +5 p signal exit → loss FAIL → touch FAIL, and the first to fire closes the trade.
+  - **AND / OR:** `AnyOf` passes on any member's pass and fails when all fail; `AllOf` passes when all pass and fails on any fail.
+- Preferred organisation (user, TASK 57): a **hierarchy of sensors**, one active at a time: touch (k · ATR, N candles) → on success hands over to `closeOnProfitPercentageSIG` → after +5 p the peak_trough exits join; touch failure closes the trade. As built this is the order in which sensors can close, not a hand-over: the profit sensor already runs from entry (TASK 64). Open point: nothing guards a trade between the touch and the 2.78 p arm point (`docs/algo.txt` §12 a2).
 - **Cooling** is an optional pause on new entries after a sensor's failure close.
 - Inventory, metrics and scaling rules: `docs/algo.txt` §10 and §12. Not a module yet. Don't wire a loss sensor into the live bot on your own: it is a loss close (no-SL policy, user decision).
 

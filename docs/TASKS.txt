@@ -1378,10 +1378,38 @@ Port closeOnProfitPercentageSIG and closeOnLossPercentageSIG as profit and loss 
 Check and test its results and behariour ...
 
 
+TASK 63:
 
+Now that we have a bunch of trade probabilities per bar lets try out the logit sensor on lines of bayes sensor 
+and see how its results compare as a stand alone and as touch or logits and touch or bayes or logits.
 
+TASK 64:
 
+Intuition: No Code change and only document changes
+Signal Algo structure:
 
+SIGNAL(Any)+GUARD_WINDOW(Sensors)+COOLING(Optional)
+
+GUARD_WINDOW {1-many}
+Sensors { one per window(fixed or variable size) or multiple in AND or OR setting}
+
+Behavior: 
+[touch, touch_bayes]
+ON Sensor SUCCESSS
+ Sensors close GUARD_WINDOW and keep a TRADE ALIVE
+AND ON Sensor FAILURE 
+ Sensors close TRADE
+
+[profit retention]
+ON Sensor SUCCESSS
+ Sensors expand the GUARD_WINDOW and keep a TRADE ALIVE
+AND ON Sensor FAILURE 
+ Sensors close TRADE
+
+Closing a GUARD_WINDOW renders all the sensors inactive.
+
+This is the current understanding. Please validate it, correct it or update it.
+Update docs/algo.txt CLAUDE.md.
 
 
 

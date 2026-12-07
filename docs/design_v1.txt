@@ -3950,6 +3950,29 @@ Verified: smoke test unchanged; replays after the rewire identical to before:
   16-day M1 s10_guard +60.43 / s10_touch +41.95 / s10_touch_bayes +41.95 USD;
   H1 year (k 0.25, N 16) touch 1386.1 p, touch-bayes 1591.2 p; sensor
   round-trip through to_dict / sensor_from_dict.
+TASK 63 results (2026-12-07): LogitSensor as a guard sensor, replay only.
+  Harness logs/scratch/t63.py: s10_guard + GuardWindow(<sensor>, N); expiry
+  without a PASS → CLOSE. k / N per TF as V1-T72 (M1 0.1/20, M5 0.1/16,
+  M15 0.1/6, M30 / H1 0.25/16). Logit = LogitSensor(heuristic, w, hi 0.7);
+  Bayes = BayesSensor(heuristic, κ 0.5, hi 0.7). One year, net USD mtm:
+                        M1     M5     M15     M30     H1
+    s10_guard           +893   +657   +160    −383    +218
+    touch               +826   +837   +679    +951    +755
+    bayes alone         −661   −799   −1957   −201    −905
+    logit w0.5 alone    −684   −597   −1899   +15     −837
+    logit w1.0 alone    +345   +28    −209    +474    −812
+    touch|bayes         +846   +837   +679    +956    +875
+    touch|logit w0.5    +846   +837   +679    +986    +890
+    touch|logit w1.0    +894   +947   +679    +1026   +198 (worst −741 p)
+    touch|bayes|logit   +846   +837   +679    +978    +890
+  Reading: logit w0.5 ≈ bayes κ0.5 (same per-candle log-odds step for
+  ordinary candles), so their OR-ed rows match on M1–M15. Alone, every
+  probability sensor loses (no forward skill, TASK 61): it fails good trades
+  at window end. Logit w1.0 passes twice as fast: with touch it is the best
+  row on M1 (+894, = s10_guard with the guard on), M5 (+947) and M30
+  (+1026), but on H1 it passes the stuck trades too (1 failure close, worst
+  −741 p) — it turns the guard off. touch|bayes|logit adds nothing over the
+  best pair. Not wired: no profile; w1.0 is a candidate only for M1–M30.
 
 TASK V1-T74:  [BUILT 2026-12-07]  Profit and loss sensors (TASKS.txt TASK 62; not MQ4)
 
