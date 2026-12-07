@@ -56,6 +56,12 @@ No cooling. This is a loss close: off by default (s10_touch_k = 0).
 Since V1-T73 the guard is a capp.sensors GuardWindow(TouchSensor) (or
 GuardWindow(AnyOf(TouchSensor, BayesSensor)) for the Bayesian pass), kept
 in the position state and persisted with it.
+Profit and loss sensors (TASK 62, V1-T74): the retention exit is a
+ProfitRetentionSensor (closeOnProfitPercentageSIG on the candle closes;
+CLOSE verdict); with s10_loss_pct > 0 a LossDeepeningSensor
+(closeOnLossPercentageSIG + LossTracker; FAIL verdict, reason "loss") is
+added (opt-in, profile s10_loss). Order each bar: retention → past-guard
+signal → loss → touch guard. Missed bars feed sensor.observe (levels only).
 Bayesian pass (TASK 59, V1-T72, profile s10_touch_bayes): with
 s10_touch_bayes_hi > 0 the trade also passes when the candle-body posterior
 (capp/physics/candle_bayes.py, κ = s10_touch_bayes_kappa, prior 0.5, no
@@ -80,11 +86,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Dict, Iterable, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from csys.ctypes import IndData, SIG, T_SIG
 from capp.physics.candle_prob import DEFAULT_CANDLE_PROB, CandleInput
-from capp.sensors import AnyOf, BayesSensor, EntryContext, GuardWindow, Sensor, TouchSensor, Verdict
+from capp.sensors import (AnyOf, BayesSensor, EntryContext, GuardWindow, LossDeepeningSensor,
+                          ProfitRetentionSensor, Sensor, TouchSensor, Verdict)
 from capp.sensors import sensor_from_dict
 from capp.signals import SanSignals
 from capp.signals.signals import COPP_CLOSE_PIPS, COPP_PERCENTAGE
@@ -149,6 +156,9 @@ class CStrategies:
         s10_touch_bayes_hi: float = S10_TOUCH_BAYES_HI,
         s10_touch_bayes_kappa: float = S10_TOUCH_BAYES_KAPPA,
         s10_touch_bayes_method: str = DEFAULT_CANDLE_PROB,
+        s10_loss_pct: float = 0.0,
+        s10_loss_arm: float = 10.0,
+        s10_loss_mode: str = "swing",
     ) -> None:
         self.signals = signals or SanSignals()
         self.active = int(active)  # Strategy_1 .. Strategy_10
@@ -193,6 +203,10 @@ class CStrategies:
         self.s10_touch_bayes_hi = float(s10_touch_bayes_hi)        # 0 = off
         self.s10_touch_bayes_kappa = float(s10_touch_bayes_kappa)
         self.s10_touch_bayes_method = str(s10_touch_bayes_method)
+        # loss-deepening sensor (TASK 52 / 62, V1-T69 / T74): 0 = off
+        self.s10_loss_pct = float(s10_loss_pct)
+        self.s10_loss_arm = float(s10_loss_arm)
+        self.s10_loss_mode = str(s10_loss_mode)
         self._s10: Dict[int, _S10State] = {}
         self._s10_pending_entry: Dict[int, float] = {}
         self._s10_stash: Dict[int, _S10State] = {}    # last state seen flat / loaded from file
@@ -220,7 +234,9 @@ class CStrategies:
                    s10_touch_k=profile.s10_touch_k, s10_touch_n=profile.s10_touch_n,
                    s10_touch_bayes_hi=profile.s10_touch_bayes_hi,
                    s10_touch_bayes_kappa=profile.s10_touch_bayes_kappa,
-                   s10_touch_bayes_method=profile.s10_touch_bayes_method, **kw)
+                   s10_touch_bayes_method=profile.s10_touch_bayes_method,
+                   s10_loss_pct=profile.s10_loss_pct, s10_loss_arm=profile.s10_loss_arm,
+                   s10_loss_mode=profile.s10_loss_mode, **kw)
 
     # ------------------------------------------------------------------ API
     def evaluate(
@@ -363,23 +379,51 @@ class CStrategies:
         except (IndexError, TypeError, AttributeError):
             pass
         d = 1.0 if position_side == SIG.BUY else -1.0
-        if self.s10_touch_k > 0.0:
-            # guard window (V1-T73 sensors): started at the first in-trade
-            # candle with that candle's ATR and the mean tick volume before it
-            if st.guard is None:
-                st.guard = self._s10_make_guard()
-                st.guard.start(int(d), EntryContext(st.entry, float(pip), atr_pips_of(ind, 1),
-                                                    self._s10_vref(ind)))
-            try:
-                o, h, l = (float(mql_at(x, 1)) for x in (ind.open, ind.high, ind.low))
-                try:
-                    v = float(mql_at(ind.tick_volume, 1))
-                except (IndexError, TypeError, ValueError, AttributeError):
-                    v = float("nan")
-                st.guard.update(CandleInput(o, h, l, close, float(pip), v))
-            except (IndexError, TypeError, ValueError, AttributeError):
-                pass
+        # sensors (V1-T73 / T74), started at the first in-trade candle with
+        # that candle's ATR and the mean tick volume before it
+        self._s10_start_sensors(st, int(d), float(pip), ind)
+        self._s10_sync_entry(st)
+        try:
+            o, h, l = (float(mql_at(x, 1)) for x in (ind.open, ind.high, ind.low))
+        except (IndexError, TypeError, ValueError, AttributeError):
+            o = h = l = close
+        try:
+            v = float(mql_at(ind.tick_volume, 1))
+        except (IndexError, TypeError, ValueError, AttributeError):
+            v = float("nan")
+        ci = CandleInput(o, h, l, close, float(pip), v)
+        for s in st.sensors():
+            s.update(ci)
         return d * (close - st.entry) / pip
+
+    def _s10_start_sensors(self, st: "_S10State", d: int, pip: float, ind: IndData) -> None:
+        """Create the position's sensors once: profit retention (always),
+        loss deepening (if s10_loss_pct > 0), guard window (if s10_touch_k > 0).
+        A state restored without a profit sensor (older file) seeds its peak."""
+        new = [x for x in ("profit", "loss", "guard") if getattr(st, x) is None]
+        if not new:
+            return
+        ctx = EntryContext(st.entry, pip, atr_pips_of(ind, 1), self._s10_vref(ind))
+        if st.profit is None:
+            st.profit = ProfitRetentionSensor(self.s10_close_pips, self.s10_percentage)
+            st.profit.start(d, ctx)
+            if st.peak > float("-inf"):
+                st.profit.peak = st.peak
+        if st.loss is None and self.s10_loss_pct > 0.0:
+            st.loss = LossDeepeningSensor(self.s10_loss_pct, self.s10_loss_arm, self.s10_loss_mode)
+            st.loss.start(d, ctx)
+        if st.guard is None and self.s10_touch_k > 0.0:
+            st.guard = self._s10_make_guard()
+            st.guard.start(d, ctx)
+
+    @staticmethod
+    def _s10_sync_entry(st: "_S10State") -> None:
+        """Keep every sensor on the state's entry (the fill price can arrive
+        after the first in-trade candle)."""
+        for top in st.sensors():
+            for s in _walk(top):
+                if s.ctx is not None and s.ctx.entry != st.entry:
+                    s.ctx.entry = st.entry
 
     def _s10_make_guard(self) -> Sensor:
         """The profile's guard window: touch, or touch OR bayes (V1-T70 / T72)."""
@@ -451,8 +495,10 @@ class CStrategies:
             if t is None or t <= st.last_time or c != c:
                 continue
             st.peak = max(st.peak, d * (float(c) - st.entry) / st.pip)
-            if st.guard is not None:         # missed candles count; closes only (flat candle)
-                st.guard.update(CandleInput(float(c), float(c), float(c), float(c), st.pip))
+            flat = CandleInput(float(c), float(c), float(c), float(c), st.pip)
+            self._s10_sync_entry(st)
+            for s in st.sensors():           # missed candles: closes only (flat candle)
+                s.observe(flat)
             st.last_time = t
             n += 1
         return n
@@ -857,13 +903,15 @@ class CStrategies:
         st.peak = max(st.peak, st.curr)
         st.bars += 1
         self.last_s10[int(symbol_id)] = st
-        if SanSignals.close_on_profit_percentage_sig(
-                st.curr, st.peak, self.s10_close_pips, self.s10_percentage) == SIG.CLOSE:
-            st.reason = "retention"
+        if st.profit is not None and st.profit.verdict == Verdict.CLOSE:
+            st.reason = "retention"          # profit sensor (closeOnProfitPercentageSIG)
             return SIG.CLOSE
         opposite = SIG.SELL if position_side == SIG.BUY else SIG.BUY
         if st.peak >= self.s10_guard_pips and pt in (SIG.CLOSE, SIG.SIDEWAYS, opposite):
             st.reason = f"signal {pt.name}"
+            return SIG.CLOSE
+        if st.loss is not None and st.loss.verdict == Verdict.FAIL:
+            st.reason = "loss"               # loss sensor (closeOnLossPercentageSIG)
             return SIG.CLOSE
         if st.guard is not None and st.guard.verdict == Verdict.FAIL:
             st.reason = "touch_fail"         # loss sensor: no pass within the window
@@ -927,6 +975,11 @@ class _S10State:
     pip: float = float("nan")
     last_time: Optional[datetime] = None     # last closed bar folded into peak
     guard: Optional[Sensor] = None           # guard window (V1-T70/T72/T73 sensors)
+    profit: Optional[Sensor] = None          # profit retention sensor (V1-T74)
+    loss: Optional[Sensor] = None            # loss deepening sensor (V1-T74, opt-in)
+
+    def sensors(self) -> List[Sensor]:
+        return [s for s in (self.profit, self.loss, self.guard) if s is not None]
 
     @property
     def touched(self) -> bool:
@@ -936,7 +989,9 @@ class _S10State:
         return {"side": self.side.name, "entry": self.entry, "peak": self.peak,
                 "bars": self.bars, "pip": self.pip,
                 "last_time": self.last_time.isoformat() if self.last_time else None,
-                "guard": self.guard.to_dict() if self.guard is not None else None}
+                "guard": self.guard.to_dict() if self.guard is not None else None,
+                "profit": self.profit.to_dict() if self.profit is not None else None,
+                "loss": self.loss.to_dict() if self.loss is not None else None}
 
     @classmethod
     def from_dict(cls, d: Dict[str, Any]) -> "_S10State":
@@ -947,7 +1002,9 @@ class _S10State:
         return cls(side=side, entry=float(d["entry"]), peak=float(d["peak"]),
                    bars=int(d.get("bars", 0)), pip=float(d.get("pip", float("nan"))),
                    last_time=datetime.fromisoformat(lt) if lt else None,
-                   guard=sensor_from_dict(d["guard"]) if d.get("guard") else None)
+                   guard=sensor_from_dict(d["guard"]) if d.get("guard") else None,
+                   profit=sensor_from_dict(d["profit"]) if d.get("profit") else None,
+                   loss=sensor_from_dict(d["loss"]) if d.get("loss") else None)
 
 
 @dataclass

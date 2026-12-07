@@ -71,6 +71,10 @@ class StrategyProfile:
     s10_touch_bayes_hi: float = 0.0
     s10_touch_bayes_kappa: float = 0.5
     s10_touch_bayes_method: str = "heuristic"     # capp.physics.candle_prob method (V1-T73)
+    # loss-deepening sensor (TASK 52 / 62, V1-T74): pct 0 = off; arm pips; swing | step
+    s10_loss_pct: float = 0.0
+    s10_loss_arm: float = 10.0
+    s10_loss_mode: str = "swing"
     # entry MA gate (TASK 39 follow-up): (fast, mid) IMA periods; flat entries
     # need fast > mid for BUY, fast < mid for SELL. None = off
     entry_ma_gate: Optional[Tuple[int, int]] = None
@@ -89,6 +93,8 @@ class StrategyProfile:
         if self.s10_touch_bayes_method not in CANDLE_PROBS:
             raise ValueError(f"profile {self.name}: s10_touch_bayes_method must be one of "
                              f"{sorted(CANDLE_PROBS)}")
+        if self.s10_loss_pct < 0 or self.s10_loss_arm < 0 or self.s10_loss_mode not in ("swing", "step"):
+            raise ValueError(f"profile {self.name}: s10_loss_pct, s10_loss_arm >= 0, mode swing | step")
         if self.s10_touch_bayes_hi > 0 and self.s10_touch_k <= 0:
             raise ValueError(f"profile {self.name}: s10_touch_bayes_hi needs the touch guard (s10_touch_k > 0)")
         if self.entry_ma_gate is not None:
@@ -131,6 +137,8 @@ class StrategyProfile:
                 parts.append(f"touch={self.s10_touch_k:g}ATR/{self.s10_touch_n}bars")
                 if self.s10_touch_bayes_hi > 0:
                     parts.append(f"|bayes>={self.s10_touch_bayes_hi:g}(κ{self.s10_touch_bayes_kappa:g})")
+            if self.s10_loss_pct > 0:
+                parts.append(f"loss={self.s10_loss_mode}{self.s10_loss_pct:.0%}(arm {self.s10_loss_arm:g}p)")
         if self.entry_ma_gate:
             parts.append(f"entry=ima{self.entry_ma_gate[0]}>ima{self.entry_ma_gate[1]}")
         close = self.close_when
@@ -218,6 +226,9 @@ _ALL = [
     _p("s10_touch_bayes", "s10_touch + Bayesian pass: the trade also passes when the "
        "candle-body posterior reaches 0.7 (touch OR bayes >= 0.7; TASK 59; M1)",
        strategy=10, s10_touch_k=0.1, s10_touch_n=20, s10_touch_bayes_hi=0.7),
+    _p("s10_loss", "S10 guard + loss-deepening sensor: CLOSE when the loss passes 1.3 × the "
+       "previous bar's max loss (floor 20 p) (TASK 52 step arm20 30 %; TASK 62)",
+       strategy=10, s10_loss_pct=0.30, s10_loss_arm=20.0, s10_loss_mode="step"),
     _p("s10_guard3", "S10 with a 3-pip guard phase", strategy=10, s10_guard_pips=3.0),
     _p("s10_guard10", "S10 with a 10-pip guard phase", strategy=10, s10_guard_pips=10.0),
     _p("s10_guard_fm", "S10 guard + entry gate: BUY only if ima5 > ima14, SELL only if "

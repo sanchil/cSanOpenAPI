@@ -4,10 +4,13 @@ Life cycle: start(side, ctx) at the first in-trade candle, then update(ci)
 once per closed in-trade candle (CandleInput, oldest → newest). update
 returns a SensorReading: value (sensor-specific, e.g. a posterior or a
 touch ratio) and a verdict:
-  HOLD  no decision yet
-  PASS  the trade has shown enough life; the sensor's job is done
-  FAIL  the sensor gives up on the trade (the caller decides to close)
-A sensor that has passed or failed keeps that verdict. to_dict() /
+  HOLD   no decision yet
+  PASS   the trade has shown enough life; the sensor's job is done
+  FAIL   the sensor gives up on the trade (loss side; the caller closes)
+  CLOSE  take the profit now (profit side; the caller closes) — TASK 62
+A sensor that has decided keeps that verdict. observe(ci) feeds a candle
+the strategy did not act on (missed bars after a reconnect): by default the
+same as update(); profit / loss sensors only track their levels there. to_dict() /
 sensor_from_dict() persist the state (e.g. strategy_state.json).
 """
 
@@ -27,6 +30,7 @@ class Verdict(str, Enum):
     HOLD = "HOLD"
     PASS = "PASS"
     FAIL = "FAIL"
+    CLOSE = "CLOSE"
 
 
 @dataclass(frozen=True)
@@ -75,6 +79,14 @@ class Sensor(ABC):
     @abstractmethod
     def _update(self, ci: CandleInput) -> SensorReading:
         ...
+
+    def observe(self, ci: CandleInput) -> None:
+        """A candle seen late (no decision taken on it). Default: update()."""
+        self.update(ci)
+
+    def _curr_pips(self, ci: CandleInput) -> float:
+        """Open profit at the candle's close, pips (side-signed)."""
+        return self.side * (ci.c - self.ctx.entry) / self.ctx.pip
 
     @property
     def verdict(self) -> Verdict:

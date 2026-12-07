@@ -12,6 +12,13 @@ is listed on each class (`cost`) and in SENSORS; all are O(1) and cheap
                 sigmoid(bias + score) — a naive-Bayes / logistic form that
                 trusts confident candles more than BayesSensor does. PASS at
                 >= hi, FAIL at <= lo. New, untested in replay.
+  ProfitRetentionSensor  closeOnProfitPercentageSIG (V1-T60) on the candle
+                closes: tracks the peak profit, CLOSE once armed and the
+                profit falls below (1 − pct) × peak. Profit sensor; the
+                Strategy_10 retention exit. (TASK 62)
+  LossDeepeningSensor    closeOnLossPercentageSIG + LossTracker (V1-T69):
+                FAIL when the loss deepens past (1 + pct) × reference
+                (swing / step reference, arm floor). Loss sensor. (TASK 62)
   AnyOf / AllOf combine sensors (PASS on any / all; FAIL on all / any).
   GuardWindow   sensor + window: FAIL when the window ends (n candles)
                 without a PASS. The Strategy_10 touch guard is
@@ -25,6 +32,9 @@ from typing import Any, Dict, List, Optional
 
 from capp.physics.candle_bayes import _logit, _sigmoid, bayes_step, decay_for_window
 from capp.physics.candle_prob import DEFAULT_CANDLE_PROB, CandleInput, candle_prob_side
+from capp.signals.signals import (COLP_ARM_PIPS, COLP_PERCENTAGE, COPP_ARM_FACTOR,
+                                  COPP_CLOSE_PIPS, COPP_PERCENTAGE, LossTracker, SanSignals)
+from csys.ctypes import SIG
 from capp.sensors.base import (SENSORS, EntryContext, Sensor, SensorReading, Verdict,
                                register_sensor)
 
@@ -156,6 +166,108 @@ class LogitSensor(Sensor):
 
     def _load(self, s: Dict[str, Any]) -> None:
         self.score = float(s.get("score", 0.0))
+
+
+@register_sensor
+class ProfitRetentionSensor(Sensor):
+    """Profit sensor: value = open profit at the close (pips); CLOSE when
+    SanSignals.close_on_profit_percentage_sig(curr, peak, …) says CLOSE."""
+
+    kind = "profit_retention"
+    cost = "O(1) per candle, ≈ 1 µs"
+
+    def __init__(self, close_pips: float = COPP_CLOSE_PIPS, percentage: float = COPP_PERCENTAGE,
+                 arm_factor: float = COPP_ARM_FACTOR, allowance_pips: float = 0.0) -> None:
+        super().__init__()
+        self.close_pips, self.percentage = float(close_pips), float(percentage)
+        self.arm_factor, self.allowance_pips = float(arm_factor), float(allowance_pips)
+        self.curr, self.peak = _NAN, -math.inf
+
+    def _start(self) -> None:
+        self.curr, self.peak = _NAN, -math.inf
+
+    @property
+    def armed(self) -> bool:
+        thr = (1.0 - self.percentage) * (self.peak - self.allowance_pips)
+        return thr > 0 and thr > self.arm_factor * self.close_pips
+
+    def _track(self, ci: CandleInput) -> None:
+        c = self._curr_pips(ci)
+        if c == c:
+            self.curr = c
+            self.peak = max(self.peak, c)
+
+    def _update(self, ci: CandleInput) -> SensorReading:
+        self._track(ci)
+        sig = SanSignals.close_on_profit_percentage_sig(
+            self.curr, self.peak, self.close_pips, self.percentage,
+            arm_factor=self.arm_factor, allowance_pips=self.allowance_pips)
+        return SensorReading(self.curr, Verdict.CLOSE if sig == SIG.CLOSE else Verdict.HOLD)
+
+    def observe(self, ci: CandleInput) -> None:
+        """Missed candle: raise the peak only (the exit is judged live)."""
+        self.bars += 1
+        if self.reading.verdict == Verdict.HOLD:
+            self._track(ci)
+
+    def params(self) -> Dict[str, Any]:
+        return {"close_pips": self.close_pips, "percentage": self.percentage,
+                "arm_factor": self.arm_factor, "allowance_pips": self.allowance_pips}
+
+    def _state(self) -> Dict[str, Any]:
+        return {"curr": self.curr, "peak": self.peak if self.peak > -math.inf else None}
+
+    def _load(self, s: Dict[str, Any]) -> None:
+        self.curr = float(s.get("curr", _NAN))
+        self.peak = -math.inf if s.get("peak") is None else float(s["peak"])
+
+
+@register_sensor
+class LossDeepeningSensor(Sensor):
+    """Loss sensor: value = depth = loss / max(reference, arm); FAIL when
+    SanSignals.close_on_loss_percentage_sig(curr, ref, pct, arm) says CLOSE."""
+
+    kind = "loss_deepening"
+    cost = "O(1) per candle, ≈ 2 µs"
+
+    def __init__(self, percentage: float = COLP_PERCENTAGE, arm_pips: float = COLP_ARM_PIPS,
+                 mode: str = "swing") -> None:
+        super().__init__()
+        self.percentage, self.arm_pips, self.mode = float(percentage), float(arm_pips), mode
+        self.tracker = LossTracker(mode)
+        self.ref = 0.0
+
+    def _start(self) -> None:
+        self.tracker = LossTracker(self.mode)
+        self.ref = 0.0
+
+    def _update(self, ci: CandleInput) -> SensorReading:
+        c = self._curr_pips(ci)
+        self.ref = self.tracker.update(c)
+        sig = SanSignals.close_on_loss_percentage_sig(c, self.ref, self.percentage,
+                                                      arm_pips=self.arm_pips)
+        v = self.tracker.depth(self.arm_pips)
+        return SensorReading(v, Verdict.FAIL if sig == SIG.CLOSE else Verdict.HOLD)
+
+    def observe(self, ci: CandleInput) -> None:
+        """Missed candle: track the loss only."""
+        self.bars += 1
+        if self.reading.verdict == Verdict.HOLD:
+            self.ref = self.tracker.update(self._curr_pips(ci))
+
+    def params(self) -> Dict[str, Any]:
+        return {"percentage": self.percentage, "arm_pips": self.arm_pips, "mode": self.mode}
+
+    def _state(self) -> Dict[str, Any]:
+        t = self.tracker
+        return {"loss": t.loss, "max_loss": t.max_loss, "ref_loss": t.ref_loss, "tbars": t.bars,
+                "ref": self.ref}
+
+    def _load(self, s: Dict[str, Any]) -> None:
+        t = self.tracker = LossTracker(self.mode)
+        t.loss, t.max_loss = float(s.get("loss", 0.0)), float(s.get("max_loss", 0.0))
+        t.ref_loss, t.bars = float(s.get("ref_loss", 0.0)), int(s.get("tbars", 0))
+        self.ref = float(s.get("ref", 0.0))
 
 
 class _Combo(Sensor):

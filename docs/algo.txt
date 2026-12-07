@@ -545,6 +545,8 @@ Execution policy (all strategies)
 
     Sensors that exist today
       kind     sensor                                      status                    section
+      (since TASK 62 the retention exit and the loss-deepening exit are capp.sensors classes:
+       ProfitRetentionSensor and LossDeepeningSensor, V1-T74)
       profit   closeOnProfitPercentageSIG (arm ≈ 2.78 p,   built, live (s10_guard)   2
                keep 95 % of the peak; variable window:
                opens at arm, ends on a 5 % pullback)
@@ -554,7 +556,8 @@ Execution policy (all strategies)
                                                            s10_touch (V1-T70)
       loss     close (a close above entry; pardon)         replay only (TASK 53)     10
       loss     armed (close ≥ +2.78 p; pardon)             replay only (TASK 53)     10
-      loss     LossTracker / closeOnLossPercentageSIG      built, not wired (TASK 52; V1-T69)
+      loss     LossTracker / closeOnLossPercentageSIG      built, opt-in profile     (TASK 52; V1-T69 / T74)
+                                                           s10_loss
                (loss depth, recovery, deepening)
 
     Atomic metrics available as sensor inputs

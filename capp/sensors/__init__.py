@@ -12,8 +12,10 @@ lists the built-in kinds and their compute cost.
 from capp.sensors.base import (EntryContext, Sensor, SensorReading, Verdict, SENSORS,
                                register_sensor)
 from capp.sensors.sensors import (AllOf, AnyOf, BayesSensor, GuardWindow, LogitSensor,
-                                  TouchSensor, sensor_from_dict)
+                                  LossDeepeningSensor, ProfitRetentionSensor, TouchSensor,
+                                  sensor_from_dict)
 
 __all__ = ["AllOf", "AnyOf", "BayesSensor", "EntryContext", "GuardWindow", "LogitSensor",
+           "LossDeepeningSensor", "ProfitRetentionSensor",
            "SENSORS", "Sensor", "SensorReading", "TouchSensor", "Verdict", "register_sensor",
            "sensor_from_dict"]

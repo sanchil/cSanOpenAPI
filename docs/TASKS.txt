@@ -1370,6 +1370,15 @@ Ofcourse sensors can be based on simple raw metrics such as touch and atr which 
 Bear in mind the compute cost as well. If a metric comes witha high compute cost then please highlight it.
 Such a metric is useful only based on its accuracy.
 
+TASK 62:
+
+Architecture: 
+Port closeOnProfitPercentageSIG and closeOnLossPercentageSIG as profit and loss sensors inside sensor layer and rewire them ...
+
+Check and test its results and behariour ...
+
+
+
 
 
 

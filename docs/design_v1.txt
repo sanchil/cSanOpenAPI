@@ -661,6 +661,7 @@ Out of scope (unless a task explicitly reopens them):
   V1-T60 BUILT       closeOnProfitPercentageSIG (TASK 35): SanSignals.close_on_profit_percentage_sig, pips, stateless (caller tracks the peak); not wired (2026-12-02)
   V1-T61 BUILT       Strategy_10 profit guard (TASK 36): open on peak_trough_sig_v2, closeOnProfitPercentageSIG guard phase then also peak_trough exits, no loss close; profiles s10_guard* (2026-12-02; s10_guard default since 2026-12-07, tag v0.2-s10-guard); rev 2: peak persisted to strategy_state.json, missed bars folded in on reseed
   V1-T62 FIXED       order rejections (OrderErrorEvent / ORDER_REJECTED) raised as OrderRejectedError and logged; were silent and re-sent every bar (2026-12-03)
+  V1-T74 BUILT       profit / loss sensors (TASK 62): ProfitRetentionSensor (closeOnProfitPercentageSIG) and LossDeepeningSensor (closeOnLossPercentageSIG + LossTracker) in capp/sensors; Strategy_10 retention exit rewired onto the profit sensor (results unchanged); opt-in profile s10_loss (2026-12-07)
   V1-T73 BUILT       candle probability registry (capp/physics/candle_prob.py) + sensor layer (capp/sensors: Touch, Bayes, Logit, AnyOf, AllOf, GuardWindow) + tools/candle_prob_eval.py; Strategy_10 guard rewired onto it, results unchanged (TASK 61, 2026-12-07)
   V1-T72 BUILT       Strategy_10 touch-bayes pass (TASK 59): touch OR candle-body posterior >= 0.7 passes the guard window; opt-in profile s10_touch_bayes (2026-12-07)
   V1-T71 BUILT       candle-body Bayesian metric (TASK 59): capp/physics/candle_bayes.py candle_pressure + CandleBayes / candle_bayes (prior, likelihood, evidence, posterior per guard-window candle); heuristic, not wired (2026-12-07)
@@ -3949,9 +3950,50 @@ Verified: smoke test unchanged; replays after the rewire identical to before:
   16-day M1 s10_guard +60.43 / s10_touch +41.95 / s10_touch_bayes +41.95 USD;
   H1 year (k 0.25, N 16) touch 1386.1 p, touch-bayes 1591.2 p; sensor
   round-trip through to_dict / sensor_from_dict.
+
+TASK V1-T74:  [BUILT 2026-12-07]  Profit and loss sensors (TASKS.txt TASK 62; not MQ4)
+
+Spec (capp/sensors/sensors.py; the signal functions stay in signals.py and
+the sensors call them, so there is one implementation of each rule):
+  Verdict gains CLOSE (take profit; the caller closes). Sensor.observe(ci)
+  feeds a missed candle (reconnect): default update(); profit / loss sensors
+  only track their levels there (the exit is judged live).
+  ProfitRetentionSensor(close_pips 2.2, percentage 0.05, arm_factor 1.2,
+    allowance 0): curr = side·(close − entry)/pip, peak = max; CLOSE when
+    SanSignals.close_on_profit_percentage_sig(curr, peak, …) = CLOSE; value
+    = curr; property armed.
+  LossDeepeningSensor(percentage 0.20, arm_pips 10, mode swing | step):
+    ref = LossTracker.update(curr); FAIL when close_on_loss_percentage_sig(
+    curr, ref, pct, arm) = CLOSE; value = depth.
+Strategy_10: _S10State.profit (always) / loss (s10_loss_pct > 0) / guard;
+  all three created together at the first in-trade candle with one
+  EntryContext; their entry is kept in sync with the state's (the fill
+  price can arrive later — this also fixes the V1-T73 guard, which kept the
+  entry it started with). Order each bar: profit CLOSE (retention) →
+  past-guard signal → loss FAIL ("loss") → guard FAIL ("touch_fail").
+  Persisted as sensor dicts; an older state without a profit sensor seeds
+  its peak from the state's peak. The profit verdict is sticky (a failed
+  close order is retried next bar; before it was re-judged).
+Profile: s10_loss = s10_guard + LossDeepeningSensor(0.30, 20 p, step)
+  (TASK 52's best M1 setting). Opt-in: a loss close.
+Verified:
+  - 300 random paths: sensors vs the stateless functions, 0 mismatches;
+    state round trip; an old-format state seeds the peak (6 p → CLOSE at 5 p).
+  - Smoke test unchanged; replays identical to before for the default and
+    the guard profiles: 16-day M1 s10_guard +60.43, s10_touch +41.95,
+    s10_touch_bayes +41.95 USD; H1 year touch 1386.1 p, touch-bayes 1591.2 p;
+    M5 year s10_guard +657.02, M15 +160.14 USD mtm (= V1-T61 / TASK 52 base).
+  - s10_loss vs the TASK 52 harness (step arm20 30 %): M15 year −545.88 USD
+    (TASK 52: −546), M5 −474.14 (TASK 52: −465; that harness no longer exists,
+    likely trade-reset bookkeeping).
+  - M1 year (live timeframe): s10_guard 468 trades +2070.6 p +893.33 USD mtm,
+    identical to V1-T61 / T70; s10_loss 646 trades +156.68 USD, worst −627.8 p
+    (TASK 52: +157).
 ================================================================================
 10. TASK STATUS BOARD (update as work lands)
 ================================================================================
+  V1-T74   B       BUILT       profit / loss sensors (TASK 62); retention
+                               exit rewired; opt-in profile s10_loss
   V1-T73   B       BUILT       candle probability registry + capp/sensors
                                (TASK 61); Strategy_10 guard rewired
   V1-T72   B       BUILT       touch-bayes pass (TASK 59); opt-in profile
