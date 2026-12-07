@@ -53,6 +53,15 @@ unknown). The trade passes ("touch") once a closed candle's high (BUY) / low
 in-trade candles and nothing else closes it, Strategy_10 emits CLOSE
 (reason "touch_fail"). After a touch the trade runs as plain s10_guard.
 No cooling. This is a loss close: off by default (s10_touch_k = 0).
+Since V1-T73 the guard is a capp.sensors GuardWindow(TouchSensor) (or
+GuardWindow(AnyOf(TouchSensor, BayesSensor)) for the Bayesian pass), kept
+in the position state and persisted with it.
+Bayesian pass (TASK 59, V1-T72, profile s10_touch_bayes): with
+s10_touch_bayes_hi > 0 the trade also passes when the candle-body posterior
+(capp/physics/candle_bayes.py, κ = s10_touch_bayes_kappa, prior 0.5, no
+decay; candles shrunk by the entry ATR and the mean tick volume of the 60
+bars before the first in-trade candle) reaches that value: touch OR
+posterior >= hi. A low posterior never closes.
 
 Entry MA gate (TASK 39 follow-up, opt-in, any strategy): with
 entry_ma_gate=(fast, mid) a flat-book BUY needs ima<fast> > ima<mid> at the
@@ -74,6 +83,9 @@ from datetime import datetime
 from typing import Any, Dict, Iterable, Optional, Sequence, Tuple
 
 from csys.ctypes import IndData, SIG, T_SIG
+from capp.physics.candle_prob import DEFAULT_CANDLE_PROB, CandleInput
+from capp.sensors import AnyOf, BayesSensor, EntryContext, GuardWindow, Sensor, TouchSensor, Verdict
+from capp.sensors import sensor_from_dict
 from capp.signals import SanSignals
 from capp.signals.signals import COPP_CLOSE_PIPS, COPP_PERCENTAGE
 from capp.signals.stats import mql_at, mql_index, resolve_pip
@@ -98,6 +110,9 @@ S10_GUARD_PIPS = 5.0
 S10_TOUCH_K = 0.0
 S10_TOUCH_N = 20
 S10_TOUCH_FALLBACK_PIPS = 1.0
+S10_TOUCH_BAYES_HI = 0.0          # 0 = off; s10_touch_bayes uses 0.7
+S10_TOUCH_BAYES_KAPPA = 0.5
+S10_TOUCH_BAYES_VREF_BARS = 60
 
 # ProfitTrail defaults (not MQ4; V1-T38). Checked on 2026-10-16 USDJPY M1
 # only: A=3 / K=2 turned the 15:46 BUY from +11.8p into about +33.6p.
@@ -131,6 +146,9 @@ class CStrategies:
         entry_ma_gate: Optional[Tuple[int, int]] = None,
         s10_touch_k: float = S10_TOUCH_K,
         s10_touch_n: int = S10_TOUCH_N,
+        s10_touch_bayes_hi: float = S10_TOUCH_BAYES_HI,
+        s10_touch_bayes_kappa: float = S10_TOUCH_BAYES_KAPPA,
+        s10_touch_bayes_method: str = DEFAULT_CANDLE_PROB,
     ) -> None:
         self.signals = signals or SanSignals()
         self.active = int(active)  # Strategy_1 .. Strategy_10
@@ -172,6 +190,9 @@ class CStrategies:
         self.s10_percentage = float(s10_percentage)
         self.s10_touch_k = float(s10_touch_k)          # 0 = touch guard off
         self.s10_touch_n = int(s10_touch_n)
+        self.s10_touch_bayes_hi = float(s10_touch_bayes_hi)        # 0 = off
+        self.s10_touch_bayes_kappa = float(s10_touch_bayes_kappa)
+        self.s10_touch_bayes_method = str(s10_touch_bayes_method)
         self._s10: Dict[int, _S10State] = {}
         self._s10_pending_entry: Dict[int, float] = {}
         self._s10_stash: Dict[int, _S10State] = {}    # last state seen flat / loaded from file
@@ -196,7 +217,10 @@ class CStrategies:
                    s10_guard_pips=profile.s10_guard_pips, s10_close_pips=profile.s10_close_pips,
                    s10_percentage=profile.s10_percentage,
                    entry_ma_gate=profile.entry_ma_gate,
-                   s10_touch_k=profile.s10_touch_k, s10_touch_n=profile.s10_touch_n, **kw)
+                   s10_touch_k=profile.s10_touch_k, s10_touch_n=profile.s10_touch_n,
+                   s10_touch_bayes_hi=profile.s10_touch_bayes_hi,
+                   s10_touch_bayes_kappa=profile.s10_touch_bayes_kappa,
+                   s10_touch_bayes_method=profile.s10_touch_bayes_method, **kw)
 
     # ------------------------------------------------------------------ API
     def evaluate(
@@ -340,18 +364,38 @@ class CStrategies:
             pass
         d = 1.0 if position_side == SIG.BUY else -1.0
         if self.s10_touch_k > 0.0:
-            # touch guard: size fixed at the first in-trade candle; best
-            # excursion of the closed candle (high for BUY, low for SELL)
-            if st.touch_thr != st.touch_thr:
-                atr = atr_pips_of(ind, 1)
-                st.touch_thr = (self.s10_touch_k * atr if atr == atr and atr > 0
-                                else S10_TOUCH_FALLBACK_PIPS)
+            # guard window (V1-T73 sensors): started at the first in-trade
+            # candle with that candle's ATR and the mean tick volume before it
+            if st.guard is None:
+                st.guard = self._s10_make_guard()
+                st.guard.start(int(d), EntryContext(st.entry, float(pip), atr_pips_of(ind, 1),
+                                                    self._s10_vref(ind)))
             try:
-                ext = float(mql_at(ind.high if d > 0 else ind.low, 1))
-                st.fav = d * (ext - st.entry) / pip
+                o, h, l = (float(mql_at(x, 1)) for x in (ind.open, ind.high, ind.low))
+                try:
+                    v = float(mql_at(ind.tick_volume, 1))
+                except (IndexError, TypeError, ValueError, AttributeError):
+                    v = float("nan")
+                st.guard.update(CandleInput(o, h, l, close, float(pip), v))
             except (IndexError, TypeError, ValueError, AttributeError):
-                st.fav = float("nan")
+                pass
         return d * (close - st.entry) / pip
+
+    def _s10_make_guard(self) -> Sensor:
+        """The profile's guard window: touch, or touch OR bayes (V1-T70 / T72)."""
+        s: Sensor = TouchSensor(self.s10_touch_k, S10_TOUCH_FALLBACK_PIPS)
+        if self.s10_touch_bayes_hi > 0.0:
+            s = AnyOf(s, BayesSensor(self.s10_touch_bayes_method, self.s10_touch_bayes_kappa,
+                                     hi=self.s10_touch_bayes_hi))
+        return GuardWindow(s, self.s10_touch_n)
+
+    @staticmethod
+    def _s10_vref(ind: IndData) -> float:
+        try:
+            tv = list(ind.tick_volume)[-(S10_TOUCH_BAYES_VREF_BARS + 1):-1]
+            return sum(tv) / len(tv) if tv else float("nan")
+        except (TypeError, AttributeError):
+            return float("nan")
 
     def _s10_adopt(self, sid: int, side: SIG, entry_price: float,
                    new_trade: bool) -> Optional["_S10State"]:
@@ -407,9 +451,8 @@ class CStrategies:
             if t is None or t <= st.last_time or c != c:
                 continue
             st.peak = max(st.peak, d * (float(c) - st.entry) / st.pip)
-            st.bars += 1                     # touch guard: missed candles count
-            if st.touch_thr == st.touch_thr and st.peak >= st.touch_thr:
-                st.touched = True            # closes only (no highs here): conservative
+            if st.guard is not None:         # missed candles count; closes only (flat candle)
+                st.guard.update(CandleInput(float(c), float(c), float(c), float(c), st.pip))
             st.last_time = t
             n += 1
         return n
@@ -814,9 +857,6 @@ class CStrategies:
         st.peak = max(st.peak, st.curr)
         st.bars += 1
         self.last_s10[int(symbol_id)] = st
-        if (self.s10_touch_k > 0.0 and not st.touched
-                and st.fav == st.fav and st.fav >= st.touch_thr):
-            st.touched = True
         if SanSignals.close_on_profit_percentage_sig(
                 st.curr, st.peak, self.s10_close_pips, self.s10_percentage) == SIG.CLOSE:
             st.reason = "retention"
@@ -825,8 +865,8 @@ class CStrategies:
         if st.peak >= self.s10_guard_pips and pt in (SIG.CLOSE, SIG.SIDEWAYS, opposite):
             st.reason = f"signal {pt.name}"
             return SIG.CLOSE
-        if self.s10_touch_k > 0.0 and not st.touched and st.bars >= self.s10_touch_n:
-            st.reason = "touch_fail"         # loss sensor: no touch within the window
+        if st.guard is not None and st.guard.verdict == Verdict.FAIL:
+            st.reason = "touch_fail"         # loss sensor: no pass within the window
             return SIG.CLOSE
         st.reason = "guard" if st.peak < self.s10_guard_pips else "hold"
         return SIG.NOSIG
@@ -838,8 +878,14 @@ class CStrategies:
         st = self.last_s10.get(int(symbol_id))
         if st is None or st.reason in ("guard", "hold", ""):
             return None
-        extra = (f", touch {st.touch_thr:.2f}p not reached in {st.bars} bars"
-                 if st.reason == "touch_fail" else "")
+        extra = ""
+        if st.reason == "touch_fail" and st.guard is not None:
+            extra = f", no pass in {st.guard.bars} bars"
+            for s in _walk(st.guard):
+                if isinstance(s, TouchSensor):
+                    extra += f", touch {s.thr:.2f}p (best {s.best:+.2f}p)"
+                elif isinstance(s, BayesSensor):
+                    extra += f", posterior {s.post:.2f} < {s.hi:g}"
         return (f"CLOSE (s10 {st.reason}: {st.curr:+.1f}p, peak {st.peak:+.1f}p, "
                 f"guard {self.s10_guard_pips:g}p{extra})")
 
@@ -859,6 +905,15 @@ class CStrategies:
         self.signals.reset_state(symbol_id)
 
 
+def _walk(s: Sensor):
+    """A sensor and all its children."""
+    yield s
+    for c in getattr(s, "children", []):
+        yield from _walk(c)
+    if hasattr(s, "sensor"):
+        yield from _walk(s.sensor)
+
+
 @dataclass
 class _S10State:
     """Strategy_10 per-symbol open-position state (V1-T61)."""
@@ -871,15 +926,17 @@ class _S10State:
     reason: str = ""
     pip: float = float("nan")
     last_time: Optional[datetime] = None     # last closed bar folded into peak
-    touch_thr: float = float("nan")          # touch guard: sensor size (pips)
-    touched: bool = False                    # touch guard: passed
-    fav: float = float("nan")                # closed candle's best excursion (pips)
+    guard: Optional[Sensor] = None           # guard window (V1-T70/T72/T73 sensors)
+
+    @property
+    def touched(self) -> bool:
+        return self.guard is not None and self.guard.verdict == Verdict.PASS
 
     def to_dict(self) -> Dict[str, Any]:
         return {"side": self.side.name, "entry": self.entry, "peak": self.peak,
                 "bars": self.bars, "pip": self.pip,
                 "last_time": self.last_time.isoformat() if self.last_time else None,
-                "touch_thr": self.touch_thr, "touched": self.touched}
+                "guard": self.guard.to_dict() if self.guard is not None else None}
 
     @classmethod
     def from_dict(cls, d: Dict[str, Any]) -> "_S10State":
@@ -890,8 +947,7 @@ class _S10State:
         return cls(side=side, entry=float(d["entry"]), peak=float(d["peak"]),
                    bars=int(d.get("bars", 0)), pip=float(d.get("pip", float("nan"))),
                    last_time=datetime.fromisoformat(lt) if lt else None,
-                   touch_thr=float(d.get("touch_thr", float("nan"))),
-                   touched=bool(d.get("touched", False)))
+                   guard=sensor_from_dict(d["guard"]) if d.get("guard") else None)
 
 
 @dataclass

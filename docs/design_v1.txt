@@ -661,6 +661,9 @@ Out of scope (unless a task explicitly reopens them):
   V1-T60 BUILT       closeOnProfitPercentageSIG (TASK 35): SanSignals.close_on_profit_percentage_sig, pips, stateless (caller tracks the peak); not wired (2026-12-02)
   V1-T61 BUILT       Strategy_10 profit guard (TASK 36): open on peak_trough_sig_v2, closeOnProfitPercentageSIG guard phase then also peak_trough exits, no loss close; profiles s10_guard* (2026-12-02; s10_guard default since 2026-12-07, tag v0.2-s10-guard); rev 2: peak persisted to strategy_state.json, missed bars folded in on reseed
   V1-T62 FIXED       order rejections (OrderErrorEvent / ORDER_REJECTED) raised as OrderRejectedError and logged; were silent and re-sent every bar (2026-12-03)
+  V1-T73 BUILT       candle probability registry (capp/physics/candle_prob.py) + sensor layer (capp/sensors: Touch, Bayes, Logit, AnyOf, AllOf, GuardWindow) + tools/candle_prob_eval.py; Strategy_10 guard rewired onto it, results unchanged (TASK 61, 2026-12-07)
+  V1-T72 BUILT       Strategy_10 touch-bayes pass (TASK 59): touch OR candle-body posterior >= 0.7 passes the guard window; opt-in profile s10_touch_bayes (2026-12-07)
+  V1-T71 BUILT       candle-body Bayesian metric (TASK 59): capp/physics/candle_bayes.py candle_pressure + CandleBayes / candle_bayes (prior, likelihood, evidence, posterior per guard-window candle); heuristic, not wired (2026-12-07)
   V1-T70 BUILT       Strategy_10 touch guard (TASK 53/56/57): loss sensor k·ATR within N closed candles else CLOSE; opt-in profile s10_touch (k 0.1, N 20); default s10_guard unchanged (2026-12-07)
   V1-T69 BUILT       loss-deepening exit (TASK 52, EXIT 8): SanSignals.close_on_loss_percentage_sig + LossTracker (swing / step reference, arm floor), not wired; on candle + s10_guard it loses on every timeframe over a year (2026-12-04)
   V1-T68 BUILT       slope retention (TASK 44): SlopeRetention = MQ4 SlopeSingle::analyze (slopeAnalyzerSIG, IMA120) with units fixed + decay_bars + follow() exit mode; T_SIG.slope_analyzer_sig, logged only; stand-alone and as s10_guard exit both lose (exit caps the tail but re-entry churn) (2026-12-03)
@@ -3828,9 +3831,133 @@ One year (4_M1_2025-12-03_2026-12-04, closed trades, net of costs):
   +867.40 USD (−67 USD / year: no stuck M1 trade this year, so the guard is
   pure insurance cost here). With the open −63.8 p BUY marked to market both
   equal the scratch harness exactly (+893.33 / +826.13, 564 trades).
+
+TASK V1-T71:  [BUILT 2026-12-07; metric only, not wired]  Candle-body Bayesian metric (TASKS.txt TASK 59; not MQ4)
+
+Origin: TASK 59 (candle-body trade probabilities for a guard-window sensor),
+refitting MQ4 struct CandleCharacter (ported as candle_character, V1-T58).
+Spec (capp/physics/candle_bayes.py, pips, pure, no state outside CandleBayes):
+  candle_pressure(o, h, l, c, pip_size, v=, v_ref=, atr_pips=, limit=0.3,
+    mode="heuristic"|"clv") → CandlePressure(p_buy, p_raw, reading, strength,
+    body_ratio, clv, w_size, w_vol).
+    heuristic: body / R > limit → body speaks (green BUY, red SELL, strength
+      body / R); else the tails speak (long lower = BUY, long upper = SELL,
+      strength |lower − upper| / R; standard hammer / shooting-star reading);
+      doji → tail balance; no range → 0.5. p_raw = 0.5 + 0.5·strength.
+    clv: p_raw = 0.5 + 0.5·CLV, CLV = (2C − H − L)/R = (C − O)/R + (lower −
+      upper)/R (body and tails with equal weight; Chaikin).
+    Shrinkage only (never scaled up): p_buy = 0.5 + (p_raw − 0.5)·w_size·w_vol,
+      w_size = min(1, R / ATR), w_vol = min(1, V / V_ref); 1 when not given.
+  bayes_step(prior, p_side, kappa=0.5): H = "the trade moves its way";
+    P(e|H) = 0.5 + κ(p_side − 0.5), P(e|¬H) = 0.5 − κ(p_side − 0.5),
+    P(e) = P(e|H)·prior + P(e|¬H)·(1 − prior), posterior = P(e|H)·prior / P(e).
+  CandleBayes(pip_size, prior=0.5, kappa=0.5, limit, mode): start(side),
+    update(o, h, l, c, v=, v_ref=, atr_pips=) per closed in-trade candle →
+    BayesStep(bar, prior, likelihood, likelihood_alt, evidence, posterior,
+    p_side, reading); the posterior is the next prior.
+  candle_bayes(opens, highs, lows, closes, side, pip_size, volumes=, ...) →
+    List[BayesStep] for a window (oldest → newest).
+  κ, limit and the prior are heuristics, not fitted. Sensor rule (pass at
+  posterior ≥ ~0.7, fail at ≤ ~0.3 or at window end) is documented in
+  docs/algo.txt §12, not built.
+Wiring: none (exported from capp.physics only).
+Verified: synthetic candles: green marubozu p_buy 1.00, red body 0.14, hammer
+0.93, shooting star 0.08, doji / flat 0.50; vs ATR 40 p shrinks toward 0.5
+(0.62 / 0.38 / 0.71 / 0.29); BUY window green, hammer, red, green →
+posterior 0.708, 0.764, 0.605, 0.821 (SELL mirror 0.25, 0.12, 0.22, 0.09);
+a neutral candle leaves the prior unchanged. Smoke test unchanged.
+Rev 2 (TASK 60, 2026-12-07): optional time decay. CandleBayes(decay=δ):
+  before each candle t the prior loses δ·t log-odds (logit(prior_t) =
+  logit(posterior_{t−1}) − δ·t); decay_for_window(N, floor, prior) = 2·(logit
+  (prior) − logit(floor)) / (N(N+1)) takes a no-information trade to the floor
+  at candle N (N 10, floor 0.3: 0.50 → 0.30 at candle 10). BayesStep adds
+  prior_raw and decay. Default δ = 0 (rev 1 unchanged). _sigmoid made
+  overflow-safe (long trades drove logit − δ·t below −700).
+
+Replay check (TASK 59 / 60, 2026-12-07; one year, candle vote + s10_guard + sensor rule
+with re-entries; net USD mtm, worst trade p; harness logs/scratch/t59r.py, t60r.py, t60k.py):
+  Discrimination (AUC on base s10_guard trades, bad = final <= −1 ATR, candles 2–5):
+    posterior M1 0.59–0.68, M5 0.80–0.87, M15 0.60–0.65, H1 0.53–0.66;
+    touch score M1 0.53–0.59, M5 0.56–0.58, M15 0.56–0.64, H1 0.85–0.87.
+  Rules (touch k / N per TF: M1 0.1/20, M5 0.1/16, M15 0.1/6, M30 / H1 0.25/16):
+                       M1          M5          M15         M30          H1
+    s10_guard          +893 (−64)  +657 (−422) +160 (−751) −383 (−799)  +218 (−741)
+    touch              +826 (−71)  +837 (−82)  +679 (−84)  +967 (−120)  +755 (−136)
+    touch|bayes>=0.7   +846 (−71)  +837        +679        +972 (−120)  +875 (−65)
+    touch+fail<=0.2    +559        +704        +659        +1022        +606
+    bayes>=0.6 alone   +175        +57         −233        +317         −837
+    fail<=0.2 alone    −1596       −68         +290 (−729) +607         −57
+  Time decay (TASK 60; touch pass, decayed posterior <= 0.3 fails):
+    κ 0.5              +616        +669        +452        +460 … +577  +411 … +467
+    κ 0.2              +603        +846        +543        +919         +733
+    κ 0.1              +765        +835        −18 (−634)  +821         +741
+    bayes + decay alone: 470 – 20 000 trades, −250 … −18 000 USD.
+  Verdict: as a failure trigger the posterior loses (alone) or costs (with touch); with low κ
+  the decay turns it into a clock that roughly matches touch. The one gain: the posterior as an
+  extra pass (touch OR posterior >= 0.7): M1 +20, M30 +5, H1 +120 USD (worst −65 p vs −136 p)
+  → profile s10_touch_bayes (V1-T72).
+
+TASK V1-T72:  [BUILT 2026-12-07; opt-in profile s10_touch_bayes]  Strategy_10 touch-bayes pass (TASKS.txt TASK 59)
+
+Spec (capp/strategies/strategies.py, Strategy_10, on top of V1-T70):
+  s10_touch_bayes_hi > 0 (needs s10_touch_k > 0): at each in-trade closed
+  candle before the pass, candle_pressure(o, h, l, c, pip, v = tick volume,
+  v_ref = mean tick volume of the 60 bars before the first in-trade candle,
+  atr_pips = ATR at the first in-trade candle) → p_side → bayes_step(post,
+  p_side, κ = s10_touch_bayes_kappa, default 0.5); prior 0.5, no decay. The
+  trade passes when touched OR post >= s10_touch_bayes_hi. A low posterior
+  never closes; failure stays "no pass after N candles" (touch_fail, journal
+  adds the posterior). post / atr_entry / vref persist in strategy_state.json.
+Profile: s10_touch_bayes = s10_touch (k 0.1, N 20) + hi 0.7 (M1).
+Verified: smoke test unchanged; 16-day M1: identical to s10_touch (the pass
+never fired) and to the harness; one-year H1 with k 0.25 / N 16: built
+touch 1386.1 p, touch-bayes 1591.2 p = harness (t59r.py) exactly. M1 year
+(harness): s10_touch_bayes +846 USD vs s10_touch +826 vs s10_guard +893.
+
+TASK V1-T73:  [BUILT 2026-12-07]  Candle probability + sensor architecture (TASKS.txt TASK 61; not MQ4)
+
+Metric layer, capp/physics/candle_prob.py:
+  CandleInput(o, h, l, c, pip, v, atr_pips, v_ref); candle_prob(ci, method)
+  → P(buy pressure) 0..1, shared shrinkage toward 0.5 (× min(1, R/ATR) ×
+  min(1, V/V_ref)); candle_prob_side(ci, side, method). Registry CANDLE_PROBS
+  of CandleProbMethod(name, fn, cost, description); register_candle_prob()
+  adds a method. Built in: heuristic (default; body/tail dominance, TASK 59),
+  clv (Chaikin), body (baseline).
+Sensor layer, capp/sensors (business; reads candle_prob, never anatomy):
+  Sensor contract: start(side, EntryContext(entry, pip, atr_pips, v_ref)),
+  update(CandleInput) → SensorReading(value, Verdict HOLD | PASS | FAIL),
+  sticky once decided; to_dict() / sensor_from_dict() persistence; SENSORS
+  registry (kind → class, cost) via @register_sensor.
+  TouchSensor(k): value = best excursion / (k·ATR), PASS at 1.
+  BayesSensor(method, κ, prior, hi, lo, decay_n, floor): V1-T71 posterior.
+  LogitSensor(method, weight, bias, hi, lo, clip): sigmoid(bias + Σ w ·
+    logit(p_side)); new, not replayed.
+  AnyOf / AllOf combinators; GuardWindow(sensor, n): FAIL on expiry.
+Strategy_10: the touch guard (V1-T70) and the Bayes pass (V1-T72) are now
+  _S10State.guard = GuardWindow(TouchSensor) or GuardWindow(AnyOf(Touch,
+  Bayes)); persisted as the sensor dict; missed bars on reseed feed flat
+  candles (close only). New profile field s10_touch_bayes_method.
+Compute cost (Python 3.12, one core): candle_prob heuristic ≈ 4.5–5.5 µs,
+  clv / body ≈ 0.6–1.9 µs; TouchSensor ≈ 0.6 µs, Bayes / Logit ≈ 5–6 µs,
+  window(any) ≈ 8.5 µs per candle. Negligible per bar; nothing costly.
+Accuracy (tools/candle_prob_eval.py, one year, AUC of P(buy) for close[t+N] >
+  close[t], N = 1 / 5 / 20): every method on M1 / M5 / M15 / H1 scores
+  0.475 – 0.498: no forward skill on its own, if anything slightly contrarian
+  (a strong candle is followed by a small pullback). Its use so far is
+  conditional, inside a trade (V1-T71: bad-trade AUC 0.80–0.87 on M5).
+Verified: smoke test unchanged; replays after the rewire identical to before:
+  16-day M1 s10_guard +60.43 / s10_touch +41.95 / s10_touch_bayes +41.95 USD;
+  H1 year (k 0.25, N 16) touch 1386.1 p, touch-bayes 1591.2 p; sensor
+  round-trip through to_dict / sensor_from_dict.
 ================================================================================
 10. TASK STATUS BOARD (update as work lands)
 ================================================================================
+  V1-T73   B       BUILT       candle probability registry + capp/sensors
+                               (TASK 61); Strategy_10 guard rewired
+  V1-T72   B       BUILT       touch-bayes pass (TASK 59); opt-in profile
+                               s10_touch_bayes (touch OR posterior >= 0.7)
+  V1-T71   B       BUILT       candle-body Bayesian metric (TASK 59) + time
+                               decay (TASK 60); capp/physics/candle_bayes.py
   V1-T70   B       BUILT       Strategy_10 touch guard (TASK 53/56/57);
                                opt-in profile s10_touch (k 0.1 ATR, N 20)
 

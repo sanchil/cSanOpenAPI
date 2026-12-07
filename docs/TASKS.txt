@@ -1306,3 +1306,75 @@ TASK 58:
    Tag it as the second working version (v0.3-touch-guard).
 3. Bayesian sensors come later, as a modification of touch.
 
+TASK 59:
+
+Theory of Trade probabilites based on a candle body.
+If there is an existing body of knowledge, lets make use else improvise. 
+Develop a metric in metric layer for a candle body and its behavior
+For an input of O,H,L,C,V -> we get back a list of bayesian probabilities (prior,likelihood,evidence and posterior)
+For each bar we get a posterior that keeps getting updated (for the length of the guard window)
+
+With reference of ../code_reference/code_base_v98.txt
+In  SanTypes.mqh 
+struct CandleCharacter {}
+This captures the candle characteristics. There was an idea which I developed to identify the trade pressure and its
+direction based on a candle. It can be refitted to be used as an input for developing the bayesian idea.
+
+The idea:
+
+IF the candle body is significant in size in relation to its shadow then the candle body has a dominant say
+ - IF the candle body is red then the trade is SELL
+ - IF  the candle body is green then the trade is BUY
+
+IF the shadows are dominant then check the lengths of the shadows. If the body is thin and the tails are long 
+THEN
+ IF the upper tail is long and lower tail is short the trade is SELL (I could be wrong and this can be interpreted as a resistance and hence BUY)
+ IF the upper tail is short and lower tail is long the trade is BUY (I could be wrong and this can be interpreted as a resistance and hence SELL)
+
+The probabilities come from the ratios of the body sizes with respect to their tails. 
+
+However if there is a better way to do this then I am open to the ideas which may be better. 
+Once we have a probability we may need to scale it up, which I hope to avoid.
+
+For now only a metric based on a heuristic which can then be used as a sensor in a guard window.
+
+TASK 60:
+
+Fine tuning posteriors:
+
+OHLCV -> inputs give us a posterior. However we need to add time to these inputs as well.
+Logic; A trade picked up with a guard window of 10 candles loses hope with a time decay. A trade made now at candle zero 
+loses hope a little until next candle and a (little + time weight) more the next and so on ...
+The probabiity or chances of a trade recovering dims with time.
+
+The flaw, this is not true .. we know trades recover, but let's just say we run along with this that time decays trade hopes and prob.
+The prob values can then match the touch sensor values perhaps ?
+
+Time is a factor but how do we tune it depends on observation and the heuristic model we adopt ...
+
+TASK 61:
+
+Architecture:
+
+A new metric derived largely from existing metics and functions:
+A clear probability value of tradeability for a single candle.
+Each candle must have a trade probability value based on an algorithm, default is the current one based on 
+candle structure and chaikin formula. 
+However, this functionality must be extensible.
+
+Such a trade probabiity value of a each candle may be used by sensors such as bayes or softmax, logits etc.
+It should be possible to explore dand build different types of sensors.
+
+Ofcourse sensors can be based on simple raw metrics such as touch and atr which is computationally cheap.
+
+Bear in mind the compute cost as well. If a metric comes witha high compute cost then please highlight it.
+Such a metric is useful only based on its accuracy.
+
+
+
+
+
+
+
+
+

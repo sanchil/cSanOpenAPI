@@ -15,6 +15,8 @@ V1-T58: candle anatomy, slope peak retention, σ bands, return
 autocorrelation / variance ratio, MA cluster spread, linear-regression fit,
 acf (MQ4 truths outside MarketMetrics, in pips).
 V1-T59: pacf / return_pacf (partial autocorrelation of returns, in pips).
+V1-T71: candle-body Bayesian metric (candle_pressure, CandleBayes,
+candle_bayes; TASK 59), not wired.
 """
 
 from __future__ import annotations
@@ -91,8 +93,24 @@ from capp.physics.metrics import (
     variance_ratio,
     zscore_band,
 )
+from capp.physics.candle_bayes import (
+    BayesStep,
+    CandleBayes,
+    CandlePressure,
+    bayes_step,
+    candle_bayes,
+    candle_pressure,
+    decay_for_window,
+)
 
 __all__ = [
+    "BayesStep",
+    "CandleBayes",
+    "CandlePressure",
+    "bayes_step",
+    "candle_bayes",
+    "candle_pressure",
+    "decay_for_window",
     "covariance_matrix_2x2",
     "matrix_determinant",
     "covariance_matrix_determinant",

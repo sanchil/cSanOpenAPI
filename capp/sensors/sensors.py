@@ -1,0 +1,267 @@
+"""Built-in sensors (TASK 61, V1-T73). Compute cost per closed in-trade candle
+is listed on each class (`cost`) and in SENSORS; all are O(1) and cheap
+(microseconds); the candle-probability method dominates (heuristic ≈ 6 µs).
+
+  TouchSensor   raw metric: best high (BUY) / low (SELL) beyond entry vs
+                k × ATR pips. PASS on the first touch. (TASK 53 / 56, V1-T70)
+  BayesSensor   P(trade moves its way) updated per candle from a candle
+                probability (capp.physics.candle_prob): P(e|H) = 0.5 + κ(p −
+                0.5); optional time decay δ·t (TASK 60). PASS at >= hi, FAIL at
+                <= lo. (TASK 59, V1-T71)
+  LogitSensor   evidence sum in log-odds: score = Σ w · logit(p_side), value =
+                sigmoid(bias + score) — a naive-Bayes / logistic form that
+                trusts confident candles more than BayesSensor does. PASS at
+                >= hi, FAIL at <= lo. New, untested in replay.
+  AnyOf / AllOf combine sensors (PASS on any / all; FAIL on all / any).
+  GuardWindow   sensor + window: FAIL when the window ends (n candles)
+                without a PASS. The Strategy_10 touch guard is
+                GuardWindow(TouchSensor) or GuardWindow(AnyOf(Touch, Bayes)).
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Any, Dict, List, Optional
+
+from capp.physics.candle_bayes import _logit, _sigmoid, bayes_step, decay_for_window
+from capp.physics.candle_prob import DEFAULT_CANDLE_PROB, CandleInput, candle_prob_side
+from capp.sensors.base import (SENSORS, EntryContext, Sensor, SensorReading, Verdict,
+                               register_sensor)
+
+_NAN = float("nan")
+
+
+def _with_ctx(ci: CandleInput, ctx: EntryContext) -> CandleInput:
+    """Fill the candle's ATR / V_ref from the entry context when unset."""
+    if ci.atr_pips == ci.atr_pips and ci.v_ref == ci.v_ref:
+        return ci
+    return CandleInput(ci.o, ci.h, ci.l, ci.c, ci.pip, ci.v,
+                       ci.atr_pips if ci.atr_pips == ci.atr_pips else ctx.atr_pips,
+                       ci.v_ref if ci.v_ref == ci.v_ref else ctx.v_ref)
+
+
+@register_sensor
+class TouchSensor(Sensor):
+    """value = best favourable excursion / threshold (1 = touched)."""
+
+    kind = "touch"
+    cost = "O(1) per candle, ≈ 0.5 µs"
+
+    def __init__(self, k: float, fallback_pips: float = 1.0) -> None:
+        super().__init__()
+        self.k, self.fallback_pips = float(k), float(fallback_pips)
+        self.thr = _NAN
+        self.best = -math.inf
+
+    def _start(self) -> None:
+        a = self.ctx.atr_pips
+        self.thr = self.k * a if a == a and a > 0 else self.fallback_pips
+        self.best = -math.inf
+
+    def _update(self, ci: CandleInput) -> SensorReading:
+        ext = ci.h if self.side > 0 else ci.l
+        fav = self.side * (ext - self.ctx.entry) / self.ctx.pip
+        if fav == fav:
+            self.best = max(self.best, fav)
+        v = self.best / self.thr if self.thr > 0 else _NAN
+        return SensorReading(v, Verdict.PASS if self.best >= self.thr else Verdict.HOLD)
+
+    def params(self) -> Dict[str, Any]:
+        return {"k": self.k, "fallback_pips": self.fallback_pips}
+
+    def _state(self) -> Dict[str, Any]:
+        return {"thr": self.thr, "best": self.best if self.best > -math.inf else None}
+
+    def _load(self, s: Dict[str, Any]) -> None:
+        self.thr = float(s.get("thr", _NAN))
+        self.best = -math.inf if s.get("best") is None else float(s["best"])
+
+
+@register_sensor
+class BayesSensor(Sensor):
+    """value = posterior P(trade moves its way)."""
+
+    kind = "bayes"
+    cost = "O(1) per candle, ≈ 7 µs (heuristic method)"
+
+    def __init__(self, method: str = DEFAULT_CANDLE_PROB, kappa: float = 0.5, prior: float = 0.5,
+                 hi: Optional[float] = 0.7, lo: Optional[float] = None,
+                 decay_n: Optional[int] = None, floor: float = 0.3) -> None:
+        super().__init__()
+        self.method, self.kappa, self.prior = method, float(kappa), float(prior)
+        self.hi, self.lo, self.decay_n, self.floor = hi, lo, decay_n, float(floor)
+        self.decay = decay_for_window(decay_n, floor, prior) if decay_n else 0.0
+        self.post = self.prior
+
+    def _start(self) -> None:
+        self.post = self.prior
+
+    def _update(self, ci: CandleInput) -> SensorReading:
+        p_side = candle_prob_side(_with_ctx(ci, self.ctx), self.side, self.method)
+        prior = self.post
+        if self.decay:
+            prior = _sigmoid(_logit(prior) - self.decay * self.bars)
+        self.post = bayes_step(prior, p_side, self.kappa).posterior
+        if self.hi is not None and self.post >= self.hi:
+            return SensorReading(self.post, Verdict.PASS)
+        if self.lo is not None and self.post <= self.lo:
+            return SensorReading(self.post, Verdict.FAIL)
+        return SensorReading(self.post, Verdict.HOLD)
+
+    def params(self) -> Dict[str, Any]:
+        return {"method": self.method, "kappa": self.kappa, "prior": self.prior, "hi": self.hi,
+                "lo": self.lo, "decay_n": self.decay_n, "floor": self.floor}
+
+    def _state(self) -> Dict[str, Any]:
+        return {"post": self.post}
+
+    def _load(self, s: Dict[str, Any]) -> None:
+        self.post = float(s.get("post", self.prior))
+
+
+@register_sensor
+class LogitSensor(Sensor):
+    """value = sigmoid(bias + Σ w · logit(p_side)), p clipped to [1 − clip, clip]."""
+
+    kind = "logit"
+    cost = "O(1) per candle, ≈ 7 µs (heuristic method)"
+
+    def __init__(self, method: str = DEFAULT_CANDLE_PROB, weight: float = 0.5, bias: float = 0.0,
+                 hi: Optional[float] = 0.7, lo: Optional[float] = None, clip: float = 0.95) -> None:
+        super().__init__()
+        self.method, self.weight, self.bias = method, float(weight), float(bias)
+        self.hi, self.lo, self.clip = hi, lo, float(clip)
+        self.score = 0.0
+
+    def _start(self) -> None:
+        self.score = 0.0
+
+    def _update(self, ci: CandleInput) -> SensorReading:
+        p = candle_prob_side(_with_ctx(ci, self.ctx), self.side, self.method)
+        p = min(self.clip, max(1.0 - self.clip, p))
+        self.score += self.weight * _logit(p)
+        v = _sigmoid(self.bias + self.score)
+        if self.hi is not None and v >= self.hi:
+            return SensorReading(v, Verdict.PASS)
+        if self.lo is not None and v <= self.lo:
+            return SensorReading(v, Verdict.FAIL)
+        return SensorReading(v, Verdict.HOLD)
+
+    def params(self) -> Dict[str, Any]:
+        return {"method": self.method, "weight": self.weight, "bias": self.bias, "hi": self.hi,
+                "lo": self.lo, "clip": self.clip}
+
+    def _state(self) -> Dict[str, Any]:
+        return {"score": self.score}
+
+    def _load(self, s: Dict[str, Any]) -> None:
+        self.score = float(s.get("score", 0.0))
+
+
+class _Combo(Sensor):
+    cost = "sum of the children"
+
+    def __init__(self, *children: Sensor) -> None:
+        super().__init__()
+        if not children:
+            raise ValueError(f"{self.kind} needs at least one sensor")
+        self.children: List[Sensor] = list(children)
+
+    def _start(self) -> None:
+        for s in self.children:
+            s.start(self.side, self.ctx)
+
+    def params(self) -> Dict[str, Any]:
+        return {"children": [s.to_dict() for s in self.children]}
+
+    def _readings(self, ci: CandleInput) -> List[SensorReading]:
+        return [s.update(ci) for s in self.children]
+
+
+@register_sensor
+class AnyOf(_Combo):
+    """PASS when any child passes; FAIL when all children have failed.
+    value = the highest child value."""
+
+    kind = "any"
+
+    def _update(self, ci: CandleInput) -> SensorReading:
+        rs = self._readings(ci)
+        v = max((r.value for r in rs if r.value == r.value), default=_NAN)
+        if any(r.verdict == Verdict.PASS for r in rs):
+            return SensorReading(v, Verdict.PASS)
+        if all(r.verdict == Verdict.FAIL for r in rs):
+            return SensorReading(v, Verdict.FAIL)
+        return SensorReading(v, Verdict.HOLD)
+
+
+@register_sensor
+class AllOf(_Combo):
+    """PASS when every child has passed; FAIL as soon as one fails.
+    value = the lowest child value."""
+
+    kind = "all"
+
+    def _update(self, ci: CandleInput) -> SensorReading:
+        rs = self._readings(ci)
+        v = min((r.value for r in rs if r.value == r.value), default=_NAN)
+        if any(r.verdict == Verdict.FAIL for r in rs):
+            return SensorReading(v, Verdict.FAIL)
+        if all(r.verdict == Verdict.PASS for r in rs):
+            return SensorReading(v, Verdict.PASS)
+        return SensorReading(v, Verdict.HOLD)
+
+
+@register_sensor
+class GuardWindow(Sensor):
+    """A sensor on a window of n closed candles: its PASS / FAIL, or FAIL
+    ("expired") when n candles pass without a PASS."""
+
+    kind = "window"
+    cost = "the sensor's"
+
+    def __init__(self, sensor: Sensor, n: int) -> None:
+        super().__init__()
+        if int(n) < 1:
+            raise ValueError("window n >= 1")
+        self.sensor, self.n = sensor, int(n)
+        self.expired = False
+
+    def _start(self) -> None:
+        self.sensor.start(self.side, self.ctx)
+        self.expired = False
+
+    def _update(self, ci: CandleInput) -> SensorReading:
+        r = self.sensor.update(ci)
+        if r.verdict != Verdict.HOLD:
+            return r
+        if self.bars >= self.n:
+            self.expired = True
+            return SensorReading(r.value, Verdict.FAIL)
+        return r
+
+    def params(self) -> Dict[str, Any]:
+        return {"n": self.n, "sensor": self.sensor.to_dict()}
+
+    def _state(self) -> Dict[str, Any]:
+        return {"expired": self.expired}
+
+    def _load(self, s: Dict[str, Any]) -> None:
+        self.expired = bool(s.get("expired", False))
+
+
+def sensor_from_dict(d: Dict[str, Any]) -> Sensor:
+    """Rebuild a sensor (and its children) saved with to_dict()."""
+    kind, p = d["kind"], dict(d.get("params", {}))
+    if kind in ("any", "all"):
+        s: Sensor = SENSORS[kind]["cls"](*[sensor_from_dict(c) for c in p["children"]])
+    elif kind == "window":
+        s = GuardWindow(sensor_from_dict(p["sensor"]), p["n"])
+    else:
+        s = SENSORS[kind]["cls"](**p)
+    s.side, s.bars = int(d.get("side", 0)), int(d.get("bars", 0))
+    if d.get("ctx"):
+        s.ctx = EntryContext(**d["ctx"])
+    s.reading = SensorReading(float(d.get("value", _NAN)), Verdict(d.get("verdict", "HOLD")))
+    s._load(d.get("state", {}))
+    return s

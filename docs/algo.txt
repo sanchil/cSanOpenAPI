@@ -645,3 +645,45 @@ Execution policy (all strategies)
        M5 faint, so the probabilities must be measured, not assumed; early-window features
        (touch, tick count) are the most promising, since touch already beats the base on M5+.
 
+    d) Candle-body Bayesian metric (TASK 59, V1-T71; built in capp/physics/candle_bayes.py, not wired)
+       One closed candle → P(buy pressure):
+         body dominates (body / range > 0.3): green → BUY, red → SELL, strength = body / range
+         tails dominate: long lower tail → BUY (hammer), long upper tail → SELL (shooting star),
+                         strength = |lower − upper| / range
+         doji / no range → 0.5 (no information)
+         p_buy = 0.5 + 0.5 · signed strength; shrunk toward 0.5 (never scaled up) for candles small
+         against the ATR (× min(1, range / ATR)) or quiet against a reference volume (× min(1, V / V_ref)).
+         Known equivalent: body and tails added with equal weight give exactly the close location
+         value CLV = (2C − H − L) / range (Chaikin); mode "clv" uses it.
+       Bayes per window candle, H = "the trade moves its way", p_side = p_buy (BUY) or 1 − p_buy (SELL):
+         prior           P(H)                 (0.5 at entry, then the last posterior)
+         likelihood      P(e | H)  = 0.5 + κ · (p_side − 0.5)      κ = 0.5: trust in one candle
+         likelihood_alt  P(e | ¬H) = 0.5 − κ · (p_side − 0.5)
+         evidence        P(e)      = P(e|H) · prior + P(e|¬H) · (1 − prior)
+         posterior       P(H | e)  = P(e|H) · prior / P(e)
+       Example, BUY: green marubozu → 0.71, hammer → 0.76, red body → 0.61, green → 0.82.
+       As a sensor (not built): pass at posterior ≥ ≈ 0.7, fail at ≤ ≈ 0.3 or at the window's end;
+       it would replace touch's yes / no in stage 1 of the hierarchy. κ, the 0.3 limit, the prior and the
+       bars are guesses until measured on replay trades.
+       Time decay (TASK 60): before each candle t the prior loses δ · t log-odds (hope fades a little,
+       then a little more). decay_for_window(N, 0.3) makes a silent trade reach 0.3 exactly at candle N,
+       so the decayed posterior can mirror touch's window end. Known flaw: trades do recover.
+       Replay verdict (TASK 59 / 60, one year M1–H1; figures in docs/design_v1.txt V1-T71):
+         - the posterior spots bad trades well on M5 (AUC ≈ 0.8–0.87) but as a FAILURE trigger it
+           loses: alone it cuts 500 – 20 000 trades a year; with touch it costs 100 – 500 USD;
+         - with decay and low κ (0.1–0.2) it becomes a clock and roughly matches touch, no better;
+         - the one gain: the posterior as an extra PASS: touch OR posterior >= 0.7 (profile
+           s10_touch_bayes, V1-T72): M1 +846 vs touch +826, H1 +875 vs +755 (worst −65 p vs −136 p).
+
+    e) Architecture (TASK 61, V1-T73): candle probability → sensors
+       capp/physics/candle_prob.py   every closed candle → P(buy) by a named method (registry,
+                                     extensible): heuristic (default), clv, body; shared shrinkage.
+       capp/sensors/                 sensors consume P(buy) or raw metrics; one contract:
+                                     start(side, entry context) → update(candle) → HOLD / PASS / FAIL
+                                     TouchSensor (raw), BayesSensor, LogitSensor, AnyOf, AllOf,
+                                     GuardWindow(sensor, N). Strategy_10's guard is built from them.
+       Cost: all O(1), 0.6 – 8.5 µs per candle; nothing expensive.
+       Accuracy: tools/candle_prob_eval.py. On its own a candle's P(buy) does not predict the next
+       1 / 5 / 20 candles (AUC 0.48–0.50 on M1–H1, slightly contrarian). It helps only inside a
+       trade, as evidence about that trade (M5 bad-trade AUC ≈ 0.8).
+
