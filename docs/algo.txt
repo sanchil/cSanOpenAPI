@@ -1,164 +1,575 @@
-peak_trough_sig_v2:
+ALGORITHMS: candle vote and slope signals (as built)
+=====================================================
 
-Peaks -> open price in red candle and close price in green candle
-Trough -> close price in red candle and open price in green candle
+Updated 2026-12-06 (TASK 48; section 10 from TASK 53–56; section 12 from TASK 57). This file describes what the code does today. The original
+peak_trough_sig_v2 draft is TASK 27 in docs/TASKS.txt; section 1.4 lists what changed from it.
+Full specs and replay results: docs/design_v1.txt (V1-T-numbers below).
 
-Upper portion of candle is peak
-Lower portion  of candle is trough
-
-Candles are counted as current live candle at time
-
-t-0 -> 0
-t-1 -> 1
-t-2 -> 2
-t-3 -> 3
-
-# UPWARD Block
-In upward or a positive trend, for example if the slope ima 14 (it could be ima 30 as well) is up
-
-  ## handleing peaks in upward trend
-
-    IF a current candle peak 1 at t-1,  is higher than previous peak, 2 at t-2 then -> BUY
-    ELSE IF a current candle peak 1 at t-1,  is lower than previous peak, 2 at t-2 then -> SELL
-
-    IF a current candle peak 1 at t-1,  is higher than previous peak, 3 at t-3 then -> BUY
-    ELSE IF a current candle peak 1 at t-1,  is lower than previous peak, 3 at t-3 then -> SELL
-
-    IF a current candle peak 1 at t-1,  is higher than previous peak, 4 at t-4 then -> BUY
-    ELSE IF a current candle peak 1 at t-1,  is lower than previous peak, 4 at t-4 then -> SELL
-
-    IF a current candle peak 1 at t-1,  is higher than previous peak, 5 at t-5 then -> BUY
-    ELSE IF a current candle peak 1 at t-1,  is lower than previous peak, 5 at t-5 then -> SELL
-
-    IF a current candle peak 1 at t-1,  is higher than previous peak, 6 at t-6 then -> BUY
-    ELSE IF a current candle peak 1 at t-1,  is lower than previous peak, 6 at t-6 then -> SELL
-
-  ## handleing troughs in upward trend
-
-    IF a current candle trough 1 at t-1,  is higher than previous trough, 2 at t-2 then -> BUY
-    ELSE IF a current candle trough 1 at t-1,  is lower than previous trough, 2 at t-2 then -> SELL
-
-    IF a current candle trough 1 at t-1,  is higher than previous trough, 3 at t-3 then -> BUY
-    ELSE IF a current candle trough 1 at t-1,  is lower than previous trough, 3 at t-3 then -> SELL
-
-    IF a current candle trough 1 at t-1,  is higher than previous trough, 4 at t-4 then -> BUY
-    ELSE IF a current candle trough 1 at t-1,  is lower than previous trough, 4 at t-4 then -> SELL
-
-    IF a current candle trough 1 at t-1,  is higher than previous trough, 5 at t-5 then -> BUY
-    ELSE IF a current candle trough 1 at t-1,  is lower than previous trough, 5 at t-5 then -> SELL
-
-    IF a current candle trough 1 at t-1,  is higher than previous trough, 6 at t-6 then -> BUY
-    ELSE IF a current candle trough 1 at t-1,  is lower than previous trough, 6 at t-6 then -> SELL
+Sections
+  0. Conventions
+  1. peak_trough_sig_v2 (candle body vote)    capp/signals/body_vote.py            V1-T46/T47
+  2. closeOnProfitPercentageSIG + Strategy_10  signals.py, strategies.py            V1-T60/T61
+  3. kineticAccelerationSIG (MQ4)              capp/signals/signals.py              MQ4 parity
+  4. kinetic v1                                capp/signals/signals.py              V1-T26/T27
+  5. kinetic v2                                capp/signals/signals.py              V1-T32
+  6. Slope thermostat (MQ4 tradeSlopeSIG v8)   capp/signals/slope_thermostat.py     V1-T66
+  7. Kinetic thermostat                        capp/signals/slope_thermostat.py     V1-T67
+  8. Slope retention (MQ4 SlopeSingle)         capp/signals/slope_thermostat.py     V1-T68
+  9. Slope distribution                        capp/signals/signals.py, stats.py    V1-T34
+ 10. EXIT 9 failure checks: touch / close / armed   replay only (not built)          TASK 53
+ 11. Where they stand (replay summary)
+ 12. Signal structure: SIGNAL + GUARD_WINDOW (sensors) + COOLING   design frame         TASK 55 / 57
 
 
-# DOWNWARD Block
-In downward trend or a negative trend, for example if the slope ima 14 (it could be ima 30 as well) is down
+0. CONVENTIONS
+--------------
 
-  ## handleing troughs in downward trend
+Candles
+  t-0 is the live, forming candle. It is never used.
+  t-1 is the newest closed candle, and every signal is decided on it (shift 1).
+  t-k is the candle k positions back.
 
-    IF a current candle trough 1 at t-1,  is lower than previous trough, 2 at t-2 then -> SELL
-    ELSE IF a current candle trough 1 at t-1,  is higher than previous trough, 2 at t-2 then -> BUY
+Series
+  IndData series run oldest → newest. mql_at(series, k) returns the value at t-k.
 
-    IF a current candle trough 1 at t-1,  is lower than previous trough, 3 at t-3 then -> SELL
-    ELSE IF a current candle trough 1 at t-1,  is higher than previous trough, 3 at t-3 then -> BUY
+Units
+  Every distance, slope and threshold is in pips (user rule). ATR pips = ATR / pip size.
+  One pip is 0.01 on USDJPY.
 
-    IF a current candle trough 1 at t-1,  is lower than previous trough, 4 at t-4 then -> SELL
-    ELSE IF a current candle trough 1 at t-1,  is higher than previous trough, 4 at t-4 then -> BUY
+IMA
+  IMA is the smoothed moving average (SMMA, MQ4 MODE_SMMA), on close prices: ima5, ima14, ima30,
+  ima60, ima120, ima240, ima500.
 
-    IF a current candle trough 1 at t-1,  is lower than previous trough, 5 at t-5 then -> SELL
-    ELSE IF a current candle trough 1 at t-1,  is higher than previous trough, 5 at t-5 then -> BUY
+slope_val(series, a, b) (MQ4 Stats::slopeVal), in pips per bar:
+  val1 = (x[t-1] − x[t-1-a]) / (a · pip)      slope over the last a bars ("fast")
+  val2 = (x[t-1] − x[t-1-b]) / (b · pip)      slope over the last b bars ("slow / average")
+  val3 = val1 − val2
 
-    IF a current candle trough 1 at t-1,  is lower than previous trough, 6 at t-6 then -> SELL
-    ELSE IF a current candle trough 1 at t-1,  is higher than previous trough, 6 at t-6 then -> BUY
+  Both slopes end at the same bar, so the slow slope contains the fast one.
 
-  ## handleing peaks in downward trend
+Output values
+  BUY / SELL   open a trade (flat book), or hold when already on that side
+  CLOSE        close the open trade
+  SIDEWAYS     dead / flat market. The strategies treat it like CLOSE.
+  NOTRADE      no new entries
+  NOSIG        no opinion, so hold whatever is open
 
-    IF a current candle peak 1 at t-1,  is lower than previous peak, 2 at t-2 then -> SELL
-    ELSE IF a current candle peak 1 at t-1,  is higher than previous peak, 2 at t-2 then -> BUY
-
-    IF a current candle peak 1 at t-1,  is lower than previous peak, 3 at t-3 then -> SELL
-    ELSE IF a current candle peak 1 at t-1,  is higher than previous peak, 3 at t-3 then -> BUY
-
-    IF a current candle peak 1 at t-1,  is lower than previous peak, 4 at t-4 then -> SELL
-    ELSE IF a current candle peak 1 at t-1,  is higher than previous peak, 4 at t-4 then -> BUY
-
-    IF a current candle peak 1 at t-1,  is lower than previous peak, 5 at t-5 then -> SELL
-    ELSE IF a current candle peak 1 at t-1,  is higher than previous peak, 5 at t-5 then -> BUY
-
-    IF a current candle peak 1 at t-1,  is lower than previous peak, 6 at t-6 then -> SELL
-    ELSE IF a current candle peak 1 at t-1,  is higher than previous peak, 6 at t-6 then -> BUY
-
-
-# COUNTS Block
-
-Count of BUYS and of SELLS for peaks and troughs for signal generation
-
-IF Peaks -> (5xBUY) THEN Peak -> BUY
-IF Peaks -> (4xBUY,1xSELL) THEN Peak -> BUY
-IF Peaks -> (3xBUY,2xSELL) THEN Peak -> BUY
-IF Peaks -> (2xBUY,3xSELL) THEN Peak -> SELL
-IF Peaks -> (1xBUY,4xSELL) THEN Peak -> SELL
-IF Peaks -> (1xBUY,5xSELL) THEN Peak -> SELL
-
-IF Trough -> (5xBUY) THEN Peak -> BUY
-IF Trough -> (4xBUY,1xSELL) THEN Peak -> BUY
-IF Trough -> (3xBUY,2xSELL) THEN Peak -> BUY
-IF Trough -> (2xBUY,3xSELL) THEN Peak -> SELL
-IF Trough -> (1xBUY,4xSELL) THEN Peak -> SELL
-IF Trough -> (1xBUY,5xSELL) THEN Peak -> SELL
+Execution policy (all strategies)
+  - One position per symbol, no stop loss or take profit.
+  - An opposite signal only closes; there is no reversal in the same bar.
+  - Decisions are made on the closed bar and filled at the next open.
 
 
-IF PEAK Signal == Trough Signal -> Return PEAK Signal (BUY or SELL)
-IF PEAK Signal != Trough Signal -> Return NO SIG # This is weakening or uncertanity or loss in trend momentum or a possiblity of trend reversal
+1. peak_trough_sig_v2: CANDLE BODY VOTE (live entry signal; Strategy_8 / Strategy_10)
+-------------------------------------------------------------------------------------
+
+1.1 Peaks and troughs of a candle (wicks ignored)
+
+    peak   (body top)    = max(open, close)    open of a red candle, close of a green one
+    trough (body bottom) = min(open, close)    close of a red candle, open of a green one
+
+1.2 Votes
+
+    Compare t-1 with each of the 5 candles before it, t-2 … t-6:
+
+    for k = 2 … 6, with weight w_k = 0.75^(k-2)    (1, 0.75, 0.5625, 0.4219, 0.3164):
+        peak vote    += w_k · sign(peak[t-1]   − peak[t-k])      higher peak   → +, lower → −
+        trough vote  += w_k · sign(trough[t-1] − trough[t-k])    higher trough → +, lower → −
+        an equal value casts no vote
+
+    peak score   P = peak vote   / Σ w_k     in [−1, +1]   (+1 = higher than all five)
+    trough score T = trough vote / Σ w_k     in [−1, +1]
+
+1.3 Trend and signal
+
+    trend = sign(ima14[t-1] − ima14[t-6])     (5-bar IMA14 slope; only its sign is used)
+    side  = sign(P) if sign(P) == sign(T), else 0
+
+    trend = 0 or unknown                → NOSIG
+    side = 0 (peaks and troughs disagree,
+              or either score is 0)     → NOSIG   (momentum fading or undecided: hold)
+    side == trend                       → BUY (side +1) / SELL (side −1)
+    side == −trend                      → CLOSE   (counter-trend push: exit, never an entry)
+
+    Data: val1 = P, val2 = T, val3 = trend sign, val4 = side, val5 = candles compared.
+    Settings: SanSignals(pt2_trend_ma=14, pt2_lookback=5, pt2_decay=0.75).
+
+1.4 Corrections to the TASK 27 draft (why the code differs from the original text)
+
+    a. The UPWARD and DOWNWARD blocks give the same votes: higher → BUY and lower → SELL in both.
+       So the trend can't change a vote. Its real job is a gate: an agreed vote is traded only in
+       the trend's direction, and an agreed vote against the trend means CLOSE.
+    b. Weight w = α(1−α)^k with α = 0.7–0.75 makes the nearest comparison outweigh all the others
+       combined (true for any α > 0.5), so the vote collapses to "t-1 vs t-2". The code uses
+       0.75 as a per-candle decay instead, so older candles count less but still count.
+    c. COUNTS table typos:
+       - "(1xBUY, 5xSELL)" is (0xBUY, 5xSELL).
+       - The trough rows set the trough signal, not the peak signal.
+       - Ties cast no vote.
+    d. The linear weights 1 − k/10 in the draft are replaced by the exponential decay in (b).
+    e. The 0.6 minimum score is not part of the signal. It is the strategy's entry gate (1.5).
+    f. The live candle t-0 is never used. The comparison set is t-1 against t-2 … t-6.
+    g. No ATR or other scaling (as the task asked); the trend uses only the IMA slope sign.
+
+1.5 How strategies use it
+
+    Entry gate (Strategy_8 and Strategy_10, flat book only):
+      A BUY / SELL needs both scores ≥ 0.6 in that direction, else NOSIG.
+      With a position open the signal passes unchanged.
+
+    Strategy_8 (profile s8_candle):
+      - CLOSE or SIDEWAYS → CLOSE.
+      - An opposite BUY / SELL closes the trade (executor policy).
+      - s8_candle_close=False drops the CLOSE exit, leaving only the opposite signal.
+
+    Strategy_10 (profile s10_guard, live): see section 2.
 
 
+2. closeOnProfitPercentageSIG AND STRATEGY_10 (s10_guard: the live exit)
+------------------------------------------------------------------------
 
-# A Better count version with position weights
-The most recent candle Signal BUY has a higher weight than a candle signal from position 6
+2.1 closeOnProfitPercentageSIG(curr, peak), port of MQ4 SanSignals::closeOnProfitPercentageSIG.
+    Stateless and in pips: curr = open profit now, peak = highest open profit since entry.
 
-Candle position weight at 0: t-0 = 1-(0/10) = 1.0
-Candle position weight at 1: t-1 = 1-(1/10) = 0.9
-Candle position weight at 2: t-2 = 1-(2/10) = 0.8
-Candle position weight at 3: t-3 = 1-(3/10) = 0.7
-Candle position weight at 4: t-4 = 1-(4/10) = 0.6
-Candle position weight at 5: t-5 = 1-(5/10) = 0.5
-Candle position weight at 6: t-6 = 1-(6/10) = 0.4
+    threshold = (1 − percentage) · peak                  percentage = 0.05 → keep 95 %
+    armed     = threshold > 0 and threshold > 1.2 · close_pips      close_pips = 2.2
+                (so it arms once peak > ≈ 2.78 p)
+    armed and curr < threshold → CLOSE, else NOSIG
 
-For example in an upward trend
-If Peak at t-1 > Peak at t-2 then BUY*(position weight at t-2) = 0.8*BUY
-If Peak at t-1 > Peak at t-3 then BUY*(position weight at t-3) = 0.7*BUY
-If Peak at t-1 < Peak at t-4 then SELL*(position weight at t-4) = 0.6*SELL
-If Peak at t-1 < Peak at t-5 then SELL*(position weight at t-5) = 0.5*SELL
-If Peak at t-1 > Peak at t-6 then BUY*(position weight at t-6) = 0.4*BUY
+    MQ4 compared USD profit and mixed in a price-unit spread allowance. Here everything is in pips.
 
-(0.8+0.7+0.4) BUY > (0.6+0.5) SELL -> Signal for upward trend is BUY
-Similarly calculate for troughs
+2.2 Strategy_10 (TASK 36, "exit strategy 3")
 
-Same for a downward trend
+    Flat book: the candle vote entry of 1.5 (both scores ≥ 0.6). No CLOSE while flat.
 
-Note: Better math algo may be used for calculating latest position weight to accord the most recent events the most importance
+    In a trade (open pips and peak are sampled at each closed bar):
+      1. closeOnProfitPercentageSIG(curr, peak) = CLOSE        → CLOSE   (any phase)
+      2. peak < guard (5 p)                                     → hold    (candle vote ignored)
+      3. past the guard: candle vote CLOSE / SIDEWAYS / opposite → CLOSE
+      4. otherwise                                              → hold
+      There is NO loss exit: a trade that never arms is held until it does.
 
-Exponential weight method is a better option with an alpha value of 0.7-0.75 for weight calculation
-w = alpha(1-alpha)^k wherek is a position
+    Observed (60-day replay):
+      - 219 of 220 M1 exits are the retention exit (rule 1).
+      - It closes on the first bar that gives back > 5 % of the peak.
+      - So trades exit at about +3.8 p from a +5.5 p peak on M1, and rule 3 almost never acts.
+      - See docs/task45_exit_review.md.
 
-Establish the trend direction first and then calculate the number of SELLS and BUYs for Peaks and number of SELLS and BUYS for troughs.
-the max of Signal strength of PEAK and max Signal strengh of troughs is exablished. If peak signal equal trough then the signal is returned else it can be construed as a market the is
-either losing momentum or preparig for a trend reversal
+    Peak state survives restarts in strategy_state.json.
 
-#######################################################################################################3
-Please note the above algorithm is a general guide line and not an exhaustive representation of all states.
-Evaluate the algorithm and correct it where applicable after informing about the corrections.
-Establish the clear diorection of trend first and then apply one of the two blocks for signal generation Upward block or downward block.
-Create an exponential weigh based scale based on candle position. Use it to count for Peaks and Troughs separately
-REturn a signal only of Peak signal and trough signal are in agreement
-Review the algorithm for signal generation and picking up of trades
+    Prices used: closing prices only. Profit and peak come from each closed candle's close;
+    highs and lows (wicks) are never read. A wick to +10 p that closes at +2 p counts as +2 p.
 
-When all is satisfied
-Switch the current strategy_8 to use peak_trough_sig_v2
-
-Let us leave out atr and other indicators based scaling and and first test out the mathematical accuracy of the peak_trough_sig_v2 only.
+    Relation to the EXIT 9 checks (section 10): s10_guard has no failure check. It behaves like
+    the "armed" check with an unlimited window and no failure close: a trade is held until its
+    close-based profit reaches ≈ 2.78 p, however long that takes.
 
 
+3. kineticAccelerationSIG: MQ4 KINETIC (parity baseline; Strategy_6)
+---------------------------------------------------------------------
+
+    Inputs:
+      f = slope over 5 bars, s = slope over 21 bars, of ONE MA (pips per bar).
+      base: ima240, flat 0.015, close_limit −0.06.
+      slope30: ima30, flat 0.015, close_limit −0.20.
+
+    ratio = (f − s) / s           (> 0: the active end is steeper than the average)
+
+    |s| ≤ flat (or ≈ 0)        → CLOSE            (flat market)
+    ratio ≥ −0.05              → BUY if f > 0, SELL if f < 0
+    ratio < close_limit        → CLOSE            (active slope decayed against the average)
+    otherwise                  → NOSIG            (hold band)
+
+    Known weaknesses (TASK 3):
+      - The base hold band is only −0.05 … −0.06.
+      - The ratio blows up when s is just above the flat cutoff.
+      - The flat cutoff is a fixed number of pips per bar.
+      - It is stateless and re-emits BUY / SELL on every bar.
 
 
+4. kinetic v1 (Strategy_7; redesign of 3, not MQ4)
+--------------------------------------------------
+
+    Same f, s (5 / 21 bars) on ima240 ("base") and ima30 ("slope30"). Everything is in ATR per bar.
+
+    flat regime (with hysteresis, per symbol):
+      |s| / ATR < 0.01          → flat
+      |s| / ATR ≥ 0.02          → trending
+      in between                → keep the previous regime
+
+    flat                       → SIDEWAYS
+    undecided (no previous)    → NOSIG
+
+    trending, mode "acc" (default):
+      d = sign(s);  acc = d · (f − s) / ATR pips
+      f·s > 0 and acc ≥ 0.002                  → BUY / SELL by sign(s)   (convex entry)
+      f·s ≤ 0  or acc < −close_acc             → CLOSE   (close_acc 0.010 base / 0.015 slope30)
+      otherwise                                → NOSIG   (hold)
+
+    mode "ratio": ratio = f/s − 1; ≥ 0 → side; < −0.20 (base) / −0.30 (slope30) → CLOSE.
+
+
+5. kinetic v2 (Strategy_9; "tail energy vs history", not MQ4)
+-------------------------------------------------------------
+
+    One MA (ima120 by default: SanSignals.kin_v2_period).
+    f = 5-bar slope, s = 21-bar slope (pips per bar).
+
+    History before the tail (removes the overlap of the two windows):
+      old = (21·s − 5·f) / 16          the slope over bars t-6 … t-22
+      f_a = f / ATR,  o_a = old / ATR   (ATR per bar)
+
+    |f_a| < 0.01 (stall)  → SIDEWAYS if |o_a| < 0.02 (dead market), else CLOSE (stalled after a move)
+    |f_a| < 0.02          → NOSIG     (dead band: hold, no new entry)
+    d = sign(f_a);  accel = d · (f_a − o_a)
+    accel ≥ +0.01         → BUY / SELL by sign(f_a)   (tail beats history in its own direction)
+    accel ≤ −0.03         → CLOSE     (tail decelerating against history)
+    otherwise             → NOSIG     (steady trend: hold)
+
+    Note: f − old = (21/16)·(f − s), so v2 is v1's premise without the ratio blow-up.
+
+    Flip guard (optional, entries only, OFF by default; 2026-12-04):
+      flipped = f_a · o_a < 0 (the tail turned against the history; accel = |f_a| + |o_a|).
+      A flipped BUY / SELL becomes NOSIG unless all of the enabled checks pass:
+        |f| ≥ kin_v2_flip_ratio · |old|                        (ratio check)
+        5-bar slopes of every IMA in kin_v2_flip_mas point to the new side   (e.g. IMA5 + IMA14)
+        the flip has held kin_v2_flip_bars bars in a row        (persistence)
+      Replay on IMA120: flipped entries are rare (1–3 per 60 days) and pass every guard,
+      so it changes nothing there. It matters for fast MAs (kin_v2_period 5–30).
+
+
+6. SLOPE THERMOSTAT: MQ4 SlopeDouble::tradeSlopeSIG v8 (TASK 42)
+------------------------------------------------------------------
+
+    Two aligned MAs: fast ima120 and slow ima240. Slopes over 5 bars (pips per bar):
+      f = slope(ima120),  s = slope(ima240),  ratio = f / s.
+    The signal keeps its own "in trade" state: peak > 0 means in trade.
+
+    flat floor:   in trade and |s| < 0.05 (exit gate)       → CLOSE
+                  flat and |s| < 0.07 (entry gate)          → NOSIG
+    veto:         optional, off by default
+                  flat and |s|/ATR ≤ veto · (1 − 0.12·k)    → NOSIG
+    spark:        flat and ratio > 1.12                     → BUY / SELL by sign(f)
+                  (fast MA pulling away from the slow one); peak = min(ratio, 2.0)
+    flow:         in trade: peak = max(peak, ratio)
+                  leash = 0.65 + 0.25 · clamp((|s| − 0.07) / 0.18, 0, 1)
+                  (a faster trend gets a tighter leash, up to 0.90)
+                  ratio ≥ peak · leash                      → hold (BUY / SELL)
+    exhaustion:   ratio < peak · leash for decay_bars bars in a row → CLOSE
+                  (one bar back above the leash resets the count; decay_bars = 1 is MQ4)
+
+    Fixed from MQ4:
+      - Units: MQ4 divided pips per bar by the pip size again, so "7 / 5" meant 0.07 / 0.05
+        pips per bar on JPY.
+      - Ghost entry: MQ4 set the peak before the spark test, so the next bar was "in trade"
+        without a spark.
+    Options: decay_bars, and require_order (fast MA above the slow MA for BUY).
+
+    Wired as T_SIG.trade_slope_sig (computed and logged only).
+
+
+7. KINETIC THERMOSTAT (TASK 43; MQ4 kinetic premise + decay-persistence exit)
+------------------------------------------------------------------------------
+
+    One MA (ima30 by default).
+    f = 5-bar slope, s = 21-bar slope (pips per bar),  r = (f − s) / s.
+
+    |s| ≤ 0.015                          → in trade CLOSE (flat), else NOSIG
+    flat book, f·s > 0 and r ≥ −0.05     → BUY / SELL by sign      (entry)
+    in trade, s turned against the side  → CLOSE
+    in trade, r ≥ −0.20                  → hold (decay count reset)
+    in trade, r < −0.20 for decay_bars bars in a row → CLOSE   (decay_bars = 1 equals MQ4 slope30)
+
+    Class only (KineticThermostat); not computed per bar in T_SIG.
+
+
+8. SLOPE RETENTION: MQ4 SlopeSingle::analyze (TASK 44; closeOnProfitPercentage on |slope|)
+-------------------------------------------------------------------------------------------
+
+    One MA (ima120 by default). s = 5-bar slope (pips per bar). d = +1 BUY / −1 SELL.
+
+    entry:   flat book, |s| > 0.07 (and optionally > atr_entry · ATR pips)
+             → BUY / SELL by sign(s); peak = |s|
+    floor:   in trade, |s| < 0.056                         → CLOSE
+    hold:    peak = max(peak, d·s)
+             line = peak · leash; leash fixed, or MQ4's dynamic
+             0.65 + 0.25 · clamp((peak − 0.07) / 0.18, 0, 1)
+             d·s ≥ line                                    → hold (count reset)
+    decay:   d·s < line for decay_bars bars in a row        → CLOSE   (decay_bars = 1 is MQ4)
+
+    follow(ind, side): exit-only mode for a trade opened by another signal.
+      - Tracking starts at the fill, with the peak floored at the exit gate.
+      - So a slope that never supports the trade also counts as decay.
+
+    Fixed from MQ4: the same pips-divided-by-pip-size unit bug (0.07 / 0.056 pips per bar on JPY).
+    Wired as T_SIG.slope_analyzer_sig (computed and logged only).
+
+
+9. SLOPE DISTRIBUTION (TASK 11; not MQ4)
+----------------------------------------
+
+    59 one-bar close slopes (60 closed bars), pips per bar. Quantile shape measures:
+      Kelly skew, upper / lower tail ratios, median.
+
+    both tail ratios > 2.6 (heavy tails both sides, whipsaw) → NOTRADE
+    Kelly ≤ −0.25 and median > 0                             → BUY   (many small up bars, sharp drops)
+    Kelly ≥ +0.25 and median < 0                             → SELL
+    otherwise                                                → NOSIG
+
+    Skew alone has no direction, so the median side must agree. Absence of skew is not an exit.
+
+
+10. EXIT 9 FAILURE CHECKS: touch / close / armed (TASK 53; replay only, not built)
+-----------------------------------------------------------------------------------
+
+    Idea: the entry signal should be right from the start. A trade that never moves its way
+    within a short window is a failed signal: close it and pause new entries for a while.
+
+    Frame (shared by all three checks):
+      ENTRY and ALL EXITS: exactly s10_guard (section 2.2).
+      ADDED: a failure check during the first window W after entry.
+        W = N closed candles, or W minutes (time window, converted to candles per timeframe).
+
+      Each closed candle inside W:
+        SUCCESS(candle) seen   → stop checking for good; the trade is plain s10_guard from now on.
+      End of W and SUCCESS never seen:
+        → CLOSE at the next candle's open                       (signal failure)
+        → COOLING: no new entries for C candles / minutes      (only after a failure close,
+                                                                never after a normal close)
+      One action per candle (TASK 49) still holds: the failure close fills at the next open,
+      and cooling counts closed candles after that.
+
+    The three SUCCESS tests (entry = fill price; all in pips):
+
+      touch   BUY : candle HIGH − entry ≥ T          "did price reach my way at any moment
+              SELL: entry − candle LOW  ≥ T           inside the candle?" (wicks count)
+              T = 1 p fixed, or k · ATR pips (ATR of the last closed candle at the first
+              in-trade candle). Uses the finished candle's high / low, which the bot already has
+              at bar close: no live (forming) candle data is needed.
+
+      close   BUY : candle CLOSE − entry > 0          "did a candle finish in profit?"
+              SELL: entry − candle CLOSE > 0           (wicks ignored)
+
+      armed   candle CLOSE profit ≥ 2.78 p           "did the s10_guard profit exit take over
+                                                      within W?"  s10_guard alone = this test
+                                                      with W = ∞ and no failure close.
+
+    Comparison
+      check        prices        success bar    on failure           result (one year)
+      s10_guard    closes        ≈ 2.78 p arm   nothing (held)       base
+      touch        highs / lows  1 – 1.5 p      close + cooling      best on M5 / M15, below base on M1
+      close        closes        > 0 p          close + cooling      mixed
+      armed        closes        2.78 p         close + cooling      heavy losses
+
+    Replay, one year (2025-12 … 2026-12), USDJPY, net USD (docs/task53_quick_exit_review.md):
+      base s10_guard:  M1 +893 (worst −64 p)   M5 +657 (worst −422 p)   M15 +160 (worst −751 p)
+      touch, best:     M1 +748 (1 p, 240 min, 60 min cooling): below base on every setting
+                       M5 +1372 (0.25·ATR ≈ 1.4 p, 120 min, no cooling; worst −120 p)
+                       M15 +585 (1 p, 60 min; worst −84 p)
+      close:           mixed; immediate checks (N = 1–3 candles) lose everywhere
+      armed:           −150 … −24 000 (the deadline closes slow winners; trade counts × 10–50)
+
+    What the tests showed:
+      - The success bar must be cheap: about 1–1.5 p. Above ≈ 2.5 p (0.5–1 ATR on M5 / M15) it
+        becomes "show real profit", cuts slow winners and loses like armed.
+      - The threshold works as an absolute size; ATR scaling helps only where 0.25 ATR ≈ 1–1.5 p.
+      - Windows in time (1–4 h) beat windows in candles.
+      - Cooling length has no consistent effect.
+      - A failure close is a loss close: wiring it changes the no-SL execution policy (user decision).
+
+    Q&A (TASK 54): what do the checks actually do, and why do the results differ?
+
+      The check is a pardon test, not a loss detector.
+        - On failure all three behave the same: quiet during the window, no reaction to a loss,
+          CLOSE + cooling at the end if the trade was never pardoned.
+        - Without a check the window would be a plain time stop: every trade still open at the end
+          would be closed, winners in progress included.
+        - SUCCESS only pardons the trade (cancels the failure close). It does nothing else.
+
+      Not redundant with closeOnProfitPercentageSIG.
+        - The profit exit runs from entry in every version and acts only once the peak passes
+          ≈ 2.78 p. Passing touch / close does not switch it on.
+        - armed looks redundant because its pardon IS the profit exit arming: it adds nothing on
+          success and only adds the deadline. touch / close pardon earlier, before the profit exit
+          is engaged; the pardoned trade is then plain s10_guard.
+
+      Why the results differ: the same punishment hits different trades. The stricter the pardon
+      test, the more trades are still unpardoned when the window ends.
+
+        Trade in its first window          touch     close     armed     under s10_guard alone
+        A: straight down, never +1 p       closed    closed    closed    stuck trade (−400 p)
+        B: wick +1.5 p, never closed > 0   kept      closed    closed    usually a winner later
+        C: closed +1 p, never +2.78 p      kept      kept      closed    usually a winner later
+        D: closed +4 p (profit exit armed) kept      kept      kept      normal profit exit
+
+        M5, one year, windows 10 / 20 candles, no cooling (base +657 USD):
+          check    failure closes    avg p at failure close    net USD
+          touch    35 / 24           −13 / −22                 +634 / +688
+          close    225 / 127         −13 / −19                 +131 / +145
+          armed    2557 / 1403       −8 / −13                  −6379 / −4944
+
+        - touch closes only trades that never moved 1 p their way: the real failures (~30 a year).
+        - close also closes trades that pushed into profit intrabar but never closed there.
+        - armed also closes trades that are in profit but below 2.78 p (a trade at +2 p at the end
+          of the window counts as a failure). That is why its average failure is the shallowest
+          and its total the worst.
+        - Each extra close also brings a re-entry, which multiplies the effect.
+
+      Summary (clarification, 2026-12-06):
+        - All three pardon; only the level differs:
+            pardon level:  touch (+1 p, wick)  <  close (> 0, on close)  <  armed (+2.78 p, on close)
+                           most lenient                                     strictest
+        - armed also pardons: a trade that closes ≥ +2.78 p inside the window is excused. Only
+          trades that never get there wait for the window to expire and are closed, including
+          trades in profit below +2.78 p, not only trades in a loss.
+        - A pardon cancels the failure close, never the arming: the profit exit arms at +2.78 p
+          in every version and is not touched by the window.
+        - During the window and after the pardon the trade is plain s10_guard (profit exit and
+          peak_trough exit work as usual). The window adds one possible extra event at its end:
+          the failure close (+ cooling) for unpardoned trades.
+
+    Parked design (TASK 55, 2026-12-06): SIGNAL + GUARD_WINDOW + COOLING  (general frame: section 12)
+      Status: parked by the user for a later revisit of the signal structure. Not built.
+
+      SIGNAL(any)            any entry signal (today: peak_trough_sig_v2 candle vote)
+      + GUARD_WINDOW         how long a new trade gets to prove itself (candles or minutes; not pips)
+          SENSOR             estimates the probability that the trade becomes profitable; when it
+                             senses enough, it pardons the trade (cancels the failure close)
+          no pardon by the end of the window → failure CLOSE
+      + COOLING (optional)   no new entries for a while after a failure close only
+      underneath:            the profit exit (closeOnProfitPercentageSIG + peak_trough after +5 p,
+                             i.e. s10_guard) runs from entry throughout
+
+      Sensors so far (crude one-question proxies, yes / no):
+        touch  (+1 p wick)  >  close (close > 0)  >  armed (close ≥ +2.78 p)    trades saved
+        touch did best (M5 / M15 / H1, one year); on M1 no sensor beat plain s10_guard.
+        H1: a 1 p touch never fails (hour candles always wick 1 p); 0.25 ATR ≈ 5 p, 8–20 h window:
+        +690 … +710 USD vs +218, worst trade −125 … −168 p vs −741 p.
+
+      Window vs threshold: the window is time (bars / minutes); pips are the sensor's threshold.
+      A window measured in pips would be a loss stop (TASK 52, EXIT 8: loses).
+
+      Next step when revisited: a real sensor = an estimated P(trade ends positive | what it has
+      done by time t), e.g. how far it touched, how deep it has gone, how long it has been open.
+      Measure it first as an empirical table from replay trades, before any ML. Caution: predicting
+      recovery once a trade is already losing was at chance on M1 (docs/ml_exit_feasibility.md);
+      early behaviour (did it move my way at all) looks more informative than loss depth.
+
+    Sensor / window scaling across timeframes (TASK 56, 2026-12-06; replay only, not built)
+      Sensor = touch: T = k · ATR pips (ATR of the last closed candle at the first in-trade candle).
+      Window = N candles. TF in minutes. Fitted from one-year USDJPY grids (docs/task56_sensor_window_review.md).
+
+      Formulas
+        ATR_pips  ≈ 2.6 · √TF                  volatility per candle (measured M1 2.8 … H4 ≈ 40 p)
+        k         ≈ 0.095 · TF^0.24            the ATR multiple rises slowly with the timeframe
+        T_pips    = k · ATR ≈ 0.25 · TF^0.74   the sensor grows faster than the ATR
+        N         ≈ 10 candles (6–16)          window time ≈ N · TF minutes
+        strictness s = k / √N ≈ 0.04 – 0.07    (random-walk law: 2× the distance needs ≈ 4× the time)
+        same strictness with a new k:  N_new = N_old · (k_new / k_old)²
+
+      Table (fit = from the formulas; best = from the replays)
+        TF    ATR p   best k       k fit   T p fit   N candles   window time    status
+        M1    2.8     (pending)    0.095   0.25      ~10         ~10 min        M1 grid running
+        M5    5.6     0.1–0.15     0.14    0.8       6–20        30–100 min     tested
+        M15   10.4    0.1–0.15     0.18    1.8       2–8         30 min–2 h     tested (1.8 p strict edge)
+        M30   14.4    0.25         0.21    3.1       6–20        3–10 h         tested
+        H1    19.6    0.25         0.25    5.1       6–20        6–20 h         tested
+        H4    ≈ 40    0.15–0.35    0.35    ≈ 14      16–20       2.5–3.5 days   tested, thin (3 base trades)
+        D1    ≈ 99    —            0.54    ≈ 54      ~10         ~10 days       extrapolated
+
+      Heuristics
+        1. The sensor size matters most; the window is secondary once the size is right.
+        2. Too small a sensor never fires (no change from s10_guard). The sensor must clear the
+           entry candle's own typical move: k below ≈ 0.2 never fires on M30 / H1. This floor is
+           why k rises with the timeframe.
+        3. Too large a sensor fails good trades. Each failure close brings a re-entry, so trade counts
+           and costs multiply (e.g. 3–5 p on M5: −1000 … −2000 USD).
+        4. A bigger sensor needs a longer window (price needs time to travel). Keep s = k / √N in the
+           good band and scale N with the square of k.
+        5. A longer window forgives more but makes each failure costlier (average failure close
+           deepens with N on every timeframe).
+        6. A window too short or too long can let the one stuck trade escape: M15 needs 2–8 candles,
+           H4 needs 16–20. Check the worst trade, not only the total.
+        7. Scaling by ATR per trade beat a fixed pip size on H1: a trade opened in a volatile spell
+           gets a bigger sensor.
+        8. On M1 the fitted sensor (≈ 0.25 p) sits below the 0.3 p spread, so it would rarely fire and
+           behave like plain s10_guard, consistent with no M1 failure check beating the base.
+        Caveat: one year, one pair; M15 / H1 / H4 each hinge on one stuck trade.
+
+
+11. WHERE THEY STAND (USDJPY, 60 days 2026-10-06 … 12-03, net of 0.3 p + 0.70 USD per trade)
+--------------------------------------------------------------------------------------------
+
+    Stand-alone (signal opens AND closes): every slope signal loses on M1 / M5 / M15.
+      - thermostat:         task42_trade_slope_review.md
+      - kinetic thermostat: task43_kinetic_review.md
+      - slope retention:    task44_slope_retention_review.md
+
+    As an exit on s10_guard: slope decay, MA cross, stops, the smoke test and the IMA stack all
+    lose. Each cuts pullbacks that recover.
+      - Reviews: task44 §5–7, task45–47.
+      - Only a very wide ATR stop is about neutral: 40×ATR on M1, 20×ATR on M5 / M15.
+
+    As an entry with the s10_guard exit (slope_entry_review.md):
+      M1: the candle vote is best (+297 USD). Kinetic MQ4 / v1 / v2 / thermostat-30: +58 … +92.
+      M5: kinetic v2 +94, kinetic thermostat 240 +69, retention 120 +66, thermostat +57,
+          against the candle vote −27. Unconfirmed: 40–90 trades, one window.
+
+    ML loss exit: no predictive power at the point of loss on M1 (ml_exit_feasibility.md).
+
+    One-year checks (2025-12 … 2026-12): see section 10 (EXIT 9) and task51 / task52 reviews.
+
+
+12. SIGNAL STRUCTURE: SIGNAL + GUARD_WINDOW (SENSORS) + COOLING (TASK 55 / 57; design frame)
+---------------------------------------------------------------------------------------------
+
+    Adopted by the user as the frame for signal and exit work (2026-12-06). Not a module yet:
+    the parts below exist as separate pieces (built, logged only, or replay only).
+
+        SIGNAL(any)  +  GUARD_WINDOW(sensors)  +  COOLING(optional)
+
+    SIGNAL      Says what to do: BUY / SELL / CLOSE (direction and timing). Any signal can sit
+                here, e.g. peak_trough_sig_v2 (live), kinetic v2, slope retention.
+    SENSOR      Does not trade and has no direction of its own. It estimates the odds that the
+                open trade (the bet) succeeds or fails, and acts on the trade around the signal:
+                pardon, hold, close. Built from basic atomic market metrics with simple scaling
+                heuristics (e.g. a threshold of k · ATR pips, a window of N candles).
+                  Profit sensors   watch the top end (the trade is working: protect / harvest).
+                  Loss sensors     watch the bottom end (the trade is failing: cut it).
+    GUARD_WINDOW  The span in which the sensors judge a new trade (candles or minutes; not pips).
+    COOLING     Optional pause on new entries after a sensor-driven failure close.
+
+    Sensors that exist today
+      kind     sensor                                      status                    section
+      profit   closeOnProfitPercentageSIG (arm ≈ 2.78 p,   built, live (s10_guard)   2
+               keep 95 % of the peak)
+      profit   s10 guard phase (peak trough exits only     built, live (s10_guard)   2.2
+               after +5 p)
+      loss     touch (k · ATR within N candles; pardon)    replay only (TASK 53/56)  10
+      loss     close (a close above entry; pardon)         replay only (TASK 53)     10
+      loss     armed (close ≥ +2.78 p; pardon)             replay only (TASK 53)     10
+      loss     LossTracker / closeOnLossPercentageSIG      built, not wired (TASK 52; V1-T69)
+               (loss depth, recovery, deepening)
+
+    Atomic metrics available as sensor inputs
+      built (csys/cindicators, IndData):   ATR, ADX, StdDev, IMA 5 … 500 and their slopes (pips)
+      built (capp/tick_volume.py):         tick volume RVOL / time-of-day RVOL, CLV pressure,
+                                           quote pressure (V1-T50 … T52)
+      built (capp/signals/regime.py):      efficiency ratio, volatility state, distribution
+      not built:                           RSI, MFI, OBV (V1-T13, pending)
+
+    Scaling heuristics so far (ATR route): section 10, "Sensor / window scaling across timeframes"
+      ATR ≈ 2.6 · √TF pips, k ≈ 0.095 · TF^0.24, T = k · ATR, N ≈ 10 candles, s = k / √N.
+
+    Rules of thumb
+      - Keep signals pure: a signal is not changed to carry sensor logic, and a sensor never
+        opens a trade.
+      - A sensor should be cheap and specific: the best loss sensor (touch) asks one question,
+        "did it move a meaningful bit my way at all?".
+      - Judge sensors by the worst trade and the trade count, not only the total: a sensor that
+        closes too much creates re-entries and multiplies costs.
+      - The long-term aim is a sensor that outputs a probability (P(success | state at time t)),
+        measured first as an empirical table from replay trades, then possibly ML.
+      - A loss sensor that closes a trade is a loss close: wiring one into the live bot changes the
+        no-SL execution policy (user decision).
 

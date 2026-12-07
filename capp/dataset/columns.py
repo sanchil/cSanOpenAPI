@@ -49,7 +49,7 @@ def _symbol(ind, ctx):
 
 
 for _name, _attr in (("o", "open"), ("h", "high"), ("l", "low"), ("c", "close"), ("v", "tick_volume"),
-                     ("ima5", "ima5"), ("ima14", "ima14"), ("ima30", "ima30"), ("ima60", "ima60"),
+                     ("ima5", "ima5"), ("ima14", "ima14"), ("ima20", "ima20"), ("ima30", "ima30"), ("ima60", "ima60"),
                      ("ima120", "ima120")):
     COLUMNS[_name] = (lambda a: lambda ind, ctx: _at(getattr(ind, a, ())))(_attr)
 

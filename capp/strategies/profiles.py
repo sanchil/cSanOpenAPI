@@ -35,7 +35,7 @@ from .firewall import normalize_mode
 
 CLOSE_WHEN = ("always", "never", "sloping", "firewall")
 PT_MODES = ("candle", "swing", "structure", "peaks")
-SLOPE_MAS = (5, 14, 30, 60, 120, 240, 500)
+SLOPE_MAS = (5, 14, 20, 30, 60, 120, 240, 500)
 S8_MIN_SCORE = 0.6                 # = strategies.S8_MIN_SCORE (V1-T47)
 
 

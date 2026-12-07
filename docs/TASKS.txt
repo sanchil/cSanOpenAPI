@@ -1101,6 +1101,171 @@ Exit when fast, medium and slow turn against a trade
  fast > medium AND medium > slow for SELL trade
  OR
  fast < medium AND medium < slow for BUY trade
-    
+
+ TASK 48:
+
+ With reference to docs/algo.txt
+
+ Read the alorithm for peak_trough_sig_v2 and fix errors in it if any or add uptodate information.
+ Then proceed to add the algorithms for other signals such as kinetic_v2 slope retention etc.
+ Expecially all the recent slope version signal and slope decay signals that were discussed.
+
+
+ TASK 49: 
+
+ Always one trade per candle only. If you opened a candle then you look to close from the next candle only.
+ A candle can have either one open or one close. 
+ If you closed a trade on a candle then do not open another trade on the same candle.
+
+ This is a common base strategy for opening and closing trades in MQ4.
+
+ Review and evaluate on current signals and make no changes to the code.
+
+TASK 50:
+
+kinetic_acceleration_sig_v2 -> kinetic_acceleration_sig_v3
+
+Let's evolve kinetic_acceleration_sig_v2 to v3. 
+Let it absorb the best bits of kinetic theromostat and slope retention.
+
+Slope retention and kinematic thermostat need a review with some different experiment settings.
+
+Let's test and evaluate the following ideas on ima60 and ima120:
+
+Slope retention: This has to work simply on the basis of common sense. If the tail or the active end of the signal 
+say ima120 is increasing then it keeps registering a max slope value. And if the slope decays says 5%-10%-15%
+then exit. It can't go wrong. It can work for entry and exit. A max slope check can be added to kinematic v3
+Test and evaluate this idea before planning a merge.
+
+kinetic thermostat: what if instead of 95% the trade is on 100% and above. Trade only if the active tail slope is 
+above average or the long tail. If the slope ratio is greater than 1. slope of active tail/long tail. 
+Test and evaluate this idea before planning a merge and a new v3.
+
+TASK 51:
+
+Test each of the following signal with exit switched off same as candle strategy on M1, M15, M30 and H1
+and compare them to the candle version
+
+kinetic_acceleration_sig_v2
+kinetic thermostat (slope ratio (fast/slow) > 1.1)
+slope retention (slope ratio  (fast/slow) > 1.1)
+
+TASK 52:
+
+Exit 8:
+
+Build a reverse of closeOnProfitPercentageSIG ->  closeOnLossPercentageSIG.
+We close on loss measures. Mark max loss. 
+IF loss decays HOLD.
+ELSE IF max loss crosses a percentage threshold then CLOSE
+
+If New Max Loss/Prev Max Loss > 10%,20%,30% then EXIT
+
+Even if this is not a great metric, have a way to measure and 
+quatify loss may be useful in conjuction with something else ...
+
+TASK 53:
+
+Exit 9
+
+Quick exit strategy. A trade signal (BUY/SELL) needs to be accurate and that is the preseumption. 
+Even if it was a short move the signal must be accurate enough to predict the direction. 
+In trends any signal is accurate. In trend failure or reversal the signal turn out to be false.
+Trade normally and wait for a few bars (10-20) for the +ve to kick in. In case of peak_trough it may be for a
+few ticks for the same candle. If a trade moves in the direction of the candle then all is good and bring the 
+profit harvesting signal or strategy.
+If the signal fails then the trade will be negative and the trend has failed and probably reversed or even may 
+be a short pull back which is also fine. 
+In signal failure make a quick exit and bring in a cooling period for a few candles (5-10) till the trend settles into a new direction. 
+It may very well be a short pull back (to throw ssmall and poor investors out their holdings by big instituitions) and then continue in its original trend.
+
+The cooling period kicks inonly for signal failures. In case of a strong trend the cooling period is not necessary.
+
+Please evaluate the exit strategy idea.
+
+TASK 54:
+
+Query and no code changes
+
+In s10_guard the Signal is peak_trough. In GUARD_WINDOW portion either touch or close fire in to monitor a signal condition for the length of the entire guard period till it sees a profit. 
+When the signal sees a profit and all is good and at this point in profit and within guard the closeOnProfit kicks in.
+
+Query 1: touch and close operate slight differing checks (high,low vs close). But neither touch nor close appear to do anything if they detect a loss for the entire guard window. The behavior appears to be quiet for the guard window expires and then close the trade. 
+This is what an Arm already does. So what exactly is the purupose of the checks conducted by touch and close.
+Query 2: Obviously touch and close are making an impact and much better than arm. So I am missing on the part where how touch and close handle losses differently to arm and from each other.
+Under what happens on failure all three do it on same criteria -> close+cooling. So why are the results so varied ?On success arm,close and touch appear to be redundant because we have closeOnProfitPercentageSIG there.
+
+TASK 55:
+
+Clarification and no code changes
+
+So to sum it up s10_guard needed an exit strategy. It was a guard window (bars or time or pips).
+This window is switched off by touch, close and arm if it senses a liklihood of trade profit  (interesting probability worth exploring)
+
+Touch kicks in early and saves a lot of trades which is why it profits max, close saves fewer trades from close and arm saves the least.
+Which brings up a point I was trying to highlight earlier in the conversation. 
+
+A sensor for sensing a trade profitability probability within a guard window is a concept that can be explored. 
+touch,close and arm are good proxies for now. <- keep this parked for a later revisit of signal struture algorithm
+
+Signal Algo: SIGNAL(ANY)+GUARD_WINDOW(Sensors)+COOLING(Optional)
+
+TASK 56:
+
+Intuition building and no code changes
+
+Clearly there is a relation between sensor sensitivity to time frames and the size of the GUARD_WINDOW
+
+With fixed guard_window
+touch as a sensor of 1 pip is too sensitive for M1 and perfect for M5 and may need an upgrade for larger time periods
+IF touch were to be 0.5 or 0.25 for M1 then it may replicate the M1 readings of S10. 
+However, for sake of simplicity let's leave out M1 and focus on 1 pip for M4 onwards. 
+
+For the following three experiments
+
+Experiment 1:
+
+For touch at current guard window size
+1p -> M5
+1.5p->M15
+3p->M30
+5p->H1
+
+Experiment 2:
+For touch at current guard window size (increasing)
+
+1p -> M5 [Guard window current size]
+1.5p->M15 [Guard window current size + 1 unit]
+3p->M30 [Guard window current size + 2 unit]
+5p->H1 [Guard window current size + 3 unit]
+
+Experiment 3:
+For touch at current guard window size (decreasing)
+
+1p -> M5 [Guard window current size]
+1.5p->M15 [Guard window current size - 1 unit]
+3p->M30 [Guard window current size - 2 unit]
+5p->H1 [Guard window current size - 3 unit]
+
+Query:
+
+How do sensor sensitivity (pip size) and guard windows size impact the trade outcomes across time frames?
+
+TASK 57:
+
+Internalize the following and add/update it where ever necessary, CLAUDE.md docs/algo.txt etc ...
+
+Signal Algo: SIGNAL(ANY)+GUARD_WINDOW(Sensors)+COOLING(Optional)
+Profit sensors and Loss sensors. Sensors are different from signals and using basic scaling heuristics based 
+on basic atomic market metrics such as ATR, RSI, ADX, OBV, STDDEV and a few others to improve the odds of a 
+trade or a bet or a probability of the success or failure of a trade.
+
+
+
+
+
+
+
+
 
 

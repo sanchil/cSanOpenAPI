@@ -1,6 +1,6 @@
 Two types of markets, noisy and quiet stable based on timeframes alone.
  - Time frames from m1 to m15  and even m30 can be considered to be as noisy markets
- - Tiem frames from m30, h1 onwards are stabler and quieter markets
+ - Time frames from m30, h1 onwards are stabler and quieter markets
 
 mathematical models based signals alone give excellent enttries. from simplest to model to complex ones are failry good with entries. 
 exits are tricky always and more so depending on the time frames. 
@@ -19,6 +19,17 @@ For noisy market it is
 For larger time frames
  - Mathematical models can get you better results. Simple ema based tools can also get you back fairly decent results
 
+Always trade on the most recent completed candle. Almost always one candle prev to the current live candle.
+t0-> current
+t1-> 1 prev candle
+t2 ->2 prev candle
+
+Do not trade if the spreads are far too wide.
+
+Do not trade on live candle undless you have a specific strategy that needs it.
+
+One trade per candle. If you closed on a candle then do not immediately optn another trade on the same candle
+That candle is exhausted.
 
 Simplicity is better and preferable. More simpler a signal is truer is its behavior. A signal layered by many complex inputs may result in 
 unreliable or hard to control and shape outputs.  

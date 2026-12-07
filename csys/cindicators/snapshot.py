@@ -88,6 +88,7 @@ def compute_indicators(
     ima_map = {
         5: ind.ima5,
         14: ind.ima14,
+        20: ind.ima20,
         30: ind.ima30,
         60: ind.ima60,
         120: ind.ima120,

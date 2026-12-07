@@ -39,6 +39,7 @@ Call once per cycle after indicators are refreshed on IndData.
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 from itertools import islice
 from typing import Dict, Optional, Sequence, Tuple
 
@@ -89,7 +90,14 @@ KIN_V2_STALL = 0.01        # |tail| <  this: tail stalled → CLOSE / SIDEWAYS
 KIN_V2_OPEN = 0.01         # tail must beat history by this much to enter
 KIN_V2_CLOSE = -0.03       # tail slower than history by this much → CLOSE
 KIN_V2_PERIOD = 120        # ima period the slopes are taken on
-KIN_V2_PERIODS = (5, 14, 30, 60, 120, 240, 500)
+KIN_V2_PERIODS = (5, 14, 20, 30, 60, 120, 240, 500)
+# v2 flip guard (TASK 13 critique, 2026-12-04): a tail that has turned against
+# the history (f·old < 0) reads as a strong reversal (accel = |f| + |old|), so a
+# shallow pullback in a strong trend can fire a counter-trend entry. All off
+# by default (behaviour unchanged).
+KIN_V2_FLIP_RATIO = 0.0     # flipped entry needs |f| >= ratio · |old|
+KIN_V2_FLIP_MAS = ()        # flipped entry needs these IMAs' 5-bar slopes on the new side
+KIN_V2_FLIP_BARS = 1        # flipped entry needs this many flipped bars in a row
 
 # slope_distribution_sig defaults (not MQ4; V1-T34). Calibrated on synthetic
 # Gaussian slopes at 59 samples: |Kelly| p95 ≈ 0.25, min tail ratio p95 ≈ 2.2.
@@ -104,13 +112,74 @@ COPP_PERCENTAGE = 0.05     # give back this share of the peak → CLOSE (keep 95
 COPP_CLOSE_PIPS = 2.2      # MQ4 closeProfit (TAKE_PROFIT) in pips
 COPP_ARM_FACTOR = 1.2      # armed once (1 − pct) × peak > factor × close_pips
 
+# close_on_loss_percentage_sig defaults (TASK 52, EXIT 8; not MQ4, the mirror of
+# closeOnProfitPercentageSIG). Pips. Not wired into any strategy.
+COLP_PERCENTAGE = 0.20     # new max loss > (1 + pct) × reference max loss → CLOSE
+COLP_ARM_PIPS = 10.0       # reference floor: losses below this are never judged
+COLP_MODES = ("swing", "step")
+
 # peak_trough_sig defaults (not MQ4; untuned starting points, V1-T29).
 PT_ORDER = 5               # find_extrema order (distinct values each side)
 PT_LOOKBACK = 240          # closed bars scanned for extrema
 PT_ZONE_ATR = 0.5          # peaks within this many ATRs are the same zone
 # "swing" (V1-T44) is stateful; "candle" (V1-T46) = peak_trough_sig_v2
 PT_MODES = ("peaks", "structure", "swing", "candle")
-PT2_TREND_MAS = (5, 14, 30, 60, 120, 240, 500)
+PT2_TREND_MAS = (5, 14, 20, 30, 60, 120, 240, 500)
+
+
+@dataclass
+class LossTracker:
+    """Per-position loss measures for close_on_loss_percentage_sig (TASK 52).
+    Feed update(curr_pips) once per closed bar while a position is open; call
+    reset() when it closes. All values in pips, losses >= 0.
+
+      loss      current loss (max(0, −profit))
+      max_loss  deepest loss since entry (MAE)
+      ref_loss  reference for the exit:
+                  mode "swing": the max loss marked when the loss last started
+                                to recover (a lower low must beat it)
+                  mode "step":  the max loss as of the previous bar (a sudden
+                                deepening must beat it)
+      recovery  1 − loss / max_loss (0 at the low, 1 back at break-even)
+      depth     loss / max(ref_loss, arm) (> 1 + pct means CLOSE)
+    """
+    mode: str = "swing"
+    loss: float = 0.0
+    max_loss: float = 0.0
+    ref_loss: float = 0.0
+    bars: int = 0
+
+    def __post_init__(self) -> None:
+        if self.mode not in COLP_MODES:
+            raise ValueError(f"mode must be one of {COLP_MODES}")
+
+    def reset(self) -> None:
+        self.loss = self.max_loss = self.ref_loss = 0.0
+        self.bars = 0
+
+    def update(self, curr_pips: float) -> float:
+        """Record this bar's profit; return the reference to judge it with."""
+        if curr_pips != curr_pips:
+            return self.ref_loss
+        loss = max(0.0, -float(curr_pips))
+        prev_max = self.max_loss
+        if self.mode == "step":
+            ref = prev_max
+        else:
+            # the loss recovered last bar from a low → that low is the new reference
+            if self.bars and self.loss < prev_max:
+                self.ref_loss = max(self.ref_loss, prev_max)
+            ref = self.ref_loss
+        self.loss, self.max_loss, self.bars = loss, max(prev_max, loss), self.bars + 1
+        self.ref_loss = ref if self.mode == "step" else self.ref_loss
+        return ref
+
+    def recovery(self) -> float:
+        return 1.0 - self.loss / self.max_loss if self.max_loss > 0 else 1.0
+
+    def depth(self, arm_pips: float = COLP_ARM_PIPS) -> float:
+        r = max(self.ref_loss, arm_pips)
+        return self.loss / r if r > 0 else 0.0
 
 
 class SanSignals:
@@ -123,6 +192,9 @@ class SanSignals:
         kin_v1_mode: str = "acc",
         pt_mode: str = "candle",
         kin_v2_period: int = KIN_V2_PERIOD,
+        kin_v2_flip_ratio: float = KIN_V2_FLIP_RATIO,
+        kin_v2_flip_mas: Tuple[int, ...] = KIN_V2_FLIP_MAS,
+        kin_v2_flip_bars: int = KIN_V2_FLIP_BARS,
         pt2_trend_ma: int = PT2_TREND_MA,
         pt2_lookback: int = PT2_LOOKBACK,
         pt2_decay: float = PT2_DECAY,
@@ -141,6 +213,13 @@ class SanSignals:
         if int(kin_v2_period) not in KIN_V2_PERIODS:
             raise ValueError(f"kin_v2_period must be one of {KIN_V2_PERIODS}")
         self.kin_v2_period = int(kin_v2_period)
+        # v2 flip guard (off by default): ratio, confirming IMAs, persistence
+        self.kin_v2_flip_ratio = float(kin_v2_flip_ratio)
+        self.kin_v2_flip_mas = tuple(int(m) for m in kin_v2_flip_mas)
+        if any(m not in KIN_V2_PERIODS for m in self.kin_v2_flip_mas):
+            raise ValueError(f"kin_v2_flip_mas must be from {KIN_V2_PERIODS}")
+        self.kin_v2_flip_bars = max(1, int(kin_v2_flip_bars))
+        self._kin_v2_flip_run: Dict[int, Tuple[int, int]] = {}   # sid -> (side, flipped bars in a row)
         # peak_trough_sig_v2 (V1-T46): trend MA, candles compared, weight decay
         if int(pt2_trend_ma) not in PT2_TREND_MAS:
             raise ValueError(f"pt2_trend_ma must be one of {PT2_TREND_MAS}")
@@ -169,12 +248,14 @@ class SanSignals:
         if symbol_id is None:
             self._kin_v1_flat.clear()
             self._swing.clear()
+            self._kin_v2_flip_run.clear()
             self.slope_thermo.reset()
             self.slope_ret.reset()
         else:
             for key in [k for k in self._kin_v1_flat if k[0] == int(symbol_id)]:
                 del self._kin_v1_flat[key]
             self._swing.pop(int(symbol_id), None)
+            self._kin_v2_flip_run.pop(int(symbol_id), None)
             self.slope_thermo.reset(symbol_id)
             self.slope_ret.reset(symbol_id)
 
@@ -370,6 +451,8 @@ class SanSignals:
         stall: float = KIN_V2_STALL,
         open_: float = KIN_V2_OPEN,
         close_: float = KIN_V2_CLOSE,
+        flip_ratio: float = 0.0,
+        flip_confirm: Sequence[float] = (),
     ) -> SIG:
         """
         Kinetic acceleration v2 — tail energy vs. history (TASKS.txt TASK 9;
@@ -390,6 +473,14 @@ class SanSignals:
           (|f|-|o| same direction, |f|+|o| when the tail flipped)
         - accel <= close_ → CLOSE (tail decelerating against history)
         - else            → NOSIG (steady trend: hold)
+
+        Flip guard (optional, off by default; entries only). The tail has
+        flipped when f·old < 0; then accel = |f| + |old| reads as a strong
+        reversal even on a shallow pullback. A flipped BUY / SELL becomes
+        NOSIG unless |f| >= flip_ratio·|old| (when flip_ratio > 0) and every
+        slope in ``flip_confirm`` (pips/bar, e.g. fast / medium IMA slopes)
+        points to the new side. Persistence (flipped N bars in a row) needs
+        state and is applied in init_sig (kin_v2_flip_bars).
 
         Deviation from the TASK 9 proposal: the stall/flat dead band. With a
         single |f| < flat gate the signal flipped CLOSE/BUY every bar or two
@@ -412,12 +503,34 @@ class SanSignals:
         d = 1.0 if f > 0.0 else -1.0
         accel = d * (f - o)
         if accel >= open_ - _KIN_V1_EPS:
+            if d * o < 0.0:                       # tail flipped against history
+                if flip_ratio > 0.0 and abs(f) < flip_ratio * abs(o):
+                    return SIG.NOSIG
+                if any(c != c or d * c <= 0.0 for c in flip_confirm):
+                    return SIG.NOSIG
             return SIG.BUY if d > 0.0 else SIG.SELL
         if accel <= close_ + _KIN_V1_EPS:
             return SIG.CLOSE
         return SIG.NOSIG
 
     kineticAccelerationSIG_v2 = kinetic_acceleration_sig_v2
+
+    def _kin_v2_persist(self, sid: int, data: DTYPE, sig: SIG) -> SIG:
+        """v2 flip guard, persistence part: a BUY / SELL from a flipped tail
+        passes only on the kin_v2_flip_bars-th flipped bar in a row on that
+        side (count kept per symbol, once per closed bar). Off when 1."""
+        if self.kin_v2_flip_bars <= 1:
+            return sig
+        f, s = data.val1, data.val2
+        old = (SLOPE_DENOM_WIDE * s - SLOPE_DENOM * f) / (SLOPE_DENOM_WIDE - SLOPE_DENOM)
+        side = 1 if f > 0 else (-1 if f < 0 else 0)
+        flipped = side != 0 and side * old < 0.0
+        prev_side, run = self._kin_v2_flip_run.get(sid, (0, 0))
+        run = run + 1 if (flipped and side == prev_side) else (1 if flipped else 0)
+        self._kin_v2_flip_run[sid] = (side if flipped else 0, run)
+        if flipped and sig in (SIG.BUY, SIG.SELL) and run < self.kin_v2_flip_bars:
+            return SIG.NOSIG
+        return sig
 
     @staticmethod
     def slope_distribution_sig(
@@ -514,6 +627,42 @@ class SanSignals:
         return SIG.NOSIG
 
     closeOnProfitPercentageSIG = close_on_profit_percentage_sig
+
+    @staticmethod
+    def close_on_loss_percentage_sig(
+        curr_pips: float,
+        ref_loss_pips: float,
+        percentage: float = COLP_PERCENTAGE,
+        *,
+        arm_pips: float = COLP_ARM_PIPS,
+    ) -> SIG:
+        """
+        Loss-deepening exit — the reverse of closeOnProfitPercentageSIG
+        (TASKS.txt TASK 52, EXIT 8; not MQ4). Stateless, pips.
+
+        ``curr_pips`` is the open position's profit (negative = loss) and
+        ``ref_loss_pips`` the reference max loss (>= 0) the caller marked
+        (LossTracker: the loss low before the last recovery, or the previous
+        bar's max loss). Call only while a position is open.
+
+        - loss = max(0, −curr_pips); reference = max(ref_loss_pips, arm_pips)
+        - loss > (1 + percentage) × reference      → CLOSE
+        - otherwise (recovering, holding, NaN)      → NOSIG (hold)
+
+        The arm floor means a trade that never recovers is closed once its
+        loss passes (1 + percentage) × arm_pips (it acts as a stop there).
+        """
+        if percentage < 0.0:
+            raise ValueError("percentage must be >= 0")
+        if curr_pips != curr_pips or ref_loss_pips != ref_loss_pips:
+            return SIG.NOSIG
+        loss = max(0.0, -float(curr_pips))
+        ref = max(float(ref_loss_pips), float(arm_pips))
+        if ref > 0.0 and loss > (1.0 + percentage) * ref:
+            return SIG.CLOSE
+        return SIG.NOSIG
+
+    closeOnLossPercentageSIG = close_on_loss_percentage_sig
 
     @staticmethod
     def extrema_trend(points: Sequence[Tuple[int, float]], zone: float) -> Optional[int]:
@@ -745,9 +894,15 @@ class SanSignals:
             getattr(ind, f"ima{self.kin_v2_period}"), slope_denom=SLOPE_DENOM,
             slope_denom_wide=SLOPE_DENOM_WIDE, shift=sh, pip_size=pip, point=point,
         )
-        t.base_slope_sig_v2 = self.kinetic_acceleration_sig_v2(
-            t.kin_v2_data.val1, t.kin_v2_data.val2, atr_pips
+        confirm = tuple(
+            slope_val(getattr(ind, f"ima{m}"), SLOPE_DENOM, SLOPE_DENOM, sh,
+                      pip_size=pip, point=point).val1
+            for m in self.kin_v2_flip_mas
         )
+        t.base_slope_sig_v2 = self._kin_v2_persist(sid, t.kin_v2_data, self.kinetic_acceleration_sig_v2(
+            t.kin_v2_data.val1, t.kin_v2_data.val2, atr_pips,
+            flip_ratio=self.kin_v2_flip_ratio, flip_confirm=confirm,
+        ))
 
         # --- slope thermostat (TASK 42 / V1-T66): MQ4 tradeSlopeSIG v8, units / ghost entry fixed ---
         t.trade_slope_sig = self.slope_thermo.update(ind, sh)

@@ -58,6 +58,17 @@ Principles:
   4. Strict layer split: capp → csys; csys must never import capp.
   5. Extend by well-scoped tasks (this file), not drive-by refactors.
 
+Signal structure (user, TASKS.txt TASK 55 / 57, 2026-12-06; design frame, not a module yet):
+  SIGNAL(any) + GUARD_WINDOW(sensors) + COOLING(optional).
+  - Signals decide BUY / SELL / CLOSE.
+  - Sensors never open trades; they estimate the odds that an open trade succeeds or fails and
+    pardon / hold / close it within a guard window.
+      profit sensors: top end (closeOnProfitPercentageSIG, V1-T60/T61)
+      loss sensors:   bottom end (touch / close / armed checks: replay only; LossTracker, V1-T69)
+  - Inputs: atomic market metrics (ATR, ADX, StdDev, RSI, OBV, tick volume, …) with simple scaling
+    heuristics. Inventory and scaling: docs/algo.txt §10 and §12.
+  - A loss sensor that closes trades changes principle 3 (no SL) and needs a redesign task.
+
 Out of scope (unless a task explicitly reopens them):
   - Full MQ4 SanStrategies / SanSignals surface
   - Pyramid trading (mq4 up to 15 trades, one per new candle)
@@ -256,13 +267,18 @@ Out of scope (unless a task explicitly reopens them):
     base_slope_sig_v2 = kinetic_acceleration_sig_v2(kin_v2_data.val1,
         kin_v2_data.val2, atr_pips)   (V1-T32; not MQ4; stateless; Strategy_9)
         kin_v2_data = slope_val(ima{kin_v2_period}, 5, 21), period default 120
-        (SanSignals(kin_v2_period=…), one of 5/14/30/60/120/240/500).
+        (SanSignals(kin_v2_period=…), one of 5/14/20/30/60/120/240/500; IMA20 added 2026-12-04).
         old = (21·s - 5·f)/16 (slope of bars 5..21, tail removed);
         f, o = f/atr_pips, old/atr_pips.  NaN / atr<=0 → NOSIG.
           |f| < 0.01 → SIDEWAYS if |o| < 0.02 else CLOSE (stalled after move)
           |f| < 0.02 → NOSIG (dead band, no new entry)
           accel = sign(f)·(f - o) >= +0.01 → BUY/SELL by sign(f)
           accel <= -0.03 → CLOSE (decel); else NOSIG (steady trend, hold)
+        Flip guard (2026-12-04, entries only, OFF by default): flipped = f·o < 0.
+          A flipped BUY/SELL → NOSIG unless |f| >= kin_v2_flip_ratio·|o|
+          (if > 0), every IMA in kin_v2_flip_mas has a 5-bar slope on the new
+          side, and the flip held kin_v2_flip_bars bars in a row
+          (SanSignals._kin_v2_persist, per symbol). Defaults 0 / () / 1.
     slope_dist_sig = slope_distribution_sig(slope_dist_data)   (V1-T34; not
         MQ4; stateless; computed every bar, read by no strategy yet)
         slope_dist_data = slope_distribution(close, 60, shift): 59 one-bar
@@ -555,8 +571,9 @@ Out of scope (unless a task explicitly reopens them):
 
   Series                 Method                               Period
   ---------------------  -----------------------------------  -------------
-  ima5/14/30/60/120/     SMMA on close (MQ4 MODE_SMMA;         as named
+  ima5/14/20/30/60/120/  SMMA on close (MQ4 MODE_SMMA;         as named
     240/500              SMA-seeded, Wilder recursion)
+    (ima20: 2026-12-04)
   atr                    simple mean of TR (MQL4 iATR)         21
   adx, adx_plus/minus    Wilder ADX / DI (not MT4 EMA iADX;    21
                          diagnostic only on live path)
@@ -640,6 +657,7 @@ Out of scope (unless a task explicitly reopens them):
   V1-T60 BUILT       closeOnProfitPercentageSIG (TASK 35): SanSignals.close_on_profit_percentage_sig, pips, stateless (caller tracks the peak); not wired (2026-12-02)
   V1-T61 BUILT       Strategy_10 profit guard (TASK 36): open on peak_trough_sig_v2, closeOnProfitPercentageSIG guard phase then also peak_trough exits, no loss close; profiles s10_guard*, opt-in (2026-12-02); rev 2: peak persisted to strategy_state.json, missed bars folded in on reseed
   V1-T62 FIXED       order rejections (OrderErrorEvent / ORDER_REJECTED) raised as OrderRejectedError and logged; were silent and re-sent every bar (2026-12-03)
+  V1-T69 BUILT       loss-deepening exit (TASK 52, EXIT 8): SanSignals.close_on_loss_percentage_sig + LossTracker (swing / step reference, arm floor), not wired; on candle + s10_guard it loses on every timeframe over a year (2026-12-04)
   V1-T68 BUILT       slope retention (TASK 44): SlopeRetention = MQ4 SlopeSingle::analyze (slopeAnalyzerSIG, IMA120) with units fixed + decay_bars + follow() exit mode; T_SIG.slope_analyzer_sig, logged only; stand-alone and as s10_guard exit both lose (exit caps the tail but re-entry churn) (2026-12-03)
   V1-T67 BUILT       kinetic hold (TASK 43): KineticThermostat in slope_thermostat.py = MQ4 kineticAccelerationSIG gates + in-trade state + decay_bars; opt-in class, not wired; MQ4 / v1 / v2 / hold all lose on 60 days (2026-12-03)
   V1-T66 BUILT       slope thermostat (TASK 42): MQ4 SlopeDouble::tradeSlopeSIG (v8, IMA120/240) → capp/signals/slope_thermostat.py, T_SIG.trade_slope_sig; units + ghost entry fixed; decay_bars / require_order / veto opt-in; not used by a strategy; stand-alone replay loses on M1/M5/M15 (2026-12-03)
@@ -1060,6 +1078,8 @@ Scope:
   - Pure functions in csys.cindicators/{rsi,mfi,obv}.py
   - Extend compute_indicators to write series.
   - No strategy change until a strategy task requires them.
+  - 2026-12-06 (TASK 57): RSI and OBV are named as sensor inputs in the signal structure
+    (§0 "Signal structure"; docs/algo.txt §12); still pending.
 
 Acceptance:
   - Snapshot length aligns with other indicators; NaN warm-up correct.
@@ -1573,6 +1593,19 @@ evidence of edge), trend strength ×1:
     v2    [60]    2204 trades  net 3910p  worst  -5.2  lag  36b  whip 6.6%
   At ×0.3 trend strength v2 [120] averages ~0.6 pip/trade, so spread will
   decide it; compare on real bars (V1-T17) before making it live.
+  Flip guard addendum (2026-12-04, user request after the TASK 13 critique):
+  SanSignals(kin_v2_flip_ratio, kin_v2_flip_mas, kin_v2_flip_bars), off by
+  default. Replay (v2 IMA120 entry + s10_guard exit, 60 days): flipped
+  entries are rare (M1 3 of 69, M5 1 of 53, M15 1 of 13) and pass every
+  guard (ratio 0.25-1, IMA14 / IMA5+14 confirm, 2-3 bars), so results are
+  unchanged; blocking all flips: M1 +57.86 vs +57.72, M5 +85.13 vs +94.12.
+  On IMA120 a 5-bar tail flip needs a sustained move; the shallow-pullback
+  risk applies to fast kin_v2_period (5-30). docs/slope_entry_review.md.
+  Re-run on IMA30 / IMA60: flipped entries are the BEST entries (M5 IMA30:
+  35 flips +5.8 p/trade vs +1.3 for the rest); blocking or the ratio check
+  loses (+92 → +17 / +45 USD); IMA5+14 confirm never blocks; persist 2 ≈ 0.
+  Guard stays off. MA period matters more: M1 best on IMA60 (+132 USD vs
+  IMA120 +58), M5 on IMA120 (+94) / IMA30 (+92).
 
 TASK V1-T33:  [DONE 2026-10-15]  MarketMetrics port (TASKS.txt TASK 10)
 
@@ -3732,6 +3765,31 @@ M5 / M15: stand-alone loses on every variant (best M1 IMA240 0.5 decay 5
 −356.35 USD); as s10_guard exit it caps the worst trade (M5 −365 → −48 p)
 but re-entries raise trades 220 → 2700–3900 on M1 and every variant loses;
 CTraderApp smoke test unchanged.
+
+TASK V1-T69:  [BUILT 2026-12-04]  Loss-deepening exit (TASK 52, EXIT 8; not MQ4)
+
+Origin: TASKS.txt TASK 52 (reverse of closeOnProfitPercentageSIG); review and
+replay in docs/task52_loss_exit_review.md.
+Spec (capp/signals/signals.py, pips):
+  SanSignals.close_on_loss_percentage_sig(curr_pips, ref_loss_pips,
+    percentage=0.20, arm_pips=10): loss = max(0, −curr_pips),
+    ref = max(ref_loss_pips, arm_pips); loss > (1 + pct)·ref → CLOSE, else
+    NOSIG. Stateless; alias closeOnLossPercentageSIG.
+  LossTracker(mode): per position, update(curr_pips) once per closed bar →
+    the reference; reset() on close. mode "swing": ref = the loss low marked
+    when the loss last started to recover (a lower low must beat it by pct);
+    mode "step": ref = previous bar's max loss (only a sudden deepening
+    fires). Measures: loss, max_loss (MAE), ref_loss, recovery() =
+    1 − loss/max_loss, depth(arm) = loss / max(ref, arm).
+  The arm floor makes a never-recovering trade close at (1+pct)·arm (a stop).
+Wiring: none (no strategy or profile reads it).
+Verified: synthetic sequences (swing closes on the lower low −14.5 after a
+−12 low; step ignores a slow grind); one-year replay of candle vote +
+s10_guard + EXIT 8, arm 5/10/20/40 p × 10/20/30 % × swing/step, plus plain
+stops at 1.2·arm: base M1 +893 / M5 +657 / M15 +160 USD; every EXIT 8
+variant on M5 / M15 loses, M1 best step arm20 30 % +157 (60 days: +385 vs
++297, not confirmed); base trades with MAE ≥ 20 p still end positive 86 %
+(M1), 76 % (M5), 78 % (M15). CTraderApp smoke test unchanged.
 ================================================================================
 10. TASK STATUS BOARD (update as work lands)
 ================================================================================
@@ -3845,6 +3903,8 @@ CTraderApp smoke test unchanged.
                                s10_guard / 3 / 10; live default unchanged
   V1-T62   B       FIXED       silent order rejections: OrderRejectedError +
                                ❌ log lines
+  V1-T69   B       BUILT       loss-deepening exit (TASK 52, EXIT 8); not
+                               wired; review docs/task52_loss_exit_review.md
   V1-T68   B       BUILT       slope retention (TASK 44); logged only;
                                review docs/task44_slope_retention_review.md
   V1-T67   B       BUILT       kinetic hold (TASK 43); class only; review

@@ -13,7 +13,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 The goal is to port the **live execution path** of an MQ4 trading EA (and its partial C# cBot port) to Python on the **cTrader Open API**. Port the behavior, not every line. MQ4 has a lot of unused code, and only the path that starts at `HSIG::initSIG` matters. Since TASK 21 the live strategy (Strategy_8) is an intentional non-MQ4 design. Strategy_6 remains the MQ4-parity baseline.
 
-- **`docs/TASKS.txt`:** the user's numbered task list (TASK 1 … TASK 47 so far). Requests like "execute TASK N" refer to it. Task inputs live in `docs/inputs/`; trade screenshots and logs live in `logs/`.
+- **`docs/TASKS.txt`:** the user's numbered task list (TASK 1 … TASK 57 so far). Requests like "execute TASK N" refer to it. Task inputs live in `docs/inputs/`; trade screenshots and logs live in `logs/`.
 - **The app:** this folder. Its internal name is "grokApp_v6". The trade label is `cSanOpenAPI` (set by `CTraderApp`, overriding `OrderExecutor`'s own default `GrokApp`).
 - **MQ4 reference:** `code_references/mq4/code_base_v98.txt` (~18k lines; also `~/spaces/cTrader/code_base/mq4_code_base_v98.txt`). This is the original source and the reference for behavior. Useful anchors: `class SanStrategies`, `class SanSignals`, `class HSIG`, `HSIG::initSIG`, `class MarketMetrics`, `class Stats` (`slopeVal`, `computeStencilKinematics`), `class SanUtils` (`getTotalTradeProfits`), `class CircularBuffer`. Use grep; the file is too large to read whole.
 - **C# reference:** `code_references/cBot/` (`PhyBot.cs`, `CSignal.cs`, `CStrategies.cs`, `CStats.cs`, `CTypes.cs`, `PhysicsEngine.cs`). The concatenated version is `~/spaces/cTrader/code_base/cb_v1_v2.txt`.
@@ -30,6 +30,15 @@ The reference sources are read-only.
 
 **Focus now: fine-tune the inner signals.** Entries from simple slope or peak/trough signals are accurate; the exits and the trade count are what lose money on M1 (`docs/current_report.md`). Work goes into the inner signals and their exit rules (Strategy_8 candle, `close_when`, profiles), judged with `tools/replay.py`.
 
+**Signal structure (user, TASK 55 / 57, 2026-12-06): SIGNAL(any) + GUARD_WINDOW(sensors) + COOLING(optional).** This is the frame for signal and exit work.
+- **Signals** say what to do (BUY / SELL / CLOSE).
+- **Sensors** never open trades. They estimate the odds that an open trade succeeds or fails and act within a guard window: pardon, hold or close.
+  - **Profit sensors** watch the top end (today: `closeOnProfitPercentageSIG` in `s10_guard`).
+  - **Loss sensors** watch the bottom end (today: the touch / close / armed checks, replay only, and `LossTracker`, not wired).
+- Sensors are built from atomic market metrics (ATR, ADX, StdDev, RSI, OBV, tick volume, …) with simple scaling heuristics (e.g. k · ATR, N candles).
+- **Cooling** is an optional pause on new entries after a sensor's failure close.
+- Inventory, metrics and scaling rules: `docs/algo.txt` §10 and §12. Not a module yet. Don't wire a loss sensor into the live bot on your own: it is a loss close (no-SL policy, user decision).
+
 **The market firewall is parked.** It is built (V1-T55..T57) as a rough sketch, stays off in the live default profile, and gets only occasional parameter tuning. It will be tested properly only once a set of fine-tuned inner signals exists. Don't pick firewall defaults or a live firewall profile on your own. The intended meaning of each layer:
 - **Spread:** a clear filter. Wide spreads are not tradeable. The width limit should come from the timeframe and perhaps market activity (today: max(0.5 pip, 0.25 × ATR pips), fixed for M1).
 - **Regime:** the direction, energy, momentum or strength of the trend. Slope/direction is the simplest metric and the starting point (today: the EMA15 trend lens, `fw_trend*`).
@@ -42,7 +51,8 @@ The reference sources are read-only.
 ├── CLAUDE.md                              # this file (setup, run, structure)
 ├── docs/
 │   ├── design_v1.txt                      # authoritative blueprint (spec, gaps, tasks, status board)
-│   ├── TASKS.txt                          # user's task list (TASK 1 … 47)
+│   ├── algo.txt                           # TASK 48: plain-language algorithms as built: peak_trough_sig_v2 (+ draft corrections), retention / Strategy_10, kinetic MQ4 / v1 / v2, thermostat, kinetic thermostat, slope retention, slope distribution, EXIT 9 failure checks touch / close / armed (TASK 53, replay only), sensor scaling (TASK 56), signal structure SIGNAL + GUARD_WINDOW (sensors) + COOLING (§12, TASK 57)
+│   ├── TASKS.txt                          # user's task list (TASK 1 … 57)
 │   ├── current_report.md                  # TASK 31 status report: ideas, replay results, open decisions, next steps (2026-12-02)
 │   ├── task34_exit_review.md              # TASK 34: Exit 1 (loss-gated CLOSE) / Exit 2 (trend-gated CLOSE) replay evaluation + implementation options
 │   ├── task37_exit_review.md              # TASK 37: Exit 4 (close past slow EMA + fast/mid EMA slope condition) review + replay; not implemented
@@ -58,6 +68,12 @@ The reference sources are read-only.
 │   ├── task47_ma_stack_exit_review.md     # TASK 47: EXIT 7 IMA stack against the trade (5/14/30, 30/60/120, 60/120/240) review + replay; loses, not implemented
 │   ├── ml_exit_feasibility.md             # can a losing trade's recovery be predicted? walk-forward LR / GBM on 60 days: M1 at chance, M5 faint; ML loss exit not viable yet
 │   ├── slope_entry_review.md              # slope-decay signals as entries with the s10_guard exit: M1 candle vote best; M5 kinetic v2 / IMA240 / retention / thermostat beat it (+57..+94 USD), unconfirmed
+│   ├── task49_one_action_per_candle_review.md  # TASK 49: one open or close per candle: already guaranteed by the bar-close cycle + executor; edge cases; MQ4 guard compared
+│   ├── task50_kinetic_v3_review.md        # TASK 50: simple slope retention (max tail slope, 5–30 % decay) and kinetic thermostat at ratio ≥ 1 on IMA60/120, 60 days + 1 year; both lose, no v3 merge
+│   ├── task51_entry_timeframes_review.md  # TASK 51: kinetic v2 / thermostat f/s≥1.1 / retention f/s≥1.1 entries + s10_guard exit vs candle vote, M1/M15/M30/H1, one year; candle best on M1/M15/H1; stuck trades decide
+│   ├── task52_loss_exit_review.md         # TASK 52: EXIT 8 closeOnLossPercentageSIG (loss-deepening exit, swing / step, arm floor) + LossTracker; one-year replay M1/M5/M15: loses, not wired
+│   ├── task53_quick_exit_review.md        # TASK 53: EXIT 9 quick exit if the trade never moves its way in N bars / minutes + cooling; one-year replay: loses on M1 (live); touch ≈1–1.5 p within 1–4 h beats base on M5 (up to +1372 vs +657) and M15; review only
+│   ├── task56_sensor_window_review.md     # TASK 56: touch sensor size (1/1.5/3/5 p) × guard window (4–20 candles) on M5/M15/M30/H1, one year; size ≈ 0.2–0.3 ATR matters most, window secondary; replay only
 │   ├── metrics_math_review.md             # TASK 32: MQ4 metrics / math → Python table (ported, import, library, drop), MQ4 defects
 │   ├── inputs/                            # task inputs, all git-ignored (own .gitignore): screenshots, TASK 27 draft,
 │   │                                      #   statement.html, resumes
@@ -91,7 +107,7 @@ The reference sources are read-only.
 ├── Dockerfile, compose.yaml, .dockerignore   # container (V1-T43); compose maps data/logs, data/state
 ├── code_references/                       # read-only copies: mq4/code_base_v98.txt, cBot/*.cs (+ .csproj)
 ├── logs/                                  # runtime output (UTC, git-ignored): trade_<day>.log, trades_<day>.csv, tickvol_<day>.csv, regime_<day>.csv,
-│                                          #   datasets/std_<day>.csv (+ .meta.json; TASK 41, on by default), ml/ (if --ml-capture), bars/<sym>_M1_<from>_<to>.csv (replay data; 60-day file 4_M1_2026-10-02_2026-12-03.csv), ctrader_*.png, report_*.md
+│                                          #   datasets/std_<day>.csv (+ .meta.json; TASK 41, on by default), ml/ (if --ml-capture), bars/<sym>_M1_<from>_<to>.csv (replay data; 60-day file 4_M1_2026-10-02_2026-12-03.csv, one-year file 4_M1_2025-12-03_2026-12-04.csv), ctrader_*.png, report_*.md
 ├── AGENTS.md, design.txt                  # agent conventions; historical task log (TASK 1–11)
 ├── .env                                   # credentials; never print (.ctrader_tokens.json appears here after a token refresh)
 ├── strategy_state.json                    # Strategy_10 open-position peaks (runtime, git-ignored; only with --profile s10_guard*)
@@ -121,7 +137,7 @@ Around it (not part of the repo):
   - the as-built architecture (§1; §1.0 and §1.2 point to this file)
   - the signal specs (§1.7, including the exact `peak_trough_sig_v2` and swing algorithms) and the strategies (§1.8)
   - the gaps (G1–G25) and the invariants (I1–I10)
-  - the task specs `V1-T01..T68` (§9; V1-T68 `SlopeRetention` (MQ4 SlopeSingle) in `T_SIG.slope_analyzer_sig`, logged only; V1-T67 `KineticThermostat` (kinetic signal with decay hold), class only; V1-T66 slope thermostat (MQ4 tradeSlopeSIG v8) in `T_SIG.trade_slope_sig`, logged only; V1-T65 dataset builder `capp/dataset/` (swing-labelled rows → `logs/datasets/`, live capture on by default); V1-T64 IMA 5/14/30 slope-angle columns logged in the regime / ML CSVs; V1-T63 entry MA gate built as opt-in profile `s10_guard_fm` (ima5 > ima14 for BUY); V1-T62 silent order rejections fixed; V1-T61 Strategy_10 profit guard is built as opt-in profiles `s10_guard*`; V1-T60 closeOnProfitPercentageSIG is built in the signal layer, used by Strategy_10; V1-T59 PACF metric is built, not wired; V1-T58 MQ4 metrics/math import is built, not wired; V1-T57 strategy profiles are built, default profile `s8_candle` = unchanged live behaviour; V1-T54 market regime panel is built and logged, gate off; V1-T55 market firewall is built, default off; V1-T56 tick-volume "activity" lens + firewall volume stage is built, volume stage off by default) with a status board (§10)
+  - the task specs `V1-T01..T69` (§9; V1-T69 loss-deepening exit `close_on_loss_percentage_sig` + `LossTracker` (TASK 52), not wired; V1-T68 `SlopeRetention` (MQ4 SlopeSingle) in `T_SIG.slope_analyzer_sig`, logged only; V1-T67 `KineticThermostat` (kinetic signal with decay hold), class only; V1-T66 slope thermostat (MQ4 tradeSlopeSIG v8) in `T_SIG.trade_slope_sig`, logged only; V1-T65 dataset builder `capp/dataset/` (swing-labelled rows → `logs/datasets/`, live capture on by default); V1-T64 IMA 5/14/30 slope-angle columns logged in the regime / ML CSVs; V1-T63 entry MA gate built as opt-in profile `s10_guard_fm` (ima5 > ima14 for BUY); V1-T62 silent order rejections fixed; V1-T61 Strategy_10 profit guard is built as opt-in profiles `s10_guard*`; V1-T60 closeOnProfitPercentageSIG is built in the signal layer, used by Strategy_10; V1-T59 PACF metric is built, not wired; V1-T58 MQ4 metrics/math import is built, not wired; V1-T57 strategy profiles are built, default profile `s8_candle` = unchanged live behaviour; V1-T54 market regime panel is built and logged, gate off; V1-T55 market firewall is built, default off; V1-T56 tick-volume "activity" lens + firewall volume stage is built, volume stage off by default) with a status board (§10)
   - the "definition of done"
 
   When a task lands, add or update its §9 entry, the §2 registry line and the §10 status line.

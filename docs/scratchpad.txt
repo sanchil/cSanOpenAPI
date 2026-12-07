@@ -1,0 +1,41 @@
+
+
+TASK 53:
+
+Exit 9
+
+Multi layered exit approach. Each layer governed by a simple mathematical model or a heuristic model.
+Each layered finely tunable.
+
+1: Hold for a few bars and monitor profitability. If not profitable after N bars then exit. Tunable N
+2: Exit if the CP below IMA120 for BUY and above IMA 120 for SELL. Tunable IMA20,60,120
+
+
+Resume this session with:
+claude --resume b328f5f1-223a-4125-af3e-bf21fb773295
+
+🦎  azure  …/cSanOpenAPI   feature/f1 !?⇡   v3.14.6   18:34 
+ claude --resume b328f5f1-223a-4125-af3e-bf21fb773295
+
+Resume this session with:
+claude --resume b328f5f1-223a-4125-af3e-bf21fb773295
+
+🦎  azure  …/cSanOpenAPI   feature/f1 !?⇡   v3.14.6   21:58 
+ claude
+
+
+
+Claude Code is suspended. Run `fg` to bring it back.
+To undo typing, press ctrl+_.
+
+[1]  + 1083696 suspended  claude
+
+🦎  azure  …/cSanOpenAPI   feature/f1 !?   v3.14.6   12:02 
+ fg
+[1]  + 1083696 continued  claude
+
+backgrounded · 5786a9f3
+  claude agents             list sessions
+  claude attach 5786a9f3    open in this terminal
+  claude logs 5786a9f3      show recent output
+  claude stop 5786a9f3      stop this session

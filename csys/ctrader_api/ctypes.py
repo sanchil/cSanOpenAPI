@@ -481,6 +481,7 @@ class IndData:
         self.adx_minus = deque(maxlen=capacity)
         self.ima5 = deque(maxlen=capacity)
         self.ima14 = deque(maxlen=capacity)
+        self.ima20 = deque(maxlen=capacity)
         self.ima30 = deque(maxlen=capacity)
         self.ima60 = deque(maxlen=capacity)
         self.ima120 = deque(maxlen=capacity)
@@ -637,6 +638,7 @@ class IndData:
             "adx_minus",
             "ima5",
             "ima14",
+            "ima20",
             "ima30",
             "ima60",
             "ima120",
@@ -683,6 +685,7 @@ class IndData:
             "adx_minus",
             "ima5",
             "ima14",
+            "ima20",
             "ima30",
             "ima60",
             "ima120",
