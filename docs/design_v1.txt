@@ -3823,7 +3823,11 @@ Verified: smoke test unchanged (cSanOpenAPI 2000 [4] 8 candle; no profile →
 s10_guard, touch off); 4_M1_2026-10-05_2026-10-21: s10_guard 40 trades
 +60.43 USD (unchanged), s10_touch 39 trades +41.95 USD; the deltas (−30.6 p,
 −18.48 USD, 40 → 39 trades) equal the scratch harness (logs/scratch/t57c.py).
-@@YEAR@@
+One year (4_M1_2025-12-03_2026-12-04, closed trades, net of costs):
+  s10_guard 468 trades +2134.4 p +934.60 USD; s10_touch 564 trades +2163.2 p
+  +867.40 USD (−67 USD / year: no stuck M1 trade this year, so the guard is
+  pure insurance cost here). With the open −63.8 p BUY marked to market both
+  equal the scratch harness exactly (+893.33 / +826.13, 564 trades).
 ================================================================================
 10. TASK STATUS BOARD (update as work lands)
 ================================================================================
