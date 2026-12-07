@@ -11,7 +11,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this project is
 
-The goal is to port the **live execution path** of an MQ4 trading EA (and its partial C# cBot port) to Python on the **cTrader Open API**. Port the behavior, not every line. MQ4 has a lot of unused code, and only the path that starts at `HSIG::initSIG` matters. Since TASK 21 the live strategy (Strategy_8) is an intentional non-MQ4 design. Strategy_6 remains the MQ4-parity baseline.
+The goal is to port the **live execution path** of an MQ4 trading EA (and its partial C# cBot port) to Python on the **cTrader Open API**. Port the behavior, not every line. MQ4 has a lot of unused code, and only the path that starts at `HSIG::initSIG` matters. Since TASK 21 the live strategy is an intentional non-MQ4 design: Strategy_8's candle vote, and since 2026-12-03 Strategy_10 (`s10_guard`, the default profile since tag `v0.2-s10-guard`), which opens on the same vote and exits on profit only. Strategy_6 remains the MQ4-parity baseline.
 
 - **`docs/TASKS.txt`:** the user's numbered task list (TASK 1 … TASK 57 so far). Requests like "execute TASK N" refer to it. Task inputs live in `docs/inputs/`; trade screenshots and logs live in `logs/`.
 - **The app:** this folder. Its internal name is "grokApp_v6". The trade label is `cSanOpenAPI` (set by `CTraderApp`, overriding `OrderExecutor`'s own default `GrokApp`).
@@ -36,6 +36,9 @@ The reference sources are read-only.
   - **Profit sensors** watch the top end (today: `closeOnProfitPercentageSIG` in `s10_guard`).
   - **Loss sensors** watch the bottom end (today: the touch / close / armed checks, replay only, and `LossTracker`, not wired).
 - Sensors are built from atomic market metrics (ATR, ADX, StdDev, RSI, OBV, tick volume, …) with simple scaling heuristics (e.g. k · ATR, N candles).
+- Windows are fixed (N candles, e.g. touch) or variable and price-driven (the profit sensor's window runs from the arm point to a 5 % pullback). One window may hold several sensors, or each sensor may have its own window.
+- A sensor may be a simple scaled metric (k · ATR) or a probability updated candle by candle (Bayesian P(trade ends positive | tick count, shadows, open / close so far)): success switches the window off and the main signal takes over; failure at the window's end closes the trade.
+- Preferred organisation (user, TASK 57): a **hierarchy of sensors**, one active at a time: touch (k · ATR, N candles) → on success hands over to `closeOnProfitPercentageSIG` → after +5 p the peak_trough exits join; touch failure closes the trade. Open point: nothing guards a trade between the touch and the 2.78 p arm point (`docs/algo.txt` §12 a2).
 - **Cooling** is an optional pause on new entries after a sensor's failure close.
 - Inventory, metrics and scaling rules: `docs/algo.txt` §10 and §12. Not a module yet. Don't wire a loss sensor into the live bot on your own: it is a loss close (no-SL policy, user decision).
 
@@ -127,7 +130,7 @@ Around it (not part of the repo):
 
 ## Where the live bot runs
 
-- The live bot runs as `python main.py` from this root (no container in use), and writes to `logs/` here. It has run from here since 2026-11-30 22:43 (UTC-5); the user last restarted it on 2026-12-02 18:08 UTC with plain `python main.py` (V1-T57 code, profile `s8_candle`). Earlier logs are also copied into `logs/`. Check with `for p in $(pgrep -x python); do readlink /proc/$p/cwd; done`. Don't use `pgrep -f "python main.py"`: it also matches the shell running the check. The account is an FxPro **demo** account. It trades USDJPY M1 only.
+- The live bot runs as `python main.py` from this root (no container in use), and writes to `logs/` here. It has run from here since 2026-11-30 22:43 (UTC-5); the user last restarted it on 2026-12-03 17:23 (UTC-5) with `python main.py --profile s10_guard`. Since tag `v0.2-s10-guard` (2026-12-07) `s10_guard` is also the code default, so plain `python main.py` runs the same thing. Earlier logs are also copied into `logs/`. Check with `for p in $(pgrep -x python); do readlink /proc/$p/cwd; done`. Don't use `pgrep -f "python main.py"`: it also matches the shell running the check. The account is an FxPro **demo** account. It trades USDJPY M1 only.
 - Python does not reload code, so edits take effect **only after the user restarts it**. Before saying which version is live, compare the process start time (`ps`, `/proc/<pid>`) with file modification times. Never restart or stop it yourself.
 - The host sleeps and drops the connection several times a day. Look for "host sleep / stall detected" and "Reconnected — reseeding history" in the log before judging results. `systemd-inhibit --what=sleep:idle --why="cTrader bot" python main.py` keeps it awake.
 
@@ -137,7 +140,7 @@ Around it (not part of the repo):
   - the as-built architecture (§1; §1.0 and §1.2 point to this file)
   - the signal specs (§1.7, including the exact `peak_trough_sig_v2` and swing algorithms) and the strategies (§1.8)
   - the gaps (G1–G25) and the invariants (I1–I10)
-  - the task specs `V1-T01..T69` (§9; V1-T69 loss-deepening exit `close_on_loss_percentage_sig` + `LossTracker` (TASK 52), not wired; V1-T68 `SlopeRetention` (MQ4 SlopeSingle) in `T_SIG.slope_analyzer_sig`, logged only; V1-T67 `KineticThermostat` (kinetic signal with decay hold), class only; V1-T66 slope thermostat (MQ4 tradeSlopeSIG v8) in `T_SIG.trade_slope_sig`, logged only; V1-T65 dataset builder `capp/dataset/` (swing-labelled rows → `logs/datasets/`, live capture on by default); V1-T64 IMA 5/14/30 slope-angle columns logged in the regime / ML CSVs; V1-T63 entry MA gate built as opt-in profile `s10_guard_fm` (ima5 > ima14 for BUY); V1-T62 silent order rejections fixed; V1-T61 Strategy_10 profit guard is built as opt-in profiles `s10_guard*`; V1-T60 closeOnProfitPercentageSIG is built in the signal layer, used by Strategy_10; V1-T59 PACF metric is built, not wired; V1-T58 MQ4 metrics/math import is built, not wired; V1-T57 strategy profiles are built, default profile `s8_candle` = unchanged live behaviour; V1-T54 market regime panel is built and logged, gate off; V1-T55 market firewall is built, default off; V1-T56 tick-volume "activity" lens + firewall volume stage is built, volume stage off by default) with a status board (§10)
+  - the task specs `V1-T01..T69` (§9; V1-T69 loss-deepening exit `close_on_loss_percentage_sig` + `LossTracker` (TASK 52), not wired; V1-T68 `SlopeRetention` (MQ4 SlopeSingle) in `T_SIG.slope_analyzer_sig`, logged only; V1-T67 `KineticThermostat` (kinetic signal with decay hold), class only; V1-T66 slope thermostat (MQ4 tradeSlopeSIG v8) in `T_SIG.trade_slope_sig`, logged only; V1-T65 dataset builder `capp/dataset/` (swing-labelled rows → `logs/datasets/`, live capture on by default); V1-T64 IMA 5/14/30 slope-angle columns logged in the regime / ML CSVs; V1-T63 entry MA gate built as opt-in profile `s10_guard_fm` (ima5 > ima14 for BUY); V1-T62 silent order rejections fixed; V1-T61 Strategy_10 profit guard is built as profiles `s10_guard*`, `s10_guard` is the default profile since 2026-12-07 (tag `v0.2-s10-guard`); V1-T60 closeOnProfitPercentageSIG is built in the signal layer, used by Strategy_10; V1-T59 PACF metric is built, not wired; V1-T58 MQ4 metrics/math import is built, not wired; V1-T57 strategy profiles are built (default was `s8_candle` until 2026-12-07); V1-T54 market regime panel is built and logged, gate off; V1-T55 market firewall is built, default off; V1-T56 tick-volume "activity" lens + firewall volume stage is built, volume stage off by default) with a status board (§10)
   - the "definition of done"
 
   When a task lands, add or update its §9 entry, the §2 registry line and the §10 status line.
@@ -268,7 +271,7 @@ pip install -r deploy/requirements.docker.txt
 | `CTRADER_LOG_LEVEL` | no | `signals` | `off` / `bar` / `signals` / `debug` (same as `--log-level`) |
 | `CTRADER_ML_CAPTURE` | no | off | `1` = per-bar feature CSV (same as `--ml-capture`) |
 | `CTRADER_DATASET` | no | `std` | dataset capture (V1-T65): preset name or `off` (same as `--dataset`); rows with swing label `y` → `logs/datasets/<preset>_<day>.csv` |
-| `CTRADER_PROFILE` | no | `s8_candle` | strategy profile (V1-T57): strategy, signal mode, exit rule, firewall and trail in one name (same as `--profile`; list with `python main.py --list-profiles`) |
+| `CTRADER_PROFILE` | no | `s10_guard` | strategy profile (V1-T57): strategy, signal mode, exit rule, firewall and trail in one name (same as `--profile`; list with `python main.py --list-profiles`) |
 | `CTRADER_PT_MODE` | no | profile's | Strategy_8 signal: `candle` / `swing` / `structure` / `peaks` |
 | `CTRADER_PROFIT_TRAIL` | no | profile's | `1` = ProfitTrail over Strategy_8 |
 | `CTRADER_FIREWALL` | no | profile's | override of the profile's market firewall over entries: `off`, or any `+`-joined subset of `spread` / `regime` / `volume`, e.g. `spread+regime+volume` (same as `--firewall`, V1-T55 / V1-T56) |
@@ -307,11 +310,12 @@ cp deploy/ctrader-bot.service ~/.config/systemd/user/ && systemctl --user enable
 loginctl enable-linger $USER             # keep the user service running after logout; logs: journalctl --user -u ctrader-bot -f
 ```
 
-**Strategy profiles (V1-T57).** A profile bundles the strategy, signal mode, entry gate, exit rule (`close_when`: `always` / `never` / `sloping` / `firewall`), market firewall and trail under one name (`capp/strategies/profiles.py`). Plain `python main.py` runs profile `s8_candle`: today's behaviour, firewall off, CLOSE always. Replay results per profile: `docs/design_v1.txt` V1-T57.
+**Strategy profiles (V1-T57).** A profile bundles the strategy, signal mode, entry gate, exit rule (`close_when`: `always` / `never` / `sloping` / `firewall`), market firewall and trail under one name (`capp/strategies/profiles.py`). Plain `python main.py` runs profile `s10_guard` (default since 2026-12-07, tag `v0.2-s10-guard`): candle-vote entries, profit-retention exit, peak_trough exits after +5 p, no loss close, firewall off. The former default `s8_candle` (CLOSE always) is still available with `--profile s8_candle`. Replay results per profile: `docs/design_v1.txt` V1-T57.
 
 ```bash
 python main.py --list-profiles                        # names, descriptions, resolved settings
-python main.py --profile s8_candle                    # default (live behaviour before V1-T57)
+python main.py --profile s10_guard                    # default since 2026-12-07 (tag v0.2-s10-guard)
+python main.py --profile s8_candle                    # former default (CLOSE always)
 python main.py --profile s8_candle_sloping            # CLOSE only while |ima30 slope| > 0.1 pips/bar (holds in sideways)
 python main.py --profile s10_guard                    # Strategy_10 (V1-T61): retention exit (keep 95 % once peak > ~2.8 p), peak_trough exits after +5 p, NO loss close
 python main.py --profile s10_guard_fm                 # s10_guard + entry gate (V1-T63): BUY only if ima5 > ima14, SELL only if ima5 < ima14 (M1)
@@ -324,7 +328,7 @@ systemd-inhibit --what=sleep:idle --why="cTrader bot" python main.py --profile s
 
 The console prints `Profile: <name> — <description>` and its summary line. The firewall switches below still work as overrides on top of the profile (`Profile: … (with overrides)`).
 
-**Market firewall (V1-T55 / V1-T56).** Plain `python main.py` runs with the firewall **off** (profile `s8_candle`) unless `CTRADER_FIREWALL` is set in `.env` or the environment. Off still logs the would-be decision. The switch (`--firewall`) picks which checks may block new entries: `off`, or any `+`-joined subset of `spread`, `regime` and `volume`, always checked in that order. The policy (`--firewall-policy`) is the rule the regime check uses, and it matters only when the switch includes `regime`. The volume check (`--firewall-volume-policy`, only `fw_quiet` so far) blocks entries when tick activity is quiet for the time of day; until its time-of-day baseline is ready it lets entries through. The firewall never closes a trade or blocks an exit.
+**Market firewall (V1-T55 / V1-T56).** Plain `python main.py` runs with the firewall **off** (profile `s10_guard`) unless `CTRADER_FIREWALL` is set in `.env` or the environment. Off still logs the would-be decision. The switch (`--firewall`) picks which checks may block new entries: `off`, or any `+`-joined subset of `spread`, `regime` and `volume`, always checked in that order. The policy (`--firewall-policy`) is the rule the regime check uses, and it matters only when the switch includes `regime`. The volume check (`--firewall-volume-policy`, only `fw_quiet` so far) blocks entries when tick activity is quiet for the time of day; until its time-of-day baseline is ready it lets entries through. The firewall never closes a trade or blocks an exit.
 
 ```bash
 python main.py --firewall off                         # explicit off (overrides CTRADER_FIREWALL in .env)
@@ -343,7 +347,7 @@ python main.py --dry-run --firewall spread+regime     # try it with simulated or
 Check the console after startup: the profile summary shows `firewall=<mode>(<policy>, <volume policy>)`. Shortly after the history seed the log should show `✅ TodRVOL seeded [USDJPY]: <n> bars, <d> days` (a separate 7-day M1 fetch that only feeds the time-of-day RVOL). `⚠️ TodRVOL seed failed` means the volume check stays in warm-up and lets entries through.
 
 Healthy startup:
-- **Console:** `✅ LIVE — orders will be sent` (or `⚠️ DRY RUN`), then `Profile: s8_candle — live default: …` and `Strategy_8 pt_mode=candle min_score=0.6 close=always firewall=off trail=off`, then symbol, meta and history-seed lines (`✅ Loaded <k> historical bars … (capacity=2000)`) and the position reconcile.
+- **Console:** `✅ LIVE — orders will be sent` (or `⚠️ DRY RUN`), then `Profile: s10_guard — S10: …` and its summary line (Strategy_10, candle, firewall off), then symbol, meta and history-seed lines (`✅ Loaded <k> historical bars … (capacity=2000)`) and the position reconcile.
 - **Log** (`logs/trade_<UTC day>.log`): `✅ TCP/TLS connected` → `✅ Application authenticated` → `✅ Account <id> authenticated — session ready` → `▶️  Session 1 ready — trading enabled (<n> open position(s))`, and `✅ TodRVOL seeded [USDJPY]: …` once per process (V1-T56).
 - **Every closed M1 bar:**
   - `New bar closed: <time> [USDJPY] O=… ATR=… ADX=… avgPnL=… SIG=…`
@@ -444,7 +448,7 @@ python main.py --dry-run                # orders simulated (or CTRADER_DRY_RUN=1
 python main.py --log-level debug        # off | bar | signals (default) | debug (debug also logs every T_SIG field, e.g. pt2_data scores)
 python main.py --ml-capture             # per-bar feature rows → logs/ml/features_<day>.csv
 python main.py --dataset off            # TASK 41 dataset capture: std (default) | off (env CTRADER_DATASET) → logs/datasets/std_<day>.csv
-python main.py --profile s8_candle_sloping   # V1-T57 strategy profile (default s8_candle; env CTRADER_PROFILE); --list-profiles
+python main.py --profile s8_candle_sloping   # V1-T57 strategy profile (default s10_guard; env CTRADER_PROFILE); --list-profiles
 python main.py --pt-mode swing          # override: Strategy_8 signal: candle (default) | swing | structure | peaks  (env CTRADER_PT_MODE)
 python main.py --profit-trail           # ATR ProfitTrail over Strategy_8 (default off; env CTRADER_PROFIT_TRAIL=1)
 python main.py --firewall regime        # V1-T55/T56 market firewall: off (default) or any '+' subset of spread | regime | volume
@@ -503,7 +507,7 @@ There are two layers with a strict dependency rule: **`capp` may import `csys`, 
   - `tick_volume.py`: the only tick-volume module (V1-T50; the user's `TickVolumeTracker` was merged in by V1-T52, and `physics/tick_volume.py` is gone). Bar-based RVOL (rolling and time-of-day), spikes, CLV buy/sell split, delta/CVD, effort vs result and VPA. Live: `TickPressure`, which logs both strict and tick-rule quote pressure plus a pressure EMA, and `TodRVOL`, a streaming time-of-day RVOL. Since V1-T56 `TodRVOL` lives in `SanSignals` (fed in `init_sig`; `seed_tod()`), seeded at startup by a separate 7-day M1 fetch (`CTraderApp._seed_tod_history`), so it no longer reads NaN for days after a restart. The regime panel's **activity** lens computes the bar metrics once per bar (last 300 bars) and reads the closed bar's quote counts from `IndData.quote_bar`; `_tick_volume_row` reuses them. Since V1-T51 `CTraderApp` feeds every quote change into a per-symbol `TickPressure` (`_feed_tick_pressure`). At each bar close it logs a `TickVol` line and a row in `logs/tickvol_<day>.csv` (`TradeLogConfig.tick_volume_csv`, default on); with `--ml-capture` the same columns also go to the ML CSV. No signal or strategy reads it; only the firewall's volume stage (off by default) does. Evaluation results and the usage table are in `docs/design_v1.txt` V1-T50/T51 and G25.
 - `tools/`: `replay.py` (offline variant replay, `--resample`), `signal_eval.py`.
 
-**Strategy_8 (live default, not MQ4)** reads `T_SIG.peak_trough_sig`, chosen by `pt_mode`:
+**Strategy_8 (not MQ4; its candle vote is also Strategy_10's entry)** reads `T_SIG.peak_trough_sig`, chosen by `pt_mode`:
 - `candle` (default) = `peak_trough_sig_v2` in `body_vote.py`
 - `swing` = `SwingStructure`
 - `structure` / `peaks` are older modes
@@ -531,7 +535,7 @@ It has a 0.6 entry gate when flat (`s8_min_score`) and needs `position_side` pas
 - **Hardcoded defaults** (not yet config-driven, V1-T01):
   - `fxpair_arr=[4]` (USDJPY only; `[1, 4]` with EURUSD is commented out in `ctraderapp.py`)
   - M1, 2000-bar capacity/seed (`DEFAULT_HISTORY_BARS`), 10000 volume
-  - Strategy profile `s8_candle` (V1-T57 registry in `profiles.py`): Strategy 8, `pt_mode="candle"`, `s8_min_score=0.6`, `close_when="always"`, firewall off, ProfitTrail off; `sloping` exit defaults ima30 / 0.1 pips per bar / 5 bars
+  - Strategy profile `s10_guard` (default since 2026-12-07, tag `v0.2-s10-guard`; Strategy 10, candle vote, gate 0.6, retention exit, 5 p guard, firewall off). Former default `s8_candle` (V1-T57 registry in `profiles.py`): Strategy 8, `pt_mode="candle"`, `s8_min_score=0.6`, `close_when="always"`, firewall off, ProfitTrail off; `sloping` exit defaults ima30 / 0.1 pips per bar / 5 bars
   - Firewall (V1-T55): mode `off`, policy `fw_dead_or_whipsaw`, volume policy `fw_quiet`, spread limit max(0.5 pip, 0.25 × ATR pips), `open_bars=1` (`FW_*` in `firewall.py`); activity quiet < 0.7 / active > 1.5 (`ACT_*` in `regime.py`); TodRVOL seed 7 days (`TOD_SEED_DAYS` in `ctraderapp.py`)
   - `decel_profit_close_threshold=2.0` (Strategy_7), `mq4_profit_close_threshold=2.0` (Strategy_6), `profit_close_threshold=4.0` (Strategy_2..5)
 - **Log times:** `trade_*.log` and `trades_*.csv` are in UTC. The user's cTrader screenshots are in UTC-5.

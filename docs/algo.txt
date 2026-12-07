@@ -469,7 +469,7 @@ Execution policy (all strategies)
 
       Table (fit = from the formulas; best = from the replays)
         TF    ATR p   best k       k fit   T p fit   N candles   window time    status
-        M1    2.8     (pending)    0.095   0.25      ~10         ~10 min        M1 grid running
+        M1    2.8     0.05–0.1     0.095   0.25      10–20       10–20 min      tested: best +837 vs base +893
         M5    5.6     0.1–0.15     0.14    0.8       6–20        30–100 min     tested
         M15   10.4    0.1–0.15     0.18    1.8       2–8         30 min–2 h     tested (1.8 p strict edge)
         M30   14.4    0.25         0.21    3.1       6–20        3–10 h         tested
@@ -492,8 +492,9 @@ Execution policy (all strategies)
            H4 needs 16–20. Check the worst trade, not only the total.
         7. Scaling by ATR per trade beat a fixed pip size on H1: a trade opened in a volatile spell
            gets a bigger sensor.
-        8. On M1 the fitted sensor (≈ 0.25 p) sits below the 0.3 p spread, so it would rarely fire and
-           behave like plain s10_guard, consistent with no M1 failure check beating the base.
+        8. On M1 the fitted sensor (≈ 0.25 p) sits below the 0.3 p spread. Tested: the best M1 cells
+           (k 0.05–0.1, N 10–20) come close to plain s10_guard (+737 … +837 vs +893) but never beat
+           it; larger k loses. The M1 base had no stuck trade this year, so there was nothing to save.
         Caveat: one year, one pair; M15 / H1 / H4 each hinge on one stuck trade.
 
 
@@ -537,13 +538,16 @@ Execution policy (all strategies)
                 heuristics (e.g. a threshold of k · ATR pips, a window of N candles).
                   Profit sensors   watch the top end (the trade is working: protect / harvest).
                   Loss sensors     watch the bottom end (the trade is failing: cut it).
-    GUARD_WINDOW  The span in which the sensors judge a new trade (candles or minutes; not pips).
+    GUARD_WINDOW  The span in which a sensor judges the trade. Fixed (N candles or minutes from
+                entry, e.g. touch) or variable, set by price (e.g. the profit sensor's window opens
+                at the arm point and lasts while profit holds 95 % of the peak).
     COOLING     Optional pause on new entries after a sensor-driven failure close.
 
     Sensors that exist today
       kind     sensor                                      status                    section
       profit   closeOnProfitPercentageSIG (arm ≈ 2.78 p,   built, live (s10_guard)   2
-               keep 95 % of the peak)
+               keep 95 % of the peak; variable window:
+               opens at arm, ends on a 5 % pullback)
       profit   s10 guard phase (peak trough exits only     built, live (s10_guard)   2.2
                after +5 p)
       loss     touch (k · ATR within N candles; pardon)    replay only (TASK 53/56)  10
@@ -573,4 +577,70 @@ Execution policy (all strategies)
         measured first as an empirical table from replay trades, then possibly ML.
       - A loss sensor that closes a trade is a loss close: wiring one into the live bot changes the
         no-SL execution policy (user decision).
+
+    Extensions (TASK 57, 2026-12-06; direction, not built)
+
+    a) Several sensors, several windows
+       One window may hold several sensors, or each sensor may have its own window sized for it.
+       Windows can overlap or follow each other. Example lifecycle of one trade:
+
+         entry ──┬── loss window (fixed, N ≈ 10 candles): touch, tick count, candle shape …
+                 │     success → this window switches off, the trade is pardoned
+                 │     failure at the end → CLOSE (+ optional cooling)
+                 ├── profit window (variable): opens at arm ≈ 2.78 p, ends on a 5 % pullback → CLOSE
+                 └── guard phase after +5 p: peak_trough CLOSE / opposite join the profit sensor
+
+       Gap today: a trade pardoned by the loss window that never reaches the arm point sits in no
+       window. A further sensor (or a longer second loss window) would cover it.
+
+    a2) Two ways to organise sensors (TASK 57 rev; the user leans to option 2)
+       Option 1, by kind:
+         loss (-ve trade) sensor, e.g. touch: waits for a sign of life; on success it closes its
+           window and lets the profit sensors take over; with no sign of life by the window's end
+           it closes the trade.
+         profit (+ve trade) sensor, e.g. closeOnProfitPercentageSIG: lets the trade breathe for as
+           long as its window allows, then closes it on the pullback.
+       Option 2, a hierarchy (chain) of sensors: one sensor is active at a time and hands the trade
+       to the next on success, or closes it on failure. This is what the TASK 53 / 56 replays ran.
+
+         stage  sensor                     window                          success → / failure →
+         1      touch (k · ATR)            fixed, N candles from entry     stage 2 / CLOSE (+ cooling)
+         2      closeOnProfitPercentageSIG variable: arm ≈ 2.78 p → 5 %    (keeps holding) / CLOSE
+                                           pullback from the peak            (take profit)
+         3      + peak_trough CLOSE /      from peak +5 p onward           — / CLOSE
+                opposite (s10 guard)
+
+       "Within what timeframe and window?" for stage 1: section 10, "Sensor / window scaling":
+         M1 k 0.05–0.1, N 10–20 · M5 k 0.1–0.15, N 6–20 · M15 k 0.1–0.15, N 2–8
+         M30 / H1 k 0.25, N 6–20 · H4 k 0.15–0.35, N 16–20.
+       Open point in the chain: between stage 1's success (a touch of 0.1–5 p) and stage 2's arm
+       point (2.78 p peak) nothing can close the trade. That is where the uncovered losers sit.
+       Choices: a stage 1b (a second, larger touch with a longer window), or let stage 2 arm at
+       the touch level (scale the arm point by ATR too).
+
+    b) Sensors as scale metrics or as probabilities
+       Scale metric:  a threshold on one metric (touch: high − entry ≥ k · ATR). Binary answer.
+       Probability:   P(trade ends positive | what the window has shown so far), updated candle
+                      by candle (Bayesian):
+         candle 1 of the window: features x1 (tick count, high / low shadows, open / close vs
+                                 entry, ATR-scaled) → P1 = P(+ | x1)
+         candle 2:               x2 added → P2 = P(+ | x1, x2)
+         …
+         P rises above an upper bar → success: switch the window off, the main signal and the
+                                      profit sensor manage the trade
+         P falls below a lower bar, or the window ends without success → failure: CLOSE
+                                      (+ optional cooling); the main signal is free to enter again
+       touch is the simplest such sensor: its P jumps to "success" on the first touch and to
+       "failure" when the window ends.
+
+    c) How to build a probability sensor (when asked)
+       1. From replay trades (one year, per timeframe), record each in-window candle's features
+          and the trade's final result.
+       2. Empirical tables first: P(+ | feature bucket, candle i) with counts, e.g. tick count
+          tercile × did-it-touch × close side. Use them as likelihoods for the Bayesian update
+          (naive Bayes over a few features; logistic regression as the next step).
+       3. Judge as any sensor: replay with the window, worst trade and trade count, costs.
+       Caution: the ML exit check (docs/ml_exit_feasibility.md) found M1 recovery at chance and
+       M5 faint, so the probabilities must be measured, not assumed; early-window features
+       (touch, tick count) are the most promising, since touch already beats the base on M5+.
 

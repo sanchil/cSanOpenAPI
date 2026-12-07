@@ -1260,8 +1260,37 @@ Profit sensors and Loss sensors. Sensors are different from signals and using ba
 on basic atomic market metrics such as ATR, RSI, ADX, OBV, STDDEV and a few others to improve the odds of a 
 trade or a bet or a probability of the success or failure of a trade.
 
+In terms of Signal structure we can now look forward to multiple sensors within same window 
+or multiple windows and each window with sizes catering to one sensor.
+
+Sensor can be simple scale metrics or probabilities. 
+
+Two types of sensors.
+
++ve trade sensor: Eg: closeOnProfitPercentageSIG
+-ve trade sensor: touch
 
 
++ve trade sensors can last as long as its guard_window allows it. These sensors allow a trade to breath before the main signal kicks in.
+-ve sensors wait for +ve indicator in which case they close down their window and allow +ve sensors to take over. If they do note detect any breath in a trade then they close down their window and the trade and exit.
+
+OR
+
+We do not categorize +ve -ve sensors. Instread we have a heirarchy of sensors.
+Example first sensor is touch. 
+If touch detects +ve (within what time frame and window ??? ) then it hands it over to closeOnProfitPercentageSIG sensor.
+If touch detects -ve (within what time frame and window ??? ) then it closes the trade.
+
+I am leaning towards the second option as simpler one.
+
+
+Sensor Probabilities:
+Based on the number of ticks in the first bar of guard window in a trade and price shadow Hi,Lo and OP and CP what is the lieklyhood that this 
+trade is a +ve one. And with second bar in guard window and its parameters .. what is the probability of a +ve trade now ...
+In short application of Bayesian probabilities.
+
+
+Let me know ... if this understanding was correct and if this captures the spirit of all that was worked out thus far?
 
 
 

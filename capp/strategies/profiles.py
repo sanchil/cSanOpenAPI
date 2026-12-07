@@ -10,8 +10,10 @@ owned by the strategy layer (CStrategies.from_profile), so the orchestrator
 (CTraderApp) only selects a profile.
 
 PROFILES is the single registry for live (main.py --profile) and replay
-(tools/replay.py --profiles). DEFAULT_PROFILE "s8_candle" is the live
-behaviour before V1-T57 (firewall off, CLOSE always).
+(tools/replay.py --profiles). DEFAULT_PROFILE is "s10_guard" since
+2026-12-07 (tag v0.2-s10-guard; the live bot had run it via --profile since
+2026-12-03). Before that it was "s8_candle", the live behaviour before V1-T57
+(firewall off, CLOSE always).
 
 close_when (a Strategy CLOSE while a position is open; entries and opposite
 signals are unaffected, exits stay signal-driven):
@@ -138,7 +140,7 @@ def _p(name: str, description: str, **kw) -> StrategyProfile:
 
 _ALL = [
     # --- S8 candle (peak_trough_sig_v2) ---
-    _p("s8_candle", "live default: candle vote, entry gate 0.6, CLOSE always, no firewall"),
+    _p("s8_candle", "former default (until 2026-12-07): candle vote, entry gate 0.6, CLOSE always, no firewall"),
     _p("s8_candle_raw", "no entry gate (V1-T46)", s8_min_score=0.0),
     _p("s8_candle_opp", "exit on opposite signal only", close_when="never"),
     _p("s8_candle_opp_raw", "opp, no entry gate", close_when="never", s8_min_score=0.0),
@@ -195,7 +197,7 @@ _ALL = [
     _p("s6", "Strategy_6 MQ4 parity", strategy=6, pt_mode="peaks"),
 ]
 PROFILES: Dict[str, StrategyProfile] = {p.name: p for p in _ALL}
-DEFAULT_PROFILE = "s8_candle"
+DEFAULT_PROFILE = "s10_guard"
 REPLAY_PROFILES: Tuple[str, ...] = tuple(PROFILES)
 
 

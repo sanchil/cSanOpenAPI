@@ -140,8 +140,8 @@ class CTraderApp:
         # peak_trough_sig_v2 default; "swing" = V1-T44)
         # V1-T57: a strategy profile bundles strategy, signal mode, exit rule,
         # market firewall and trail; the legacy kwargs override its fields
-        # (no profile → the default profile, so CTraderApp(cfg,
-        # active_strategy=8) still means S8 candle with firewall off)
+        # (no profile → the default profile, s10_guard since 2026-12-07;
+        # CTraderApp(cfg, active_strategy=8) still means S8 candle, firewall off)
         base = profile if isinstance(profile, StrategyProfile) else get_profile(profile or DEFAULT_PROFILE)
         self.profile = with_overrides(
             base, strategy=active_strategy, pt_mode=pt_mode, profit_trail=profit_trail,

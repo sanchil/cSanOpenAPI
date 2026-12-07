@@ -68,6 +68,9 @@ not a hard rule for every signal; not a module yet):
       loss sensors:   bottom end (touch / close / armed checks: replay only; LossTracker, V1-T69)
   - Inputs: atomic market metrics (ATR, ADX, StdDev, RSI, OBV, tick volume, …) with simple scaling
     heuristics. Inventory and scaling: docs/algo.txt §10 and §12.
+  - Windows fixed (N candles) or price-driven (profit sensor); several sensors per window or one
+    window per sensor; a sensor may be a scaled metric or a per-candle Bayesian probability
+    (docs/algo.txt §12 "Extensions").
   - A loss sensor that closes trades changes principle 3 (no SL) and needs a redesign task.
 
 Out of scope (unless a task explicitly reopens them):
@@ -656,7 +659,7 @@ Out of scope (unless a task explicitly reopens them):
   V1-T58 BUILT       MQ4 metrics + math (TASK 32): 3 bugs fixed in V1-T33 ports; 6 metrics + acf imported into capp/physics in pips; review docs/metrics_math_review.md; not wired (2026-12-02)
   V1-T59 BUILT       PACF metric (TASK 33): math.pacf + metrics.return_pacf (PacfProfile, pips, 95 % band); rev 2: acf / pacf on statsmodels; not wired (2026-12-02)
   V1-T60 BUILT       closeOnProfitPercentageSIG (TASK 35): SanSignals.close_on_profit_percentage_sig, pips, stateless (caller tracks the peak); not wired (2026-12-02)
-  V1-T61 BUILT       Strategy_10 profit guard (TASK 36): open on peak_trough_sig_v2, closeOnProfitPercentageSIG guard phase then also peak_trough exits, no loss close; profiles s10_guard*, opt-in (2026-12-02); rev 2: peak persisted to strategy_state.json, missed bars folded in on reseed
+  V1-T61 BUILT       Strategy_10 profit guard (TASK 36): open on peak_trough_sig_v2, closeOnProfitPercentageSIG guard phase then also peak_trough exits, no loss close; profiles s10_guard* (2026-12-02; s10_guard default since 2026-12-07, tag v0.2-s10-guard); rev 2: peak persisted to strategy_state.json, missed bars folded in on reseed
   V1-T62 FIXED       order rejections (OrderErrorEvent / ORDER_REJECTED) raised as OrderRejectedError and logged; were silent and re-sent every bar (2026-12-03)
   V1-T69 BUILT       loss-deepening exit (TASK 52, EXIT 8): SanSignals.close_on_loss_percentage_sig + LossTracker (swing / step reference, arm floor), not wired; on candle + s10_guard it loses on every timeframe over a year (2026-12-04)
   V1-T68 BUILT       slope retention (TASK 44): SlopeRetention = MQ4 SlopeSingle::analyze (slopeAnalyzerSIG, IMA120) with units fixed + decay_bars + follow() exit mode; T_SIG.slope_analyzer_sig, logged only; stand-alone and as s10_guard exit both lose (exit caps the tail but re-entry churn) (2026-12-03)
@@ -3190,7 +3193,8 @@ Design:
     firewall_volume_policy, profit_trail, trail_atr (activate, giveback).
     PROFILES registry (name → profile) is the single source for live and
     replay; get_profile(name), with_overrides(profile, **kw) (validated).
-    DEFAULT_PROFILE = "s8_candle" (= today's live behaviour).
+    DEFAULT_PROFILE = "s8_candle" (= today's live behaviour); "s10_guard" since
+    2026-12-07 (tag v0.2-s10-guard, see V1-T61).
   - close_when (Strategy output CLOSE while a position is open; entries
     and opposite signals unchanged; still signal-driven exits, I1–I10
     unchanged):
@@ -3476,7 +3480,7 @@ s8_candle_opp 515 / −369.87 (unchanged).
 Replay of the idea as an exit: docs/task34_exit_review.md follow-ups 3–5.
 Next: wired by V1-T61 (Strategy_10, TASK 36).
 
-TASK V1-T61:  [BUILT 2026-12-02; opt-in profiles, live default unchanged]  Strategy_10 profit guard (TASKS.txt TASK 36)
+TASK V1-T61:  [BUILT 2026-12-02; s10_guard is the default profile since 2026-12-07 (tag v0.2-s10-guard)]  Strategy_10 profit guard (TASKS.txt TASK 36)
 
 Purpose: "exit strategy 3". Open on peak_trough_sig_v2, exit on profit only:
 a guard phase watched by closeOnProfitPercentageSIG (V1-T60) alone, then
@@ -3901,7 +3905,8 @@ variant on M5 / M15 loses, M1 best step arm20 30 % +157 (60 days: +385 vs
   V1-T60   B       BUILT       closeOnProfitPercentageSIG (TASK 35) in
                                SanSignals, pips; not wired
   V1-T61   B       BUILT       Strategy_10 profit guard (TASK 36); profiles
-                               s10_guard / 3 / 10; live default unchanged
+                               s10_guard / 3 / 10; s10_guard = default profile
+                               since 2026-12-07 (tag v0.2-s10-guard)
   V1-T62   B       FIXED       silent order rejections: OrderRejectedError +
                                ❌ log lines
   V1-T69   B       BUILT       loss-deepening exit (TASK 52, EXIT 8); not

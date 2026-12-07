@@ -242,3 +242,23 @@ one stuck trade −802 p, so the numbers are a rough check only. Net USD:
 
 The fitted k (0.35) is among the best. H4 needs N = 16–20, longer than the fitted 10, because
 shorter windows let the stuck trade escape. Only 45–100 trades a year per cell.
+
+## M1 check (2026-12-07)
+
+M1, one year. Measured ATR ≈ 2.8 p. Base s10_guard +893 USD (468 trades, worst −64 p, no stuck
+trade this year). Net USD (worst trade p):
+
+| k (median p) | N 2 | N 4 | N 6 | N 10 | N 16 | N 20 |
+|---|---|---|---|---|---|---|
+| 0.05 (≈ 0.1) | +732 (−64) | +726 (−121) | +785 (−103) | +729 (−90) | +682 (−95) | **+837** (−71) |
+| 0.1 (≈ 0.3) | +186 (−450) | +466 (−215) | +684 (−124) | +737 (−95) | +663 (−95) | **+826** (−71) |
+| 0.15 (≈ 0.5) | +57 (−450) | +107 (−450) | +162 (−450) | +147 (−450) | +210 (−450) | +218 (−450) |
+| 0.25 (≈ 0.7) | −232 (−723) | −27 (−723) | +333 (−215) | +525 (−90) | +720 (−121) | +701 (−121) |
+| 0.35 (≈ 1.0) | −294 (−599) | +219 (−64) | +360 (−64) | +542 (−348) | +504 (−64) | +496 (−64) |
+
+- The fit (k ≈ 0.095, T ≈ 0.25 p, N ≈ 10) lands in the best region: k 0.1, N 10 gives +737.
+  The best cells are k 0.05–0.1 with N 20 (+826 to +837).
+- None beats the base. The M1 base has no stuck trade to save this year, so every failure close
+  (17–24 a year at the best cells) is a small cost.
+- Too large a sensor or too short a window creates stuck trades through re-entries (−450 to
+  −723 p).
