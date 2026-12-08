@@ -1428,6 +1428,69 @@ a time frame based relationship for each param as a separate task.
 
 For this task only understand the input params and the model used for each sensor.
 
+TASK 66:
+
+To update information and memory and docs:
+
+Previous output for record: 
+#######
+Bayes and logit are the same kind of model. Both add up candle evidence in log-odds; they differ in the step size:
+- Bayes: κ caps each step, at most ln 3 ≈ 1.1 at κ 0.5.
+- Logit: each step is w · logit(p), up to 2.94 · w.
+
+Which parameters already follow the timeframe, as a starting point for the separate tuning task:
+- Already scaled:
+  - touch, through ATR
+  - logit w, through min(1, 30 / TF)
+  - the candle p, through ATR and the volume baseline
+- Fixed:
+  - the window length N (set per profile)
+  - κ and the pass level hi
+  - all the profit-retention and loss-deepening levels, which are in plain pips
+- Best candidates for timeframe relationships:
+  - N
+  - κ and hi
+  - the retention arm point and the loss floor, moved from pips to ATR multiples
+
+One small issue I didn't fix, since this task was docs-only: the capp/sensors/sensors.py docstring still calls LogitSensor "new, untested in replay". I can correct that in the next code change.
+#######
+
+
+Tunable parameters:
+
+Guard Window Length: N
+Probability levels: hi, lo
+touch: k
+pip: 
+logits:  w = min(1, 30 / TF), val 30 perhaps .. is tunable
+Let me know if there may any other tunable parameter that is also computationally efficient. 
+We should not have to spend enormouis compute power for questionable returns.
+
+I believe the parameter values at current levels are good. 
+The question are are exploring is if we can improve the odds by tuning the params in a particular direction.
+
+In particular I was intrigued by the huge losses stemming from arm which was discarded. The question is could arm losses 
+be reversed to profits from merely scaling windows with respect to time frames? Huge losses also 
+mean potential profits lie lurking in there. We need to find a switch to flip the losses into profits
+
+All of this is for information only and only update memory, CLAUDE.md and design docs.
+
+TASK 67:
+
+Summarize:
+
+Summarize the sensors and record them docs/design_v1.txt. Update CLAUDE.md and docs/algo.txt as well.
+
+Summarize each successful sensor (leave out the failed ones). 
+For each sensor list out its math model and variables that influence it. 
+Update appropriate documents.
+
+Create the list of successful profiles and how many guard windows and sensors each window uses.
+
+
+
+
+
 
 
 

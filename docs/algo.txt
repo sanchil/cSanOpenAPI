@@ -20,6 +20,8 @@ Sections
  11. Where they stand (replay summary)
  12. Signal structure: SIGNAL + GUARD_WINDOW (sensors) + COOLING   recommended            TASK 55 / 57
  13. Strategy profiles: list and behaviour (2026-12-07, v0.5-sensors)                    V1-T57 … T74
+ 14. Sensor models and input parameters; tunable parameters and the armed question;
+     StdDev CP / OP and the body-balance sensor                                          TASK 65 / 66
 
 
 0. CONVENTIONS
@@ -846,3 +848,258 @@ Execution policy (all strategies)
       s7                  Strategy_7, kinetic v1 (slope deceleration)
       s6                  Strategy_6, MQ4 parity baseline (sticky HSIG, profit close at 2.0)
 
+
+14. SENSOR MODELS AND INPUT PARAMETERS (TASK 65, 2026-12-07; code as of v0.6-touch-logit)
+------------------------------------------------------------------------------------------
+
+    For each sensor: the model (heuristic or mathematical), its inputs, its parameters (with the
+    values the profiles use) and what it outputs. Code: capp/sensors/sensors.py, base.py;
+    capp/physics/candle_prob.py, candle_bayes.py; capp/signals/signals.py. Tuning the parameters
+    per timeframe is a separate task; this section only names them.
+
+    Notation: side d = +1 BUY / −1 SELL; entry = fill price; pip = pip size; all distances in pips.
+    "Window" = GuardWindow(sensor, N). Verdicts: HOLD / PASS / FAIL / CLOSE (section 12 g).
+
+    14.0 Inputs every sensor gets
+      At start (EntryContext, from the first in-trade closed candle):
+        entry      fill price
+        pip        pip size
+        ATR        ATR of that candle in pips (chart timeframe, SMA of true range, period 21)
+        V_ref      mean tick volume of the 60 candles before it
+      Per closed in-trade candle (CandleInput): O, H, L, C, tick volume V.
+      Missed candles (reconnect) arrive as flat candles O = H = L = C = close.
+
+    14.1 TouchSensor — scaled excursion threshold (heuristic)
+      Model:   T = k · ATR   (T = fallback when ATR is unknown)
+               best = max over candles of d · (H or L − entry) / pip      (H for BUY, L for SELL)
+               PASS when best ≥ T.   value = best / T  (1 = touched)
+      Params:  k          ATR multiple                        s10_touch*: 0.1 (M1)
+               fallback   pips when ATR is missing             1.0 (S10_TOUCH_FALLBACK_PIPS)
+               N          window length in candles (GuardWindow, not the sensor)   20 (M1)
+      Never FAILs by itself; the window's clock does (14.6).
+
+    14.2 Candle probability p — the shared input of Bayes and Logit (heuristic)
+      One closed candle → P(buy pressure) in 0..1; for the trade's side p_side = p (BUY) or 1 − p.
+      Method "heuristic" (default, used by every profile), from the candle anatomy:
+               R = H − L, body ratio b = |C − O| / R
+               doji:                       s = (lower tail − upper tail) / R
+               body dominates (b > limit): s = +b green / −b red
+               tails dominate:             s = (lower tail − upper tail) / R
+               p_raw = 0.5 + 0.5 · s      (equal weights → this is Chaikin CLV = (2C − H − L) / R)
+      Shrink toward 0.5 for small or quiet candles:
+               p = 0.5 + (p_raw − 0.5) · min(1, R / ATR) · min(1, V / V_ref)
+      Params:  method   heuristic | clv (= (2C − H − L)/R) | body (= (C − O)/R)   heuristic
+               limit    body / tail split (MQ4 candle limit)                     0.3 (CB_LIMIT)
+               ATR, V_ref   from the entry context (14.0)
+      Accuracy: AUC 0.475–0.498 for the next 1 / 5 / 20 candles (no forward skill alone); used
+      inside a trade it separates bad trades (TASK 59).
+
+    14.3 BayesSensor — sequential Bayesian update (mathematical)
+      Hypothesis H: "the trade moves its way". Each candle is evidence with
+               P(e | H)  = 0.5 + κ · (p_side − 0.5)          likelihood
+               P(e | ¬H) = 0.5 − κ · (p_side − 0.5)          alternative
+               evidence  = P(e|H) · prior + P(e|¬H) · (1 − prior)
+               posterior = P(e|H) · prior / evidence        → becomes the next candle's prior
+      In log-odds: logit(post) = logit(prior) + ln((0.5 + κ(p−½)) / (0.5 − κ(p−½))).
+      Optional time decay (TASK 60): before each update logit(prior) −= δ · t (t = candle number),
+               δ = 2 (logit(prior0) − logit(floor)) / (N (N + 1))   (decay_for_window)
+      PASS when posterior ≥ hi; FAIL when posterior ≤ lo (if lo is set).  value = posterior.
+      Params:  prior0    starting belief                         0.5
+               κ         evidence strength, 0..1                 0.5
+               hi        pass level                              0.7   (s10_touch_bayes)
+               lo        fail level (None = never fails)         None
+               decay_n, floor   time decay (None = off)          off
+               method    candle probability (14.2)               heuristic
+      κ bounds one candle's push: at p_side = 1 the log-odds step is ln(3) ≈ 1.10 (κ 0.5).
+
+    14.4 LogitSensor — evidence sum in log-odds (naive-Bayes / logistic form, mathematical)
+               p' = clip(p_side, 1 − clip, clip)
+               score += w · logit(p') = w · ln(p' / (1 − p'))
+               value = sigmoid(bias + score) = 1 / (1 + e^−(bias + score))
+      PASS when value ≥ hi; FAIL when value ≤ lo (if set). Equivalent pass rule (bias 0):
+               Σ logit(p') ≥ logit(hi) / w = 0.85 / w   (hi 0.7)
+      Params:  w      evidence weight per candle               min(1, 30 / TF min): 1.0 on M1 (s10_touch_logit)
+               bias   starting log-odds (0 = prior 0.5)         0
+               hi     pass level                                0.7 (S10_TOUCH_LOGIT_HI)
+               lo     fail level (None = never fails)           None
+               clip   caps one candle's evidence                0.95 → max step 2.94 · w
+               method candle probability (14.2)                 heuristic
+      vs Bayes: same structure (log-odds sum); Logit's step w·logit(p) is unbounded up to the clip,
+      Bayes's step is bounded by κ. Logit w 0.5 ≈ Bayes κ 0.5 for ordinary candles (TASK 63).
+
+    14.5 ProfitRetentionSensor — peak-retention rule (heuristic; MQ4 closeOnProfitPercentageSIG)
+               curr = d · (C − entry) / pip;  peak = max curr
+               threshold = (1 − pct) · (peak − allowance)
+               armed when threshold > 0 and threshold > arm_factor · close_pips
+               armed and curr < threshold → CLOSE (take profit).  value = curr
+      Arm point = arm_factor · close_pips / (1 − pct) = 1.2 · 2.2 / 0.95 ≈ 2.78 p.
+      Params:  pct          give-back share of the peak        0.05 (keep 95 %)
+               close_pips   MQ4 TAKE_PROFIT                    2.2
+               arm_factor   arm multiple of close_pips         1.2
+               allowance    pips taken off the peak             0
+      Reads closes only (not wicks). No window length: it runs until the trade closes. In pips,
+      not ATR-scaled.
+
+    14.6 GuardWindow — the clock (heuristic)
+               FAIL when N candles have passed without the inner sensor passing.
+      Params:  N   window length in candles (s10_touch*: 20 on M1). Counts missed candles.
+
+    14.7 LossDeepeningSensor — loss-deepening rule (heuristic; MQ4 closeOnLossPercentageSIG)
+               loss = max(0, −curr);  ref = LossTracker reference;  R = max(ref, arm)
+               FAIL when loss > (1 + pct) · R.   value = depth = loss / R
+      LossTracker reference:
+               step   ref = the previous candle's max loss
+               swing  ref = the max loss of the last loss swing (updated when the loss recovers
+                      from a low)
+      Params:  pct    deepening allowed                         0.20 default; s10_loss 0.30
+               arm    reference floor in pips (acts as a stop at (1 + pct) · arm while the trade
+                      never recovers)                           10 default; s10_loss 20
+               mode   swing | step                              swing default; s10_loss step
+      Reads closes only. No window: any candle of the trade. In pips, not ATR-scaled.
+
+    14.8 AnyOf / AllOf — combiners (logic)
+               AnyOf: PASS if any child passes; FAIL when all have failed; value = max child value
+               AllOf: PASS when all have passed; FAIL as soon as one fails; value = min child value
+      No parameters of their own. Children share the window and the entry context.
+
+    14.9 Summary: what drives each sensor
+      sensor              model                        market input             tunable params
+      touch               k · ATR excursion            H / L, ATR               k, (fallback)
+      window              candle count                 —                        N
+      candle p            candle anatomy (≈ CLV)       O H L C, V, ATR, V_ref   method, limit
+      bayes               Bayes rule, bounded step     candle p                 κ, prior, hi, lo, decay
+      logit               log-odds sum (naive Bayes)   candle p                 w, bias, hi, lo, clip
+      profit retention    peak retention rule          C (curr, peak)           pct, close_pips, arm_factor
+      loss deepening      loss vs reference            C (curr loss)            pct, arm, mode
+      Already scaled by the timeframe: touch (through ATR), logit w (min(1, 30 / TF)), candle p
+      (through ATR and V_ref). Not scaled: N (fixed per profile), κ, hi, profit retention and
+      loss deepening (fixed pips). Candidates for the follow-up task: N, κ, hi, close_pips / arm
+      (pips → ATR), loss arm (pips → ATR).
+
+    14.10 Tunable parameters and the direction of tuning (TASK 66, 2026-12-07; notes only, no code)
+      User position: the current values are good. The question is whether moving a parameter in a
+      given direction (mainly with the timeframe) improves the odds. Compute must stay small: every
+      sensor is O(1) per candle (0.6–8.5 µs), so a parameter sweep costs replay time only; no
+      model fitting, no new indicator.
+
+      Primary knobs (user's list; all O(1)):
+        N        guard window length in candles                 fixed per profile (M1 20)
+        hi, lo   pass / fail probability levels (Bayes, Logit)  hi 0.7, lo None
+        k        touch size as an ATR multiple                  M1 0.1 (already ATR-scaled)
+        pips     the fixed-pip levels: touch fallback 1 p, retention close_pips 2.2 → arm 2.78 p,
+                 s10_guard_pips 5 p (+5 p peak_trough hand-over), loss arm 20 p
+        w        logit weight, w = min(1, c / TF), c = 30 today and tunable
+
+      Other cheap knobs already in the code (no extra compute; listed by expected value):
+        1. arm point in ATR instead of pips: close_pips (and so arm = 1.2 · close_pips / 0.95)
+           as a multiple of ATR. Closes the open gap between the touch and the arm (§12 a2).
+        2. s10_guard_pips (5 p) in ATR: the point where the peak_trough exits join.
+        3. pct of the profit sensor (5 % give-back): wider on noisy timeframes.
+        4. touch on wick vs touch on close (a switch, §10): closes are far stricter (see 14.11).
+        5. κ (Bayes step bound) and clip (Logit step cap, 0.95): the size of one candle's push.
+        6. prior0 / bias, and the decay floor (TASK 60): start-belief and time pressure.
+        7. cooling C after a failure close (§10: no consistent effect so far; lowest priority).
+        8. V_ref length (60 candles) and the candle-p body / tail limit (0.3): shape of p only.
+      Not worth it now: new metrics (RSI / OBV) or fitted models; the candle p has no forward skill
+      alone (AUC ≈ 0.5), so tuning its internals gives little.
+
+      One rule ties N and k (§10, TASK 56): strictness s = k / √N, good band ≈ 0.04 – 0.07.
+      Tune the pair along s, not each on its own: N_new = N_old · (k_new / k_old)².
+
+    14.11 The armed question: can the armed losses be flipped into profits by scaling the window?
+      Facts (§10, docs/task53_quick_exit_review.md, one year):
+        armed, N 10 / 20, M1 −23 991 / −16 622 USD, M5 −6379 / −4944, M15 −2098 / −973;
+        H1 2 h … 20 h: −1039 → −338 (base +218). Trade counts × 10 – 50 vs base; failure closes
+        shallow (avg −8 … −13 p on M5).
+      Reading:
+        a. The losses are churn, not a reversed edge. Each failure close is shallow; the total is
+           the count × (cost ≈ 1.4 p per round turn + a cut slow winner + a fresh re-entry).
+           Trading the opposite side would pay the same costs, so there is no mirror profit.
+        b. armed with N = ∞ IS s10_guard (§10). A longer window therefore moves armed toward the
+           base from below: H1 2 h → 20 h goes −1039 → −338 vs +218. Window scaling alone can at
+           best reach the base; it beats the base only if the trades still unarmed at the window's
+           end lose more by holding than by closing.
+        c. armed was tested far too strict. In ATR terms it is a close-based touch with
+           k ≈ 2.78 / ATR: M1 ≈ 1.0, M5 ≈ 0.5, M15 ≈ 0.27, H1 ≈ 0.14. Its strictness
+           s = k / √N at N 10–20 was ≈ 0.22 – 0.31 on M1, 4–6× above the good band. The band would
+           need N ≈ (k / 0.055)² ≈ 330 candles on M1 (≈ 5 h), ≈ 80 on M5 (≈ 7 h). These were
+           never run.
+           Caveat: on H1 (k ≈ 0.14, N 8–20 → s ≈ 0.03 – 0.05, inside the band) armed still lost
+           (−444 … −338 vs +218), while a 5 p wick touch won (+695). On closes the band does not
+           transfer: a close test is much stricter than a wick test of the same size.
+        d. Where profit may hide: not in the closing but in which trades get closed. The armed
+           failures mix in-profit-below-arm trades (worth holding) with never-touched losers
+           (worth closing; that subset is the touch sensor and wins on M5 – H1).
+      Cheap experiments to answer it (replay only; a separate task when the user picks):
+        E1  regret table: for every armed failure, result at the close vs result if held, split
+            by state at window end (in profit / in loss; touched / never touched). One replay pass.
+            Shows exactly which subset loses by holding: only that subset may be closed.
+        E2  armed on the s-band: N = (k / s)², s 0.04 – 0.07, k = 2.78 / ATR, per TF (M1 – H1).
+            Tests the user's "scale the window" hypothesis directly.
+        E3  state-dependent end of window: at the window's end close only if curr < 0 (or never
+            touched); otherwise hand over to the profit sensor. armed's pardon + touch's verdict.
+        E4  ATR-scaled arm point (pips → k_arm · ATR): the profit sensor engages earlier on low
+            timeframes and later on high ones; closes the §12 a2 gap without a loss close.
+      Expected: E1 decides; E2 likely converges to the base; E3 / E4 are the likeliest switches.
+      Any variant that closes losing trades is a loss close (user decision, no-SL policy).
+
+    14.12 StdDev of CP / OP as slope proxies, and green / red body balance (2026-12-07, user idea)
+      User reading: StdDev(close) and StdDev(open) act as slope proxies; their ratio and the slopes
+      of the two StdDevs show where price meets resistance (narrow OP side, wide CP side → price
+      explores the upside, and the reverse); combined with the green vs red body sums (pips) this
+      could give a probability for a new sensor. MQ4 holds the ratio idea as
+      MarketMetrics::volatilityEfficiency (stdCp/stdOp − 1 + |slopeCP|/|slopeOP| − 1, sign of
+      slopeCP) and volatilityMomentumSIG_v1..v4. Checked on USDJPY, StdDev(21) around the EMA as
+      in MQ4 (scripts: logs/scratch/stdslope.py, bodybal.py).
+
+      a. StdDev(CP) ≈ |slope| · √((N² − 1) / 12) ≈ 6.06 · |slope| for a clean trend (N 21; EMA and
+         SMA centres agree in steady state), plus noise: StdDev ≈ √((6 |b|)² + noise²).
+           TF    corr(StdDev, |slope|)   corr(StdDev, residual noise)   trend share of StdDev²
+           M1    0.91                    0.79                           0.38
+           M5    0.90                    0.76                           0.38
+           M15   0.90                    0.72                           0.34
+           H1    0.87                    0.72                           0.31
+         A good proxy of the slope's SIZE, blind to its sign; about 2/3 of it is noise.
+      b. StdDev(OP)_t = StdDev(CP)_(t−1) on FX: each candle opens at the previous close
+         (corr 0.999 on every TF). The CP / OP ratio (and slopeCP vs slopeOP) compares StdDev now
+         with one bar ago: dispersion expanding, not resistance on one side. The resistance reading
+         needs markets where the open gaps away from the previous close (stocks, D1 weekends).
+      c. G − R (sum of green minus red bodies, pips) ≈ close_t − open_(t−N+1) = the signed net move
+         (corr 0.97–0.98): a signed slope proxy. (G − R) / (G + R) = a body efficiency ratio in
+         −1..1, close to the regime panel's Kaufman efficiency lens. Add bodies, don't multiply.
+      d. Forward skill, one year, AUC for "price higher h candles later" (0.5 = none):
+           feature                        M1 h5   M1 h20   M5 h20   M15 h20
+           body balance (G−R)/(G+R)       0.487   0.484    0.479    0.472
+           log StdDev CP / OP             0.501   0.497    0.501    0.516
+           balance × CP / OP              0.486   0.484    0.479    0.472
+           sign(balance) × StdDev slope   0.497   0.496    0.499    0.495
+         No forward direction; the body balance leans slightly toward mean reversion (below 0.5,
+         stronger on higher TFs). Combining adds nothing.
+      e. In-trade use: since entry G − R ≈ the open profit (the profit sensor already reads it);
+         the new information is the denominator G + R (how choppy the trade's path was).
+         Tested as a guard-window sensor (14.13).
+
+    14.13 Body-balance sensor in the guard window (replay, 2026-12-08; not built, harness only)
+      Sensor (logs/scratch/t67.py): since entry, on the trade's side,
+        G = Σ max(0, side·(C − O)), R = Σ max(0, −side·(C − O)) pips; p = (1 + (G − R)/(G + R)) / 2
+        PASS when p ≥ hi and G + R ≥ 0.5 · ATR; variant "x" also needs StdDev(closes) > StdDev(opens)
+        since entry (the CP / OP ratio > 1). Window k / N per TF as TASK 63 (M1 0.1/20, M5 0.1/16,
+        M15 0.1/6, M30 / H1 0.25/16); no PASS by the window's end → CLOSE.
+      One year (2025-12 … 2026-12), USDJPY, net USD mtm (trades):
+        sensor              M1            M5            M15           M30          H1
+        s10_guard           +893 (468)    +657 (281)    +160 (120)    −383 (25)    +218 (93)
+        touch               +826 (564)    +837 (364)    +679 (252)    +951 (276)   +755 (136)
+        bal ≥ 0.7 alone     −937 (1135)   −1812 (2201)  −1865 (2254)  −264 (827)   −519 (446)
+        bal ≥ 0.8 alone     −2126 (4020)  −2291 (2425)  −1986 (2326)  −422 (883)   −565 (453)
+        bal 0.7 + x alone   −3375 (4435)  −3342 (3312)  −2132 (2409)  −506 (901)   −588 (456)
+        touch | bal 0.7     = touch       = touch       = touch       +901         = touch
+        touch | bal 0.8     = touch       = touch       = touch       = touch      = touch
+        touch | bal 0.7 x   = touch       = touch       = touch       = touch      = touch
+      Reading:
+        - Alone it churns like armed (§14.11): 345–1654 failure closes a year vs 9–26 for touch;
+          a trade with mixed bodies early on is usually still a good trade. M1 bal 0.7 also kept a
+          −803 p stuck trade (passed on early bodies, then reversed).
+        - OR-ed with touch it never passes first (a trade whose bodies lean its way has already
+          wicked 0.1–0.25 ATR its way), except M30 bal 0.7: 3 rescued trades that lost (−50 USD).
+        - The StdDev expansion condition (CP / OP > 1) is the worst variant everywhere.
+      Verdict: no gain; body balance repeats what touch and the open profit already see. Not built.

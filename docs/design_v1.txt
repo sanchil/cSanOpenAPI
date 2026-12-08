@@ -661,6 +661,7 @@ Out of scope (unless a task explicitly reopens them):
   V1-T60 BUILT       closeOnProfitPercentageSIG (TASK 35): SanSignals.close_on_profit_percentage_sig, pips, stateless (caller tracks the peak); not wired (2026-12-02)
   V1-T61 BUILT       Strategy_10 profit guard (TASK 36): open on peak_trough_sig_v2, closeOnProfitPercentageSIG guard phase then also peak_trough exits, no loss close; profiles s10_guard* (2026-12-02; s10_guard default since 2026-12-07, tag v0.2-s10-guard); rev 2: peak persisted to strategy_state.json, missed bars folded in on reseed
   V1-T62 FIXED       order rejections (OrderErrorEvent / ORDER_REJECTED) raised as OrderRejectedError and logged; were silent and re-sent every bar (2026-12-03)
+  V1-T76 PLANNED     sensor parameters per timeframe (TASK 65 / 66): tunable list + armed-flip experiments E1–E4 (docs/algo.txt §14.10–14.11); notes only, no code (2026-12-07)
   V1-T75 BUILT       logit pass in the touch window (TASK 63 + w follow-up): LogitSensor OR-ed with touch, w = min(1, 30 / TF minutes) (logit_w_for_tf); opt-in profile s10_touch_logit (2026-12-07)
   V1-T74 BUILT       profit / loss sensors (TASK 62): ProfitRetentionSensor (closeOnProfitPercentageSIG) and LossDeepeningSensor (closeOnLossPercentageSIG + LossTracker) in capp/sensors; Strategy_10 retention exit rewired onto the profit sensor (results unchanged); opt-in profile s10_loss (2026-12-07)
   V1-T73 BUILT       candle probability registry (capp/physics/candle_prob.py) + sensor layer (capp/sensors: Touch, Bayes, Logit, AnyOf, AllOf, GuardWindow) + tools/candle_prob_eval.py; Strategy_10 guard rewired onto it, results unchanged (TASK 61, 2026-12-07)
@@ -4061,9 +4062,50 @@ Verified: smoke test unchanged; w resolves 1.0 / 1.0 / 1.0 / 0.5 / 0.125
   M5–H1 (bayes adds nothing when w ≥ 0.5), = touch | bayes on H4 (w 0.125:
   the logit is nearly inert, bayes adds +3).
   M1 touch | bayes | logit: +894.45 USD (= touch | logit).
+TASK V1-T76:  [PLANNED 2026-12-07]  Sensor parameters per timeframe (TASKS.txt TASK 65 / 66; not MQ4)
+
+Scope: notes only so far (TASK 66: docs and memory, no code). Models and inputs
+  of every sensor: docs/algo.txt §14.0–14.9; tunable list, the armed question
+  and the experiments: §14.10–14.11.
+User position: current values are good; the question is whether moving a
+  parameter in one direction (mainly with the timeframe) improves the odds.
+  Keep compute small: sweeps of O(1) sensors only, no fitted models.
+Tunable: N, hi / lo, touch k, the fixed-pip levels (touch fallback 1 p,
+  retention close_pips 2.2 → arm 2.78 p, s10_guard_pips 5 p, loss arm 20 p),
+  logit w = min(1, c / TF) with c = 30 tunable; also cheap: arm point and
+  s10_guard_pips in ATR, retention pct, wick vs close touch, κ / clip,
+  prior / bias / decay floor, cooling. Tie N and k through s = k / √N
+  (good band 0.04 – 0.07, V1-T70 / TASK 56).
+Already TF-scaled: touch (ATR), logit w, candle p (ATR, V_ref). Fixed: N,
+  κ, hi, all retention / loss levels (pips).
+Armed question (user, TASK 66): can the armed losses (TASK 53: M1 −24 k …
+  H1 −338 USD vs base) be flipped into profits by scaling the window?
+  Analysis (algo §14.11): the losses are churn (trade count × 10–50, shallow
+  failure closes, costs + cut slow winners + re-entries), not a reversed
+  edge; armed at N = ∞ equals s10_guard, so a longer window converges on the
+  base from below; armed was tested at s ≈ 0.22–0.31 (k ≈ 1 ATR on M1), far
+  above the band; on H1 it lost even inside the band (close test ≫ wick test).
+  Experiments, replay only: E1 regret table of armed failures by state at
+  window end (decides); E2 armed on the s-band N = (k / s)²; E3 close at
+  window end only if in loss / never touched, else hand to the profit sensor;
+  E4 ATR-scaled arm point (closes the §12 a2 gap without a loss close).
+  Variants that close losing trades are loss closes (user decision).
+StdDev CP / OP and body balance (user idea, 2026-12-07/08; algo §14.12–14.13):
+  StdDev(CP) ≈ 6 · |slope| + noise (corr 0.87–0.91, sign-blind, ~2/3 noise);
+  StdDev(OP)_t = StdDev(CP)_(t−1) on FX (corr 0.999), so the CP / OP ratio
+  measures expansion, not resistance; G − R bodies ≈ net move (corr 0.97+).
+  Forward AUC 0.47–0.52 (no direction). Body-balance guard sensor, one year
+  M1–H1 (logs/scratch/t67.py): alone −264 … −3375 USD (churn); OR-ed with
+  touch = touch everywhere except M30 bal 0.7 (−50). Not built.
+Open code note: capp/sensors/sensors.py docstring still calls LogitSensor
+  "new, untested in replay" (tested in TASK 63 / V1-T75); fix with the next
+  code change.
+
 ================================================================================
 10. TASK STATUS BOARD (update as work lands)
 ================================================================================
+  V1-T76   B       PLANNED     sensor parameters per timeframe (TASK 65 /
+                               66): tunables + armed experiments E1–E4
   V1-T75   B       BUILT       logit pass in the touch window, w from TF;
                                opt-in profile s10_touch_logit
   V1-T74   B       BUILT       profit / loss sensors (TASK 62); retention
