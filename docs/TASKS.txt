@@ -1487,6 +1487,26 @@ Update appropriate documents.
 
 Create the list of successful profiles and how many guard windows and sensors each window uses.
 
+TASK 68:
+
+Architecture review:
+
+Ideas were thought and added. Can we review the architecture, in plan mode, 
+and ensure that we have the best or even a good architecture for our ideas.
+- Should not repeat calculations repeatedly.
+- No duplicate functionality lying around and duplicate functionality is abstractes as proper function units. 
+- Clear separation of concerns. System layer csys will have minimal changes and will never know anything 
+about the lower layers. 
+- Application layer capp will use system layer csys but never the other way round. 
+- Math and Metric layers are all nice and cleaned up
+- MAx changes and testing of ideas need to confine to only specifi layers such as 
+  Math, Metric, Physics, Strategies and Signals. However if need be changes can be made in any layer but 
+  for testing and implementing ideas it is only a few layers.
+
+  Ideate on if it is a good idea to have a separate class file for each Signal (which I think is a great idea because signals need state).
+  Create a proper structure to persist object and class states for restarts
+
+Review, evaluate and highlight the points on architecure and record them for later implementation  
 
 
 

@@ -773,6 +773,7 @@ Out of scope (unless a task explicitly reopens them):
   V1-T60 BUILT       closeOnProfitPercentageSIG (TASK 35): SanSignals.close_on_profit_percentage_sig, pips, stateless (caller tracks the peak); not wired (2026-12-02)
   V1-T61 BUILT       Strategy_10 profit guard (TASK 36): open on peak_trough_sig_v2, closeOnProfitPercentageSIG guard phase then also peak_trough exits, no loss close; profiles s10_guard* (2026-12-02; s10_guard default since 2026-12-07, tag v0.2-s10-guard); rev 2: peak persisted to strategy_state.json, missed bars folded in on reseed
   V1-T62 FIXED       order rejections (OrderErrorEvent / ORDER_REJECTED) raised as OrderRejectedError and logged; were silent and re-sent every bar (2026-12-03)
+  V1-T77..T83 PLANNED  architecture refactor roadmap (TASK 68): BarContext + metrics consolidation, incremental indicators, shared engine + Broker, StateStore keyed by position_id, Signal contract + SignalSet, profiles as data, legacy quarantine; review docs/task68_architecture_review.md (2026-12-08)
   V1-T76 PLANNED     sensor parameters per timeframe (TASK 65 / 66): tunable list + armed-flip experiments E1–E4 (docs/algo.txt §14.10–14.11); notes only, no code (2026-12-07)
   V1-T75 BUILT       logit pass in the touch window (TASK 63 + w follow-up): LogitSensor OR-ed with touch, w = min(1, 30 / TF minutes) (logit_w_for_tf); opt-in profile s10_touch_logit (2026-12-07)
   V1-T74 BUILT       profit / loss sensors (TASK 62): ProfitRetentionSensor (closeOnProfitPercentageSIG) and LossDeepeningSensor (closeOnLossPercentageSIG + LossTracker) in capp/sensors; Strategy_10 retention exit rewired onto the profit sensor (results unchanged); opt-in profile s10_loss (2026-12-07)
@@ -890,6 +891,19 @@ Notes on T11 residual (resolved 2026-10-12):
       bars), so q_imb and q_imb_rule almost always agree on this feed. Bar-based proxies (CLV split,
       delta, VPA, effort / result) showed no directional edge on M1.
 
+  G26 [OPEN 2026-12-08, TASK 68 / V1-T81] T_SIG (76 fields) lives in
+      csys/ctrader_api/ctypes.py: every new signal edits csys. Plan: new
+      signals write to a capp-owned t.ext; T_SIG frozen.
+  G27 [OPEN 2026-12-08, TASK 68 / V1-T77, T78] Per-bar recomputation:
+      compute_indicators recomputes every series over 2000 bars (6.1 ms/bar,
+      ~88 % of a bar's cost); init_sig computes all signal families for any
+      profile (0.8 ms); ATR pips / pip / EMA / slopes recomputed per consumer.
+  G28 [OPEN 2026-12-08, TASK 68 / V1-T77, T79] Duplicate functionality:
+      MA slope in pips ×5, CLV ×3, EMA ×3; executor policy and bar pipeline
+      duplicated between CTraderApp / OrderExecutor and tools/replay.py.
+  G29 [OPEN 2026-12-08, TASK 68 / V1-T80] Only Strategy_10 state persists,
+      matched by side + fill price; ProfitTrail and Strategy_6 HSig state are
+      lost on restart; the cTrader position_id is known but unused.
 ================================================================================
 4. FORWARD BLUEPRINT — WELL-DEFINED TASKS (design_v1 work plan)
 ================================================================================
@@ -4213,9 +4227,47 @@ Open code note: capp/sensors/sensors.py docstring still calls LogitSensor
   "new, untested in replay" (tested in TASK 63 / V1-T75); fix with the next
   code change.
 
+TASK V1-T77..T83:  [PLANNED 2026-12-08]  Architecture refactor (TASKS.txt TASK 68; not MQ4)
+
+Review: docs/task68_architecture_review.md (findings with file / function
+evidence, target layers L0–L6, contracts, persistence design). Gaps G26–G29.
+Rules for every step: behaviour-preserving; lands only when the replay
+numbers are identical; the live bot changes only on a user restart; idea
+work continues in L1–L4 (math, metrics, signals / sensors, strategies).
+Target layers: L0 csys (rare, additive) · L1 capp/math · L2 capp/metrics
+(pips; single home of pip, ATR pips, slope, EMA, CLV / candle p, exit rules)
+· L3 capp/signals (market-bound, one per symbol) + capp/sensors (trade-bound,
+one per position) · L4 capp/strategies (classes, profiles as data) ·
+L5 capp/engine (BarContext, BarPipeline, Broker, StateStore) · L6 edges
+(CTraderApp, tools/replay.py, tradelog, dataset).
+  V1-T77  BarContext + metrics consolidation (one function per helper,
+          re-exports kept). Verify: s10_guard / s10_touch_logit replays equal.
+  V1-T78  Incremental indicators (csys IndicatorState, O(1) per bar; batch
+          kept as reference). Verify: parity 1e-9 on the one-year file,
+          replay results equal, timing.
+  V1-T79  Shared engine: BarPipeline + Broker (OrderExecutor live, SimBroker
+          replay). Verify: CLAUDE.md acceptance totals; dry-run startup.
+  V1-T80  StateStore (Stateful contract; state.json with schema, profile
+          hash, per-symbol components; atomic, .bak); position-bound state
+          keyed by position_id (S10, ProfitTrail, S6 HSig, open journal
+          trade); market-bound state rebuilt from the seed except TodRVOL;
+          legacy strategy_state.json migrated. Verify: dry-run restart,
+          synthetic adopt test.
+  V1-T81  Signal contract (signals/base.py: update(ctx) → SignalReading,
+          to_dict / load, registry) + SignalSet (only what the profile and
+          the logging set need); one file per stateful signal; init_sig kept
+          as a facade; T_SIG frozen (G26). Verify: per-signal outputs equal.
+  V1-T82  Profiles as data for guard windows and sensors (sensor_from_spec);
+          replay harnesses without subclassing.
+  V1-T83  Legacy quarantine (capp/legacy: Strategy_1–5, unused MQ4 metrics);
+          user decision only, nothing deleted.
+
 ================================================================================
 10. TASK STATUS BOARD (update as work lands)
 ================================================================================
+  V1-T77..83 C     PLANNED     architecture refactor (TASK 68): context,
+                               incremental indicators, engine, state store,
+                               signal classes, profiles as data, legacy
   V1-T76   B       PLANNED     sensor parameters per timeframe (TASK 65 /
                                66): tunables + armed experiments E1–E4
   V1-T75   B       BUILT       logit pass in the touch window, w from TF;
