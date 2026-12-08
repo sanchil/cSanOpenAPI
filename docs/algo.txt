@@ -851,7 +851,7 @@ Execution policy (all strategies)
       (s8_peaks*, s8_structure* removed in TASK 69)
 
     13.4 MQ4 baseline
-      mq4                 Strategy_3 (was Strategy_3, profile s6), MQ4 parity baseline (sticky HSIG,
+      mq4                 Strategy_3 (was Strategy_6, profile s6), MQ4 parity baseline (sticky HSIG,
                           profit close at 2.0). s7 (Strategy_7, kinetic v1) removed in TASK 69.
 
 
@@ -879,7 +879,7 @@ Execution policy (all strategies)
       Model:   T = k · ATR   (T = fallback when ATR is unknown)
                best = max over candles of d · (H or L − entry) / pip      (H for BUY, L for SELL)
                PASS when best ≥ T.   value = best / T  (1 = touched)
-      Params:  k          ATR multiple                        s10_touch*: 0.1 (M1)
+      Params:  k          ATR multiple                        touch*: 0.1 (M1)
                fallback   pips when ATR is missing             1.0 (TOUCH_FALLBACK_PIPS)
                N          window length in candles (GuardWindow, not the sensor)   20 (M1)
       Never FAILs by itself; the window's clock does (14.6).
@@ -912,7 +912,7 @@ Execution policy (all strategies)
       PASS when posterior ≥ hi; FAIL when posterior ≤ lo (if lo is set).  value = posterior.
       Params:  prior0    starting belief                         0.5
                κ         evidence strength, 0..1                 0.5
-               hi        pass level                              0.7   (s10_touch_bayes)
+               hi        pass level                              0.7   (touch_bayes)
                lo        fail level (None = never fails)         None
                decay_n, floor   time decay (None = off)          off
                method    candle probability (14.2)               heuristic
@@ -924,7 +924,7 @@ Execution policy (all strategies)
                value = sigmoid(bias + score) = 1 / (1 + e^−(bias + score))
       PASS when value ≥ hi; FAIL when value ≤ lo (if set). Equivalent pass rule (bias 0):
                Σ logit(p') ≥ logit(hi) / w = 0.85 / w   (hi 0.7)
-      Params:  w      evidence weight per candle               min(1, 30 / TF min): 1.0 on M1 (s10_touch_logit)
+      Params:  w      evidence weight per candle               min(1, 30 / TF min): 1.0 on M1 (touch_logit)
                bias   starting log-odds (0 = prior 0.5)         0
                hi     pass level                                0.7 (LOGIT_HI)
                lo     fail level (None = never fails)           None
@@ -948,7 +948,7 @@ Execution policy (all strategies)
 
     14.6 GuardWindow — the clock (heuristic)
                FAIL when N candles have passed without the inner sensor passing.
-      Params:  N   window length in candles (s10_touch*: 20 on M1). Counts missed candles.
+      Params:  N   window length in candles (touch*: 20 on M1). Counts missed candles.
 
     14.7 LossDeepeningSensor — loss-deepening rule (heuristic; MQ4 closeOnLossPercentageSIG)
                loss = max(0, −curr);  ref = LossTracker reference;  R = max(ref, arm)
@@ -957,10 +957,10 @@ Execution policy (all strategies)
                step   ref = the previous candle's max loss
                swing  ref = the max loss of the last loss swing (updated when the loss recovers
                       from a low)
-      Params:  pct    deepening allowed                         0.20 default; s10_loss 0.30
+      Params:  pct    deepening allowed                         0.20 default; loss 0.30
                arm    reference floor in pips (acts as a stop at (1 + pct) · arm while the trade
-                      never recovers)                           10 default; s10_loss 20
-               mode   swing | step                              swing default; s10_loss step
+                      never recovers)                           10 default; loss 20
+               mode   swing | step                              swing default; loss step
       Reads closes only. No window: any candle of the trade. In pips, not ATR-scaled.
 
     14.8 AnyOf / AllOf — combiners (logic)
@@ -1021,7 +1021,7 @@ Execution policy (all strategies)
         a. The losses are churn, not a reversed edge. Each failure close is shallow; the total is
            the count × (cost ≈ 1.4 p per round turn + a cut slow winner + a fresh re-entry).
            Trading the opposite side would pay the same costs, so there is no mirror profit.
-        b. armed with N = ∞ IS s10_guard (§10). A longer window therefore moves armed toward the
+        b. armed with N = ∞ IS guard (§10). A longer window therefore moves armed toward the
            base from below: H1 2 h → 20 h goes −1039 → −338 vs +218. Window scaling alone can at
            best reach the base; it beats the base only if the trades still unarmed at the window's
            end lose more by holding than by closing.
@@ -1093,7 +1093,7 @@ Execution policy (all strategies)
         M15 0.1/6, M30 / H1 0.25/16); no PASS by the window's end → CLOSE.
       One year (2025-12 … 2026-12), USDJPY, net USD mtm (trades):
         sensor              M1            M5            M15           M30          H1
-        s10_guard           +893 (468)    +657 (281)    +160 (120)    −383 (25)    +218 (93)
+        guard               +893 (468)    +657 (281)    +160 (120)    −383 (25)    +218 (93)
         touch               +826 (564)    +837 (364)    +679 (252)    +951 (276)   +755 (136)
         bal ≥ 0.7 alone     −937 (1135)   −1812 (2201)  −1865 (2254)  −264 (827)   −519 (446)
         bal ≥ 0.8 alone     −2126 (4020)  −2291 (2425)  −1986 (2326)  −422 (883)   −565 (453)
