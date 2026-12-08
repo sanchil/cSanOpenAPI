@@ -2,13 +2,14 @@
 """Trading app entry: csys connectivity + capp business loop.
 
 Usage:
-    python main.py              # live: sends market orders (profile s8_candle)
+    python main.py              # live: sends market orders (profile guard)
     python main.py --dry-run    # signals + simulated orders, nothing sent
     CTRADER_DRY_RUN=1 python main.py   # same, via env / .env
-    python main.py --profile s8_candle_sloping
+    python main.py --profile candle_sloping
                                 # V1-T57 strategy profile: strategy + signal mode +
                                 # exit rule + market firewall + trail in one name
-                                # (env CTRADER_PROFILE; --list-profiles shows them)
+                                # (env CTRADER_PROFILE; --list-profiles shows them;
+                                # old names such as s10_guard still work, TASK 69)
     python main.py --log-level debug --ml-capture
                                 # trade log level (off|bar|signals|debug, default
                                 # signals; env CTRADER_LOG_LEVEL) → logs/trade_<UTC day>.log;
@@ -24,7 +25,8 @@ import os
 import sys
 
 from capp.signals.regime import FIREWALL_POLICIES, FW_VOLUME_POLICIES
-from capp.strategies import DEFAULT_PROFILE, PROFILES, get_profile, with_overrides
+from capp.strategies import DEFAULT_PROFILE, PROFILE_ALIASES, PROFILES, get_profile, with_overrides
+from capp.signals.signals import PT_MODES
 from capp.strategies.firewall import MODES as FIREWALL_MODES, normalize_mode
 from capp.dataset import PRESETS as DATASET_PRESETS, DatasetConfig
 from capp.tradelog import LEVELS, TradeLogConfig
@@ -59,7 +61,7 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--profile",
-        choices=tuple(PROFILES),
+        choices=tuple(PROFILES) + tuple(PROFILE_ALIASES),
         default=None,
         metavar="NAME",
         help=f"strategy profile (V1-T57; default {DEFAULT_PROFILE}; env CTRADER_PROFILE; see --list-profiles)",
@@ -67,9 +69,9 @@ if __name__ == "__main__":
     parser.add_argument("--list-profiles", action="store_true", help="print the strategy profiles and exit")
     parser.add_argument(
         "--pt-mode",
-        choices=("candle", "swing", "structure", "peaks"),
+        choices=PT_MODES,
         default=None,
-        help="override: peak_trough_sig mode for Strategy_8 (env CTRADER_PT_MODE)",
+        help="override: peak_trough_sig mode for Strategy_1 / 2 (env CTRADER_PT_MODE)",
     )
     parser.add_argument(
         "--profit-trail",
@@ -118,11 +120,13 @@ if __name__ == "__main__":
 
     # Resolved after load_config() so .env values count (flag > env > profile)
     name = args.profile or _env("CTRADER_PROFILE") or DEFAULT_PROFILE
-    if name not in PROFILES:
-        parser.error(f"CTRADER_PROFILE must be one of {', '.join(PROFILES)}, got {name!r}")
+    try:
+        base = get_profile(name)          # old names (s10_guard, …) map with a note
+    except ValueError as e:
+        parser.error(f"CTRADER_PROFILE / --profile: {e}")
     pt_mode = args.pt_mode or _env("CTRADER_PT_MODE")
-    if pt_mode is not None and pt_mode.lower() not in ("candle", "swing", "structure", "peaks"):
-        parser.error(f"CTRADER_PT_MODE must be candle, swing, structure or peaks, got {pt_mode!r}")
+    if pt_mode is not None and pt_mode.lower() not in PT_MODES:
+        parser.error(f"CTRADER_PT_MODE must be one of {', '.join(PT_MODES)}, got {pt_mode!r}")
     profit_trail = args.profit_trail
     if profit_trail is None and _env("CTRADER_PROFIT_TRAIL") is not None:
         profit_trail = _env_flag("CTRADER_PROFIT_TRAIL")
@@ -140,12 +144,12 @@ if __name__ == "__main__":
         parser.error(f"CTRADER_FIREWALL_VOLUME_POLICY must be one of {', '.join(FW_VOLUME_POLICIES)}, got {fw_vol!r}")
     try:
         profile = with_overrides(
-            get_profile(name), pt_mode=pt_mode.lower() if pt_mode else None, profit_trail=profit_trail,
+            base, pt_mode=pt_mode.lower() if pt_mode else None, profit_trail=profit_trail,
             firewall=firewall, firewall_policy=fw_policy, firewall_volume_policy=fw_vol,
         )
     except ValueError as e:
         parser.error(str(e))
-    overridden = profile != get_profile(name)
+    overridden = profile != base
     print(f"   Profile: {profile.name}{' (with overrides)' if overridden else ''} — {profile.description}")
     print(f"   {profile.summary()}")
 

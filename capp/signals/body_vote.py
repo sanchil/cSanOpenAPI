@@ -19,7 +19,7 @@ Scores are normalised by the sum of the weights, so each lies in [-1, +1].
 Peak side = sign(peak score), trough side = sign(trough score).
 
 Trend direction: sign of the slope of a moving average over the closed bars
-(ima[t-1] − ima[t-1-span]; Strategy_8 uses ima14). No ATR or other scaling.
+(ima[t-1] − ima[t-1-span]; Strategy_1 / 2 use ima14). No ATR or other scaling.
 
 Output:
     trend flat / unknown, or not enough candles        → NOSIG

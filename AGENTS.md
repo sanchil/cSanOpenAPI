@@ -11,6 +11,8 @@ Reference sources (read-only):
 
 Prefer matching **behavior** of the live path over dumping unused helpers.
 
+> **Names (TASK 69, 2026-12-08).** Strategies are now 1 = guard (was 10, live default), 2 = candle vote (was 8), 3 = MQ4 baseline (was 6); Strategy_1–5 / 7 / 9 and the `structure` / `peaks` modes were removed. Profiles dropped the prefix (`s10_guard` → `guard`, `s8_candle` → `candle`, `s6` → `mq4`); settings too (`s8_min_score` → `entry_min_score`, `s10_touch_k` → `touch_k`, …). Old profile names and strategy numbers still resolve. The task table below is history and keeps the old names. Full map: `docs/design_v1.txt` V1-T84.
+
 ---
 
 ## Architecture (two layers)
@@ -39,7 +41,8 @@ csys/
 capp/
   ctraderapp.py        # CTraderApp (lifecycle + run_signal_cycle + PnL fetch)
   signals/             # SanSignals, stats (slope_val / stencil / mql_at)
-  strategies/          # CStrategies Strategy_1..8 (6 = MQ4 parity, 8 = live)
+  strategies/          # CStrategies Strategy_1..3 (1 guard = live, 2 candle, 3 MQ4 parity), profiles, firewall
+  sensors/             # trade sensors + guard windows (Strategy_1)
   utils.py             # SanUtils + PositionPnL (pure PnL average)
   physics/             # NumPy math + series metrics (V1-T24, extrema V1-T28)
   tradelog/            # TradeLogAgent: daily trade logs, signal comparison, shadow books, ML CSV (V1-T35)
@@ -77,7 +80,7 @@ IndData (OHLCV, oldest→newest deques)
 
 Implemented in `capp.ctraderapp.CTraderApp.run_signal_cycle()`.
 
-- History seed: `execute=False` (no PnL fetch, no orders; Strategy_6 sticky state and the Strategy_8 swing structure (V1-T44) are still updated; Strategy_7 / Strategy_9 are stateless)
+- History seed: `execute=False` (no PnL fetch, no orders; Strategy_3 sticky state and the swing structure (V1-T44) are still updated)
 - Live bars after `_hist_ready`: `execute=True`
 - `dry_run`: PnL fetch returns `[]` (avg 0), orders simulated, startup reconcile skipped
 - **Rule:** indicators + signals once per bar; rest of cycle only reads `IndData` / `T_SIG` / `last_trade_sig` / `last_total_trade_profits`
@@ -164,19 +167,17 @@ Legacy `design.txt` tasks:
 - `base_slope_sig_v1` / `slope30_sig_v1` = `kinetic_acceleration_sig_v1(val1, val2, atr_pips, prev_flat=…)` via `SanSignals._kin_v1`. Flat regime with hysteresis (`|slow|/atr_pips` < 0.01 → flat, ≥ 0.02 → trending, between → previous regime, stored per symbol and series) → SIDEWAYS when flat. Trending, `kin_v1_mode="acc"` (default): `acc = sign(s)·(f-s)/atr_pips`; `f·s>0 and acc ≥ 0.002` → BUY/SELL, `f·s≤0 or acc < -0.010` (slope30 -0.015) → CLOSE, else NOSIG. `kin_v1_mode="ratio"` keeps the V1-T26 `f/s-1` gates (0 / -0.20 / -0.30) for comparison
 - `peak_trough_sig_v2` (V1-T46, always computed → `T_SIG.peak_trough_sig_v2`, `pt2_data`); with `pt_mode="candle"` (**default**) it is also `peak_trough_sig`. Body top = max(O,C), bottom = min(O,C); t-1 vs t-2..t-6 with weights 0.75^k, sign votes normalised to [-1,1]; peak side == trough side == sign(ima14[t-1]−ima14[t-6]) → BUY/SELL, agreement against trend → CLOSE, else NOSIG. No ATR scaling. Not MQ4
 - `peak_trough_sig`, `pt_mode="swing"` (V1-T44, opt-in since V1-T46): `SanSignals._swing_regime` feeds each closed bar once (by bar time) to a per-symbol `SwingStructure`. Zigzag on high/low with legs confirmed at 8 × slow ATR (mean ATR over 720 bars); close > last peak + 0.5·slow ATR → BUY if troughs not lower, else SELL regime → CLOSE; close < last trough − zone → SELL if peaks not higher, else BUY regime → CLOSE; regime held between breaks; warm-up NOSIG. Not MQ4; the seed cycle builds the state
-- `peak_trough_sig`, `pt_mode="structure"` / `"peaks"` (opt-in) = `SanSignals.peak_trough_sig(high, low, zone=0.5·atr_pips, close=close[shift])` on the last 240 closed bars, `find_extrema(order=5)` on raw prices. Each side's last two extrema → +1 / 0 (within zone) / -1; a close beyond the last peak (trough) zone forces peaks +1 (troughs -1). `pt_mode="structure"` (V1-T31): score = peaks + troughs, > 0 → BUY, < 0 → SELL, 0 → SIDEWAYS, too few extrema → NOSIG. `pt_mode="peaks"` (opt-in): peaks only. `T_SIG.peak_trough_sig_alt` holds "structure" when swing is live, else "swing" (shadow only). Stateless; not MQ4; read by Strategy_8 (V1-T29/T30/T31)
+- (`pt_mode="structure"` / `"peaks"` were removed in TASK 69; `peak_trough_sig_alt` is the other of candle / swing.)
 - `base_slope_sig_v2` = `kinetic_acceleration_sig_v2(f, s, atr_pips)` on `slope_val(ima{kin_v2_period}, 5, 21)` (default ima120). `old = (21·s − 5·f)/16`; in ATR/bar: `|f| < 0.01` → SIDEWAYS if `|o| < 0.02` else CLOSE; `|f| < 0.02` → NOSIG (dead band); `sign(f)·(f−o) ≥ 0.01` → BUY/SELL by sign(f); `≤ −0.03` → CLOSE; else NOSIG. Stateless; not MQ4; read by Strategy_9 (V1-T32)
 - `slope_dist_sig` = `SanSignals.slope_distribution_sig(slope_distribution(close, 60, shift))` (V1-T34, not MQ4; no strategy reads it yet). Quantile shape of 59 one-bar slopes: Kelly skew `(P90+P10−2·P50)/(P90−P10)` and per-side tail ratios. Both tail ratios > 2.6 → NOTRADE (whipsaw); Kelly ≤ −0.25 with median > 0 → BUY; Kelly ≥ +0.25 with median < 0 → SELL; else NOSIG. Data in `T_SIG.slope_dist_data`
 - `fsigN = fast_slow_sig(close[1], imaN[1])`; `fast_sig = fuse(fuse(fsig5, fsig14), fsig30)` (CLOSE if NOSIG)
 - `micro_wave_sig` is an interim proxy (true MQ4 `microWaveSIG` not ported)
 
-`CStrategies` (`profit_close_threshold=4.0`, `mq4_profit_close_threshold=2.0`, `decel_profit_close_threshold=2.0`):
+`CStrategies` (built from a profile, `capp/strategies/profiles.py`; `mq4_profit_close_threshold=2.0`):
 
-- **Strategy 7 (live default, V1-T26)**: stateless, on `base_slope_sig_v1`. SIDEWAYS (flat) → CLOSE always; CLOSE (decel) → CLOSE only if avg PnL ≥ 2.0, else NOSIG; BUY/SELL → that side; else NOSIG
-- Strategy 6 (MQ4-parity baseline): MQ4 baseSlopeSIG composite → `setSIGForStrategy_v3` → `dominantSIG`, with sticky per-symbol state (`_HSigState`, `reset_state()`); profit close at avg PnL ≥ 2.0; entry on directional baseSlope with no fsig gate
-- Strategy 1: micWave alignment → BUY/SELL else CLOSE
-- Strategies 2–3: cBot baseSlope variants (fsig alignment gate, profit close 4.0)
-- Strategies 4–5: slope30 variants (5 is Python-only, no MQ4/cBot origin)
+- **Strategy 1 — guard (live default, profile `guard`, V1-T61)**: candle-vote entry (gate 0.6); exits on profit only: profit-retention sensor (keep 95 % of the peak once armed ≈ +2.78 p), candle CLOSE / opposite after a +5 p peak; opt-in touch / logit / Bayes guard windows and loss sensor (profiles `touch*`, `loss`). No loss close by default.
+- Strategy 2 — candle (profiles `candle*`, `swing*`, V1-T30 / T46 / T47): `peak_trough_sig` (candle vote or swing); CLOSE / SIDEWAYS → CLOSE, BUY / SELL → side, entry gate `entry_min_score` 0.6 when flat.
+- Strategy 3 — MQ4-parity baseline (profile `mq4`): MQ4 baseSlopeSIG composite → `setSIGForStrategy_v3` → `dominantSIG`, sticky per-symbol state (`_HSigState`, `reset_state()`); profit close at avg PnL ≥ 2.0.
 
 Changing the default strategy is a product decision — ask the user first.
 
@@ -195,7 +196,7 @@ Changing the default strategy is a product decision — ask the user first.
 
 `OrderExecutor`: `dry_run`, `enabled`, label **`cSanOpenAPI`** (set by `CTraderApp`; `OrderExecutor`'s own default `GrokApp` is overridden). Reconcile and PnL only see positions with this label. Reconcile on startup.
 
-Defaults (hardcoded until V1-T01): `fxpair_arr=[1,4]` (broker-dependent IDs; EURUSD/USDJPY on FxPro demo), period **M1**, capacity/seed **2000** bars, volume **10000** units, strategy **6**.
+Defaults (hardcoded until V1-T01): `fxpair_arr=[1,4]` (broker-dependent IDs; EURUSD/USDJPY on FxPro demo), period **M1**, capacity/seed **2000** bars, volume **10000** units, profile **guard** (Strategy 1).
 
 Indicators (`compute_indicators`, MQ4 `RefreshPhysicsData` parity): `ima5..ima500` SMMA; ATR(21, simple mean of TR); ADX/DI(21, Wilder); StdDev(21, EMA centre, ddof 0) on close/open; `avg_std`. RSI/MFI/OBV not computed.
 
@@ -253,7 +254,7 @@ Loaded by `csys.ctrader_api.config.load_config()`. Full setup, run and troublesh
 
 **`capp.strategies`**
 
-- `CStrategies.evaluate(ind, total_trade_profits=…)` → `SIG`; Strategy_1..8 (see above)
+- `CStrategies.evaluate(ind, total_trade_profits=…)` → `SIG`; Strategy_1..3 (see above)
 
 **`capp.utils`**
 

@@ -119,7 +119,7 @@ Out of scope (unless a task explicitly reopens them):
   (1.1, 1.3–1.13). Layout facts the contracts rely on:
     csys/ctrader_api/ctypes.py = canonical types (1.3); csys/ctypes.py facade
     capp/signals/{signals,body_vote,swing,stats}.py, capp/strategies/
-    strategies.py (Strategy_1..9 + ProfitTrail), capp/tradelog/{agent,
+    strategies.py (Strategy_1..3 + ProfitTrail), capp/tradelog/{agent,
     journal,ml}.py, tools/{replay,signal_eval}.py; main.py is the only
     entry point (main_twisted.py / main_fastapi.py no longer exist).
 
@@ -186,9 +186,9 @@ Out of scope (unless a task explicitly reopens them):
 
   Gates:
     History seed:  execute=False  (indicators+signals only; no orders, no PnL)
-                   NOTE: Strategy_6 sticky state IS updated by the seed cycle,
+                   NOTE: Strategy_3 sticky state IS updated by the seed cycle,
                    and so is the swing structure (V1-T44, SanSignals._swing;
-                   rebuilt from the seeded bars; Strategy_8 since V1-T46 only
+                   rebuilt from the seeded bars; Strategy_1 / 2 since V1-T46 only
                    when pt_mode="swing", else the peak_trough_sig_alt shadow).
                    peak_trough_sig_v2 (V1-T46 default) is stateless.
     Live after _hist_ready: execute=True
@@ -269,7 +269,7 @@ Out of scope (unless a task explicitly reopens them):
           < close_limit → CLOSE; else NOSIG.  Gates use 1e-9 tolerance.
         SanSignals(kin_v1_mode=…); CStrategies.reset_state also clears regime.
     base_slope_sig_v2 = kinetic_acceleration_sig_v2(kin_v2_data.val1,
-        kin_v2_data.val2, atr_pips)   (V1-T32; not MQ4; stateless; Strategy_9)
+        kin_v2_data.val2, atr_pips)   (V1-T32; not MQ4; stateless; logged + regime lens)
         kin_v2_data = slope_val(ima{kin_v2_period}, 5, 21), period default 120
         (SanSignals(kin_v2_period=…), one of 5/14/20/30/60/120/240/500; IMA20 added 2026-12-04).
         old = (21·s - 5·f)/16 (slope of bars 5..21, tail removed);
@@ -296,7 +296,7 @@ Out of scope (unless a task explicitly reopens them):
     peak_trough_sig_v2 (V1-T46, TASKS.txt TASK 27; not MQ4; stateless) —
         weighted candle-body vote, capp/signals/body_vote.py; computed every
         bar into T_SIG.peak_trough_sig_v2 / pt2_data; with pt_mode="candle"
-        (DEFAULT) it is also T_SIG.peak_trough_sig, read by Strategy_8.
+        (DEFAULT) it is also T_SIG.peak_trough_sig, read by Strategy_1 / 2.
         Params: PT2_LOOKBACK=5, PT2_DECAY=0.75, PT2_TREND_MA=14 (ima14),
         PT2_TREND_SPAN=5 (SanSignals(pt2_trend_ma=, pt2_lookback=,
         pt2_decay=)). No ATR / volatility scaling (by request: test the
@@ -356,30 +356,17 @@ Out of scope (unless a task explicitly reopens them):
         Replay (USDJPY M1, costs 0.3p + 0.70 USD): Aug 5 – Oct 5 104 trades
         +843p net, Oct 5–21 31 trades +67p; S8 structure + trail Oct 7–21
         686 trades −705 USD vs swing 28 trades +46 USD.
-    peak_trough_sig, pt_mode="structure" / "peaks" = peak_trough_sig(high,
-        low, zone=0.5·atr_pips, close=close[shift])  (V1-T29, reworked
-        V1-T31; not MQ4; stateless; selectable; "structure" is the
-        peak_trough_sig_alt shadow when pt_mode="swing")
-        find_extrema(order=5) on raw prices of the last 240 closed bars
-        (shift excludes the forming bar); peaks on high, troughs on low.
-        Each side: last two extrema, |diff| <= zone → 0, else ±1.
-        Break override: close > last peak + zone → peaks = +1;
-        close < last trough - zone → troughs = -1.
-        pt_mode="structure" (default): score = peaks + troughs;
-          > 0 → BUY, < 0 → SELL, 0 → SIDEWAYS; < 2 peaks or troughs → NOSIG.
-                     troughs:  higher    flat      lower
-          peaks higher         BUY       BUY       SIDEWAYS
-          peaks flat           BUY       SIDEWAYS  SELL
-          peaks lower          SIDEWAYS  SELL      SELL
-        pt_mode="peaks" (V1-T29 baseline): peaks only, +1 BUY / -1 SELL /
-          0 SIDEWAYS. ATR NaN/<=0 → NOSIG.
+    (pt_mode="structure" / "peaks" (V1-T29 / V1-T31, find_extrema peaks
+        and troughs) were removed in TASK 69 / V1-T84; peak_trough_sig_alt
+        is "swing" when pt_mode="candle" and "candle" when pt_mode="swing".)
     fsig{5,14,30,60,120,240,500} = fast_slow_sig(close[1], ima*[1])
         sign of PPO only (threshold_pct kept for API parity, unused)
     fast_sig = fuse(fuse(fsig5, fsig14), fsig30), or CLOSE if NOSIG
         fuse: BUY=+1 SELL=-1; |Σ|>0.5 → dir; |Σ|<0.1 → HOLD; else CLOSE
     micro_wave_sig = interim proxy (fsig30 == base_slope_sig directional →
                      that side; base CLOSE → CLOSE; else NOSIG). Real
-                     MQ4 microWaveSIG not ported (G1) — Strategy_1 only.
+                     MQ4 microWaveSIG not ported (G1); logged only since
+                     TASK 69 (old Strategy_1 removed).
 
   Pure helpers also available: compute_stencil_kinematics (MQ4 index
   convention; not consumed by any strategy — G2).
@@ -387,24 +374,52 @@ Out of scope (unless a task explicitly reopens them):
 1.8 Strategies (CStrategies)
 ----------------------------
 
-  CStrategies(signals, active=N, profit_close_threshold=4.0,
-              mq4_profit_close_threshold=2.0). main.py uses active=6.
-  evaluate(ind, total_trade_profits) → init_sig → run_strategy(N) → SIG;
-  also prints " Total Trade Profits: … Active Strategy: …" every cycle.
-  Unknown N falls back to Strategy_1.
+  Renumbered by TASK 69 / V1-T84 (2026-12-08). Old numbers still resolve
+  (strategy_number: 10 → 1, 8 → 2, 6 → 3); the removed ones raise.
+  Removed: Strategy_1–5 (cBot micWave / baseSlope / slope30 ports, never
+  used live), Strategy_7 (kinetic v1, V1-T26) and Strategy_9 (kinetic v2,
+  V1-T32); their signals are still computed and logged by SanSignals.
+  Task entries in §9 and older docs use the old numbers.
 
-  Strategy_1  micWave alignment: fsig5==fsig30==micro_wave_sig directional
-              else CLOSE
-  Strategy_2  cBot Strategy_2: base!=CLOSE & fast==HOLD → CLOSE;
-              base==CLOSE & pnl>=4.0 → CLOSE; entry needs fsig5==fsig30==
-              fast_sig==base directional; else NOSIG
-  Strategy_3  as 2 but first branch is base==CLOSE & fast==HOLD
-  Strategy_4  slope30: CLOSE&HOLD → CLOSE; CLOSE&pnl>=4.0 → CLOSE;
-              directional slope30 → that side
-  Strategy_5  slope30 CLOSE → CLOSE; pnl>=4.0 → CLOSE; directional slope30
-              → that side; else NOSIG  (Python-only; no MQ4/cBot origin)
-  Strategy_6  MQ4-parity baseline (live default until V1-T26) — MQ4 HSIG::initSIG "baseSlopeSIG Strategy"
-              → setSIGForStrategy_v3 → SanStrategies::dominantSIG:
+  CStrategies(signals, active=N, mq4_profit_close_threshold=2.0, …);
+  CStrategies.from_profile(profile, signals) is the normal constructor.
+  evaluate(ind, total_trade_profits) → init_sig → decide → SIG;
+  decide = run_strategy(N) → entry MA gate → MarketFirewall (entries) →
+  close_when. Constants: STRAT_GUARD = 1, STRAT_CANDLE = 2, STRAT_MQ4 = 3
+  (capp/strategies/profiles.py).
+
+  Strategy_1  guard (was Strategy_10; V1-T61; LIVE DEFAULT, profile "guard")
+              — opens like Strategy_2 (candle vote, 0.6 gate, regime gate if
+              set) and exits by profit only:
+                ProfitRetentionSensor CLOSE (keep 95 % of the peak once
+                  armed at ≈ +2.78 p)                        → CLOSE
+                peak >= guard_pips (5 p) and peak_trough CLOSE /
+                  SIDEWAYS / opposite                        → CLOSE
+                loss sensor FAIL (opt-in, profile "loss")    → CLOSE
+                guard window FAIL (opt-in, profiles "touch*") → CLOSE
+                otherwise                                    → NOSIG (hold)
+              Per-symbol position state with sensors, persisted through
+              guard_snapshot / guard_load / guard_observe (CTraderApp owns the
+              file). Sensors and profiles: §1.14.
+  Strategy_2  candle (was Strategy_8; V1-T30, not MQ4) — on peak_trough_sig
+              (pt_mode="candle" = peak_trough_sig_v2 since V1-T46, or
+              "swing"), no PnL gate:
+                pt CLOSE (candle: bodies against trend; swing: trend
+                  broken) or SIDEWAYS                      → CLOSE (always)
+                pt BUY / SELL                              → that side
+                otherwise (incl. candle peak / trough
+                  disagreement)                            → NOSIG (hold)
+              Journal exit cause for CLOSE follows T_SIG.peak_trough_mode.
+              Candle entry gate (V1-T47): when flat (evaluate(...,
+              position_side=executor.position_side(sid))), BUY / SELL open
+              only if both pt2 scores >= entry_min_score (0.6) toward that
+              side, else NOSIG; exits / same-side are not gated.
+              candle_close=False (close_when "never") ignores the candle
+              CLOSE. Opposite side closes via the executor; re-entry next bar.
+              Profiles "candle*", "swing*".
+  Strategy_3  MQ4-parity baseline (was Strategy_6; profile "mq4") — MQ4
+              HSIG::initSIG "baseSlopeSIG Strategy" → setSIGForStrategy_v3
+              → SanStrategies::dominantSIG:
                 base!=CLOSE & fast==HOLD        → composite close
                 base==CLOSE & pnl >= 2.0        → composite close
                 base BUY/SELL                   → composite open = base
@@ -419,38 +434,11 @@ Out of scope (unless a task explicitly reopens them):
               Deviations (documented in docstring): evaluated once per closed
               bar (MQ4 per tick); pnl = multi-asset label average (TASK 7);
               single position, no pyramid (TASK 2).
-  Strategy_7  (V1-T26, intentional MQ4 deviation; live default until V1-T30) — clean
-              baseSlope on base_slope_sig_v1, stateless (the flat
-              regime state lives in SanSignals, V1-T27):
-                v1 SIDEWAYS (flat)               → CLOSE (always)
-                v1 CLOSE (decel) & pnl >= 2.0    → CLOSE
-                v1 CLOSE (decel) & pnl <  2.0    → NOSIG (hold)
-                v1 BUY/SELL                      → that side
-                otherwise                        → NOSIG
-              Drops Strategy_6's fast==HOLD close branch. Threshold:
-              CStrategies(decel_profit_close_threshold=2.0).
-  Strategy_8  **LIVE DEFAULT** (V1-T30, not MQ4) — on peak_trough_sig
-              (pt_mode="candle" = peak_trough_sig_v2 since V1-T46; "swing"
-              / "structure" / "peaks" and ProfitTrail are opt-ins), no PnL
-              gate:
-                pt CLOSE (candle: bodies against trend; swing: trend
-                  broken) or SIDEWAYS                      → CLOSE (always)
-                pt BUY / SELL                              → that side
-                otherwise (incl. candle peak / trough
-                  disagreement)                            → NOSIG (hold)
-              Journal exit cause for CLOSE follows T_SIG.peak_trough_mode.
-              Candle entry gate (V1-T47): when flat (evaluate(...,
-              position_side=executor.position_side(sid))), BUY / SELL open
-              only if both pt2 scores >= s8_min_score (0.6) toward that
-              side, else NOSIG; exits / same-side are not gated.
-              s8_candle_close=False (opt-in) ignores the candle CLOSE.
-              Opposite side closes via the executor; re-entry next bar.
-  Strategy_9  (V1-T32, not MQ4) — kinetic v2 on base_slope_sig_v2,
-              stateless, no PnL gate (quick exit):
-                v2 SIDEWAYS or CLOSE → CLOSE (always)
-                v2 BUY / SELL        → that side
-                otherwise            → NOSIG (hold)
-              Select with CTraderApp(active_strategy=9); not the live default.
+
+  Profiles (V1-T57, TASK 69 names): s10_<x> → <x>, s8_<x> → <x>, s6 → mq4;
+  old names resolve through PROFILE_ALIASES with a ⚠️ note. Removed: s7,
+  s8_peaks*, s8_structure*. The trade log compares Strategy_2 as a shadow
+  (TradeLogConfig.compare_strategies = (2,); was (7, 8, 9)).
 
 1.9 Execution policy (OrderExecutor, TASK 2)
 --------------------------------------------
@@ -515,7 +503,7 @@ Out of scope (unless a task explicitly reopens them):
              SIG (values of the closed bar [-2]); EXEC open/close/skipped/
              error lines; period summaries
     signals  + "Total Trade Profits: x Active Strategy: n";
-             "Signals [SYM] Strategy_8 (active): BUY | Strategy_7: … |
+             "Signals [SYM] Strategy_1 (active): BUY | Strategy_2: … |
              Peak/Trough: … | Slope Distribution: … | Kinetic v2: …";
              Shadow open/close events
     debug    + every T_SIG SIG field and DTYPE data field
@@ -601,15 +589,16 @@ Out of scope (unless a task explicitly reopens them):
 1.14 Sensors: the successful ones and the profiles that use them (TASK 67)
 --------------------------------------------------------------------------
 
-  Status 2026-12-08, code as of v0.6-touch-logit (capp/sensors, Strategy_10).
+  Status 2026-12-08, code as of v0.6-touch-logit (capp/sensors, Strategy_1;
+  names as of TASK 69: guard = s10_guard, touch = s10_touch, …).
   Frame: SIGNAL + GUARD_WINDOW(sensors) + COOLING (docs/algo.txt §12). Full
   model of every sensor, including the failed ones: docs/algo.txt §14.
   Notation: d = +1 BUY / −1 SELL; entry = fill price; all distances in pips;
   ATR = ATR(21) of the first in-trade candle in pips; TF = timeframe minutes.
-  "Successful" = beats or equals s10_guard on at least one timeframe in the
+  "Successful" = beats or equals guard on at least one timeframe in the
   one-year replay (USDJPY 2025-12 … 2026-12, net of costs, mtm).
 
-  S1 ProfitRetentionSensor (profit side; live in s10_guard; MQ4
+  S1 ProfitRetentionSensor (profit side; live in guard; MQ4
      closeOnProfitPercentageSIG)
      Model: peak-retention rule on closes.
        curr = d · (C − entry) / pip;   peak = max curr
@@ -623,7 +612,7 @@ Out of scope (unless a task explicitly reopens them):
        stretches with every new peak). Runs from entry; no FAIL.
      Not TF-scaled (pips). Candidate: arm point in ATR (V1-T76).
 
-  S2 TouchSensor in a GuardWindow (loss side; opt-in s10_touch*)
+  S2 TouchSensor in a GuardWindow (loss side; opt-in touch*)
      Model: scaled excursion threshold.
        T = k · ATR   (fallback 1 p when ATR is unknown)
        best = max over window candles of d · (H or L − entry) / pip
@@ -634,11 +623,11 @@ Out of scope (unless a task explicitly reopens them):
      Values by TF (TASK 56 / 63): M1 0.1 / 20, M5 0.1 / 16, M15 0.1 / 6,
        M30 and H1 0.25 / 16. Rule tying them: strictness s = k / √N in
        0.04 – 0.07; same strictness with a new k: N_new = N_old · (k_new/k_old)².
-     Result: beats s10_guard on M5–H1 (it cuts the stuck trades), slightly
+     Result: beats guard on M5–H1 (it cuts the stuck trades), slightly
        below it on M1 (no stuck M1 trade this year).
 
   S3 LogitSensor, OR-ed with touch in the same window (loss side, pass only;
-     opt-in s10_touch_logit)
+     opt-in touch_logit)
      Model: evidence sum in log-odds (naive-Bayes / logistic form).
        candle p (heuristic, ≈ Chaikin CLV): p_raw = 0.5 + 0.5 · s, s from
          body vs tails ((C − O)/R when the body ratio > 0.3, else
@@ -653,11 +642,11 @@ Out of scope (unless a task explicitly reopens them):
        candle-p inputs: O H L C, tick volume V, ATR, V_ref (mean volume of
        the 60 candles before entry), body / tail limit 0.3.
      Used only as touch | logit (AnyOf): alone it loses on every TF.
-     Result: = s10_guard on M1 (+894 vs +893), best on M5 (+947) and M30
+     Result: = guard on M1 (+894 vs +893), best on M5 (+947) and M30
        (+1026); on H1 needs w 0.5 (higher w passes the stuck trades).
 
   S4 BayesSensor, OR-ed with touch (loss side, pass only; opt-in
-     s10_touch_bayes) — successful but superseded by S3
+     touch_bayes) — successful but superseded by S3
      Model: sequential Bayes update on the same candle p.
        P(e|H) = 0.5 + κ (p_side − 0.5);  P(e|¬H) = 0.5 − κ (p_side − 0.5)
        posterior = P(e|H) · prior / (P(e|H) · prior + P(e|¬H) · (1 − prior))
@@ -669,7 +658,7 @@ Out of scope (unless a task explicitly reopens them):
        but ≤ touch | logit everywhere; Bayes κ 0.5 ≈ Logit w 0.5.
      touch | bayes | logit (harness logs/scratch/t66.py, w from the formula;
        no profile; the code builds AnyOf(Touch, Bayes, Logit) when
-       s10_touch_logit_w and s10_touch_bayes_hi are both set): = touch | logit
+       logit_w and bayes_hi are both set): = touch | logit
        on M1–H1 (+894 / +947 / +679 / +1026 / +890; with w ≥ 0.5 the logit
        passes every trade Bayes would); H4 +834 vs +831 (w 0.125, Bayes does
        the passing; one failure close fewer, = touch | bayes). Not worth a
@@ -678,35 +667,35 @@ Out of scope (unless a task explicitly reopens them):
   Combiners: GuardWindow(sensor, N) adds the clock (FAIL after N candles);
     AnyOf passes on any child's PASS and fails when all fail.
 
-  Left out (failed in replay): LossDeepeningSensor (s10_loss, M1 +157 vs +893,
+  Left out (failed in replay): LossDeepeningSensor (loss, M1 +157 vs +893,
     worst −628 p); every probability sensor alone (Bayes, Logit, body balance);
     the close and armed checks (TASK 53); body balance OR touch (= touch,
     algo §14.13); AllOf (unused).
 
   Successful profiles: windows and sensors
-    Every Strategy_10 profile: entry = candle vote (peak_trough_sig_v2, gate
+    Every Strategy_1 profile: entry = candle vote (peak_trough_sig_v2, gate
     0.6); after a +5 p peak the candle CLOSE / SIDEWAYS / opposite also close
     (a signal exit, not a sensor). Windows run in parallel from entry; each bar
     the first to fire closes: profit CLOSE → +5 p signal exit → guard FAIL.
 
     profile           windows  sensors  window 1: profit (variable)   window 2: guard (fixed N)
-    s10_guard (live)  1        1        S1                            —
-    s10_touch         2        2        S1                            S2 Touch(k 0.1), N 20
-    s10_touch_logit   2        3        S1                            AnyOf(S2 Touch, S3 Logit w auto), N 20
-    s10_touch_bayes   2        3        S1                            AnyOf(S2 Touch, S4 Bayes κ 0.5), N 20
-    (s10_guard3 / s10_guard10 = s10_guard in replay: guard length has no
-    effect at 95 % retention. Left out: s10_loss (3 windows incl. a loss
-    sensor; loses), s10_guard_fm (60-day replay loses).)
+    guard (live)      1        1        S1                            —
+    touch             2        2        S1                            S2 Touch(k 0.1), N 20
+    touch_logit       2        3        S1                            AnyOf(S2 Touch, S3 Logit w auto), N 20
+    touch_bayes       2        3        S1                            AnyOf(S2 Touch, S4 Bayes κ 0.5), N 20
+    (guard3 / guard10 = guard in replay: guard length has no
+    effect at 95 % retention. Left out: loss (3 windows incl. a loss
+    sensor; loses), guard_fm (60-day replay loses).)
 
     One year, net USD mtm (M1 values are the profiles as defined; other TFs
     use the k / N above and w from the formula):
       profile           M1      M5      M15     M30      H1
-      s10_guard         +893    +657    +160    −383     +218
-      s10_touch         +826    +837    +679    +951     +755
-      s10_touch_bayes   +846    +837    +679    +956     +875
-      s10_touch_logit   +894    +947    +679    +1026    +890
-    Best per TF: M1 s10_guard ≈ s10_touch_logit; M5, M30 s10_touch_logit;
-    M15 any touch profile; H1 s10_touch_logit (w 0.5). The touch window is a
+      guard             +893    +657    +160    −383     +218
+      touch             +826    +837    +679    +951     +755
+      touch_bayes       +846    +837    +679    +956     +875
+      touch_logit       +894    +947    +679    +1026    +890
+    Best per TF: M1 guard ≈ touch_logit; M5, M30 touch_logit;
+    M15 any touch profile; H1 touch_logit (w 0.5). The touch window is a
     loss close: opt-in only (no-SL policy, user decision). Profiles fix k / N
     for M1; other timeframes need a profile per TF (V1-T76).
 
@@ -773,6 +762,7 @@ Out of scope (unless a task explicitly reopens them):
   V1-T60 BUILT       closeOnProfitPercentageSIG (TASK 35): SanSignals.close_on_profit_percentage_sig, pips, stateless (caller tracks the peak); not wired (2026-12-02)
   V1-T61 BUILT       Strategy_10 profit guard (TASK 36): open on peak_trough_sig_v2, closeOnProfitPercentageSIG guard phase then also peak_trough exits, no loss close; profiles s10_guard* (2026-12-02; s10_guard default since 2026-12-07, tag v0.2-s10-guard); rev 2: peak persisted to strategy_state.json, missed bars folded in on reseed
   V1-T62 FIXED       order rejections (OrderErrorEvent / ORDER_REJECTED) raised as OrderRejectedError and logged; were silent and re-sent every bar (2026-12-03)
+  V1-T84 DONE        code cleanup (TASK 69): Strategy_1–5 / 7 / 9 and pt_modes structure / peaks removed; strategies renumbered 1 guard (was 10), 2 candle (was 8), 3 MQ4 (was 6); profiles renamed without the strategy prefix (s10_guard → guard, s8_candle → candle, s6 → mq4), old names / numbers still resolve; replays identical (2026-12-08)
   V1-T77..T83 PLANNED  architecture refactor roadmap (TASK 68): BarContext + metrics consolidation, incremental indicators, shared engine + Broker, StateStore keyed by position_id, Signal contract + SignalSet, profiles as data, legacy quarantine; review docs/task68_architecture_review.md (2026-12-08)
   V1-T76 PLANNED     sensor parameters per timeframe (TASK 65 / 66): tunable list + armed-flip experiments E1–E4 (docs/algo.txt §14.10–14.11); notes only, no code (2026-12-07)
   V1-T75 BUILT       logit pass in the touch window (TASK 63 + w follow-up): LogitSensor OR-ed with touch, w = min(1, 30 / TF minutes) (logit_w_for_tf); opt-in profile s10_touch_logit (2026-12-07)
@@ -4259,12 +4249,82 @@ L5 capp/engine (BarContext, BarPipeline, Broker, StateStore) · L6 edges
           as a facade; T_SIG frozen (G26). Verify: per-signal outputs equal.
   V1-T82  Profiles as data for guard windows and sensors (sensor_from_spec);
           replay harnesses without subclassing.
-  V1-T83  Legacy quarantine (capp/legacy: Strategy_1–5, unused MQ4 metrics);
-          user decision only, nothing deleted.
+  V1-T83  Legacy quarantine (capp/legacy: unused MQ4 metrics); user decision
+          only. Strategy_1–5 / 7 / 9 were removed by V1-T84 (TASK 69).
+
+TASK V1-T84:  [DONE 2026-12-08]  Code cleanup: legacy strategies, renumbering, profile names (TASKS.txt TASK 69)
+
+User decisions (2026-12-08): keep the guard, candle and MQ4 strategies;
+number them by importance; keep the old names as aliases; also remove the
+unused Strategy_8 signal modes. Signals of the removed strategies stay
+(computed and logged); unwired MQ4 metric ports and basic.py stay.
+Removed:
+  - CStrategies.strategy_1..5 (cBot micWave / baseSlope / slope30),
+    strategy_7 (kinetic v1), strategy_9 (kinetic v2); the constructor
+    arguments profit_close_threshold / decel_profit_close_threshold.
+  - pt_mode "structure" / "peaks": SanSignals.peak_trough_sig,
+    extrema_trend, PT_ORDER / PT_LOOKBACK / PT_ZONE_ATR, the module wrapper;
+    peak_trough_sig_alt is now "candle" when pt_mode = "swing".
+  - Profiles s7, s8_peaks, s8_peaks_trail, s8_structure, s8_structure_trail
+    (REMOVED_PROFILES: a clear error).
+Renumbered (capp/strategies/profiles.py): STRAT_GUARD = 1 (was 10),
+  STRAT_CANDLE = 2 (was 8), STRAT_MQ4 = 3 (was 6); strategy_number() maps the
+  old numbers (CTraderApp(active_strategy=8) still works) and rejects the
+  removed ones. Methods strategy_1 / 2 / 3. Journal drivers, the shadow
+  comparison (compare_strategies (7, 8, 9) → (2,)) and CTraderApp checks use
+  the constants. Close reason "CLOSE (s10 …)" → "CLOSE (guard …)".
+Renamed profiles: s10_<x> → <x>, s8_<x> → <x>, s6 → mq4 (36 profiles);
+  PROFILE_ALIASES maps all 36 old names (get_profile / resolve_profile_name
+  print a ⚠️ note); main.py --profile and replay --profiles accept both;
+  DEFAULT_PROFILE = "guard".
+Verified:
+  - Replay of all profiles on logs/bars/4_M1_2026-10-05_2026-10-21.csv
+    before and after: all 36 kept profiles identical (trades, pips, USD,
+    MFE / MAE, open trade), e.g. candle 1406 / −1145.36, candle_raw 1820 /
+    −1490.55, candle_opp 515 / −369.87, swing 28 / +46.49, guard 40 / +60.43,
+    touch_logit 38 / +43.66, mq4 (s6, which ran with pt_mode "peaks")
+    446 / −468.36. Outputs: logs/scratch/t69_before.txt / t69_after.txt.
+  - Smoke test: CTraderApp(…, active_strategy=2) → "cSanOpenAPI 2000 [4] 2
+    candle"; active_strategy=8 → 2; 7 → ValueError; default profile guard (1).
+  - --list-profiles lists 36; get_profile("s10_guard") → guard with a note.
+Roadmap: covers part of V1-T83 (legacy strategies); unwired MQ4 metrics and
+  basic.py remain.
+Rev 2 (2026-12-08, user follow-up): internal names lose the s8_ / s10_
+  prefixes too. Profile fields / CStrategies settings: s10_guard_pips →
+  guard_pips, s10_close_pips → retention_close_pips, s10_percentage →
+  retention_pct, s10_touch_k / _n → touch_k / touch_n, s10_touch_bayes_hi /
+  _kappa → bayes_hi / bayes_kappa, s10_touch_bayes_method →
+  candle_prob_method (used by Bayes and Logit), s10_touch_logit_w → logit_w,
+  s10_loss_pct / _arm / _mode → loss_pct / loss_arm / loss_mode,
+  s8_min_score → entry_min_score, s8_candle_close → candle_close.
+  Constants: S10_GUARD_PIPS → GUARD_PIPS, S10_TOUCH_K / _N /
+  _FALLBACK_PIPS → TOUCH_K / TOUCH_N / TOUCH_FALLBACK_PIPS,
+  S10_TOUCH_BAYES_HI / _KAPPA / _VREF_BARS → BAYES_HI / BAYES_KAPPA /
+  VREF_BARS, S10_TOUCH_LOGIT_HI → LOGIT_HI, S8_MIN_SCORE → ENTRY_MIN_SCORE,
+  S8_TRAIL_ATR / _ACTIVATE_ATR → TRAIL_ATR / TRAIL_ACTIVATE_ATR.
+  Strategy_1 state and API: _S10State → _GuardPosition, _s10 / _s10_stash /
+  _s10_pending_entry / last_s10 → _guard_pos / _guard_stash /
+  _guard_pending_entry / last_guard_pos, s10_snapshot / s10_load /
+  s10_observe / s10_close_reason / s10_logit_w → guard_snapshot /
+  guard_load / guard_observe / guard_close_reason / guard_logit_w,
+  _s10_make_guard → _guard_make_window (other _s10_* helpers → _guard_*),
+  _s8_strong → _entry_strong. CTraderApp: S10_STATE_NAME / s10_state_path /
+  _s10_* → GUARD_STATE_NAME / guard_state_path / _guard_*.
+  strategy_state.json: written under the key "guard"; a file with the old
+  key "s10" (written by builds before this change) is still loaded.
+  Not aliased: code or scratch harnesses that set the old field names
+  (e.g. logs/scratch/t6x.py overriding _s10_make_guard) must use the new ones.
+  Verified: replay of all 36 profiles byte-identical to the run before the
+  rename (logs/scratch/t69_after.txt vs t69_after2.txt); smoke test
+  unchanged; a legacy {"s10": …} state file loads and is re-saved as
+  {"guard": …}.
 
 ================================================================================
 10. TASK STATUS BOARD (update as work lands)
 ================================================================================
+  V1-T84   C       DONE        code cleanup (TASK 69): legacy strategies and
+                               modes removed, renumbered 1 guard / 2 candle /
+                               3 mq4, profiles renamed (old names alias)
   V1-T77..83 C     PLANNED     architecture refactor (TASK 68): context,
                                incremental indicators, engine, state store,
                                signal classes, profiles as data, legacy

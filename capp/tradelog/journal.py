@@ -30,19 +30,17 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from csys.ctypes import SIG, T_SIG
+from capp.strategies.profiles import STRAT_CANDLE, STRAT_MQ4
 
 NAN = float("nan")
 
-# T_SIG field that drives each strategy's CLOSE (for the exit reason)
-STRATEGY_DRIVERS = {
-    1: "micro_wave_sig", 2: "base_slope_sig", 3: "base_slope_sig", 4: "slope30_sig",
-    5: "slope30_sig", 6: "base_slope_sig", 7: "base_slope_sig_v1", 8: "peak_trough_sig",
-    9: "base_slope_sig_v2",
-}
+# T_SIG field that drives each strategy's CLOSE (for the exit reason).
+# Strategy_1 (guard) gives its own reason (CStrategies.guard_close_reason).
+STRATEGY_DRIVERS = {STRAT_CANDLE: "peak_trough_sig", STRAT_MQ4: "base_slope_sig"}
 _CAUSE = {SIG.SIDEWAYS: "flat market", SIG.CLOSE: "deceleration / stall"}
-# Per-strategy overrides (Strategy_8 swing: CLOSE = last swing level broken)
-_CAUSE_BY_STRATEGY = {8: {SIG.CLOSE: "structure broken"}}
-# Strategy_8 CLOSE cause by T_SIG.peak_trough_mode (V1-T46)
+# Per-strategy overrides (Strategy_2 swing: CLOSE = last swing level broken)
+_CAUSE_BY_STRATEGY = {STRAT_CANDLE: {SIG.CLOSE: "structure broken"}}
+# Strategy_2 CLOSE cause by T_SIG.peak_trough_mode (V1-T46)
 _CAUSE_BY_PT_MODE = {"candle": {SIG.CLOSE: "candle bodies against trend"}}
 
 
@@ -200,7 +198,7 @@ class TradeJournal:
         v = getattr(t_sig, name, SIG.NOSIG)
         txt = f"{name}={v.name}"
         causes = {**_CAUSE, **_CAUSE_BY_STRATEGY.get(active, {})}
-        if active == 8:
+        if active == STRAT_CANDLE:
             causes.update(_CAUSE_BY_PT_MODE.get(getattr(t_sig, "peak_trough_mode", ""), {}))
         if cause and v in causes:
             txt += f": {causes[v]}"

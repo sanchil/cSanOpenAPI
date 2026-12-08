@@ -27,7 +27,7 @@ from csys.cindicators.snapshot import compute_indicators
 
 # Application layer
 from capp.signals import SanSignals
-from capp.strategies import (DEFAULT_PROFILE, CStrategies, ProfitTrail, StrategyProfile, get_profile,
+from capp.strategies import (DEFAULT_PROFILE, STRAT_GUARD, CStrategies, ProfitTrail, StrategyProfile, get_profile,
                              with_overrides)
 from capp.strategies.firewall import spread_pips_of
 from capp.signals.stats import resolve_pip
@@ -136,12 +136,13 @@ class CTraderApp:
         self._pre_reseed_last_time: Dict[int, datetime] = {}
 
         # design.txt: signals → strategies (once per cycle)
-        # peak_trough_sig mode for Strategy_8 (V1-T46: "candle" =
+        # peak_trough_sig mode for Strategy_1 / 2 (V1-T46: "candle" =
         # peak_trough_sig_v2 default; "swing" = V1-T44)
         # V1-T57: a strategy profile bundles strategy, signal mode, exit rule,
         # market firewall and trail; the legacy kwargs override its fields
-        # (no profile → the default profile, s10_guard since 2026-12-07;
-        # CTraderApp(cfg, active_strategy=8) still means S8 candle, firewall off)
+        # (no profile → the default profile "guard" since 2026-12-07;
+        # CTraderApp(cfg, active_strategy=2) means the candle vote, firewall
+        # off; old numbers map: 10 → 1, 8 → 2, 6 → 3, TASK 69)
         base = profile if isinstance(profile, StrategyProfile) else get_profile(profile or DEFAULT_PROFILE)
         self.profile = with_overrides(
             base, strategy=active_strategy, pt_mode=pt_mode, profit_trail=profit_trail,
@@ -171,7 +172,7 @@ class CTraderApp:
         )
         # TASK 7/10: pure PnL average; cTrader filter = label
         self.utils = SanUtils(default_label=trade_label)
-        self._s10_init_state(config)           # V1-T61: Strategy_10 peak file
+        self._guard_init_state(config)           # V1-T61: Strategy_1 (guard) peak file
 
         # V1-T35: per-bar trade log (file per day, signal comparison, paper books)
         self.trade_log = TradeLogAgent(trade_log)
@@ -391,7 +392,7 @@ class CTraderApp:
                 symbol_id, [b["high"] for b in missed], [b["low"] for b in missed]
             )
 
-        self._s10_observe_missed(symbol_id, decoded)    # V1-T61: peak over missed bars
+        self._guard_observe_missed(symbol_id, decoded)    # V1-T61: peak over missed bars
 
         # Once-per-seed: indicators + signals only (no live trading until ready)
         trade_sig = SIG.NOSIG
@@ -1013,57 +1014,59 @@ class CTraderApp:
             log_tag=log_tag,
         )
 
-    # ---- Strategy_10 state file (V1-T61 rev 2) --------------------------------
-    S10_STATE_NAME = "strategy_state.json"
+    # ---- Strategy_1 (guard) state file (V1-T61 rev 2) --------------------------------
+    GUARD_STATE_NAME = "strategy_state.json"
 
-    def _s10_init_state(self, config) -> None:
+    def _guard_init_state(self, config) -> None:
         """Path: CTRADER_STRATEGY_STATE, else next to the token store (root
-        locally, /app/state in the container). Loaded only for Strategy_10
+        locally, /app/state in the container). Loaded only for Strategy_1
         and not in dry run (simulated positions must not reach the file)."""
         store = getattr(config, "token_store", None)
         base = Path(store).parent if store else Path(__file__).resolve().parent.parent
-        self.s10_state_path = Path(os.getenv("CTRADER_STRATEGY_STATE") or base / self.S10_STATE_NAME)
-        self._s10_persist = self.strategies.active == 10 and not self.executor.dry_run
-        self._s10_saved: Optional[dict] = None
-        if not self._s10_persist or not self.s10_state_path.exists():
+        self.guard_state_path = Path(os.getenv("CTRADER_STRATEGY_STATE") or base / self.GUARD_STATE_NAME)
+        self._guard_persist = self.strategies.active == STRAT_GUARD and not self.executor.dry_run
+        self._guard_saved: Optional[dict] = None
+        if not self._guard_persist or not self.guard_state_path.exists():
             return
         try:
-            data = json.loads(self.s10_state_path.read_text())
-            n = self.strategies.s10_load(data.get("s10", {}))
-            self._s10_saved = data.get("s10", {})
-            print(f"✅ Strategy_10 state loaded: {n} position(s) from {self.s10_state_path}")
+            data = json.loads(self.guard_state_path.read_text())
+            # key "guard" since TASK 69; files written before it use "s10"
+            rec = data.get("guard", data.get("s10", {}))
+            n = self.strategies.guard_load(rec)
+            self._guard_saved = rec
+            print(f"✅ Strategy_1 (guard) state loaded: {n} position(s) from {self.guard_state_path}")
         except (OSError, ValueError, AttributeError) as e:
-            print(f"⚠️  Strategy_10 state not loaded ({self.s10_state_path}): {e} — peaks start fresh")
+            print(f"⚠️  Strategy_1 (guard) state not loaded ({self.guard_state_path}): {e} — peaks start fresh")
 
-    def _s10_save_state(self) -> None:
+    def _guard_save_state(self) -> None:
         """Write the open-position peaks when they change (atomic replace)."""
-        if not self._s10_persist:
+        if not self._guard_persist:
             return
-        snap = self.strategies.s10_snapshot()
-        if snap == self._s10_saved:
+        snap = self.strategies.guard_snapshot()
+        if snap == self._guard_saved:
             return
-        tmp = self.s10_state_path.with_name(self.s10_state_path.name + ".tmp")
+        tmp = self.guard_state_path.with_name(self.guard_state_path.name + ".tmp")
         try:
-            tmp.write_text(json.dumps({"s10": snap, "saved": datetime.now(timezone.utc)
+            tmp.write_text(json.dumps({"guard": snap, "saved": datetime.now(timezone.utc)
                                        .replace(tzinfo=None).isoformat()}, indent=1))
-            os.replace(tmp, self.s10_state_path)
-            self._s10_saved = snap
+            os.replace(tmp, self.guard_state_path)
+            self._guard_saved = snap
         except OSError as e:
-            print(f"⚠️  Strategy_10 state not saved ({self.s10_state_path}): {e}")
+            print(f"⚠️  Strategy_1 (guard) state not saved ({self.guard_state_path}): {e}")
 
-    def _s10_observe_missed(self, symbol_id: int, decoded: List[dict]) -> None:
+    def _guard_observe_missed(self, symbol_id: int, decoded: List[dict]) -> None:
         """Reseed (startup or reconnect): fold the closed bars the strategy
         did not see into the open position's peak."""
-        if self.strategies.active != 10:
+        if self.strategies.active != STRAT_GUARD:
             return
-        n = self.strategies.s10_observe(symbol_id, [(b["time"], b["close"]) for b in decoded[:-1]])
+        n = self.strategies.guard_observe(symbol_id, [(b["time"], b["close"]) for b in decoded[:-1]])
         if n:
-            print(f"✅ Strategy_10 [{self.symbol_map.get(symbol_id, symbol_id)}]: "
+            print(f"✅ Strategy_1 (guard) [{self.symbol_map.get(symbol_id, symbol_id)}]: "
                   f"peak updated from {n} missed bar(s)")
 
     def _entry_price(self, sid: int) -> float:
         """Open position's fill price (NaN when flat or unknown, e.g. dry run
-        or an optimistic fill not yet reconciled) — Strategy_10 (V1-T61)."""
+        or an optimistic fill not yet reconciled) — Strategy_1 (V1-T61)."""
         pos = self.executor.positions.get(int(sid))
         px = float(getattr(pos, "entry_price", 0.0) or 0.0) if pos is not None else 0.0
         return px if px > 0.0 else float("nan")
@@ -1109,8 +1112,8 @@ class CTraderApp:
                         f"CLOSE (trail: giveback >= {self.profit_trail.trail_atr:g} ATR "
                         f"after >= {self.profit_trail.activate_atr:g} ATR profit)"
                     )
-            if reason is None and self.strategies.active == 10 and trade_sig == SIG.CLOSE:
-                reason = self.strategies.s10_close_reason(sid)     # V1-T61
+            if reason is None and self.strategies.active == STRAT_GUARD and trade_sig == SIG.CLOSE:
+                reason = self.strategies.guard_close_reason(sid)     # V1-T61
             if self.trade_log.enabled:
                 fw = self.strategies.last_fw.get(sid)
                 self.trade_log.on_decision(
@@ -1126,7 +1129,7 @@ class CTraderApp:
                 )
             self.executor.handle_signal(sid, trade_sig)
             self._sync_position_state(data, sid, trade_sig)
-            self._s10_save_state()                         # V1-T61: persist the peak
+            self._guard_save_state()                         # V1-T61: persist the peak
 
         if execute and self.dataset is not None:          # live bars only (seed bars: execute=False)
             try:

@@ -15,13 +15,13 @@ is listed on each class (`cost`) and in SENSORS; all are O(1) and cheap
   ProfitRetentionSensor  closeOnProfitPercentageSIG (V1-T60) on the candle
                 closes: tracks the peak profit, CLOSE once armed and the
                 profit falls below (1 − pct) × peak. Profit sensor; the
-                Strategy_10 retention exit. (TASK 62)
+                Strategy_1 (guard) retention exit. (TASK 62)
   LossDeepeningSensor    closeOnLossPercentageSIG + LossTracker (V1-T69):
                 FAIL when the loss deepens past (1 + pct) × reference
                 (swing / step reference, arm floor). Loss sensor. (TASK 62)
   AnyOf / AllOf combine sensors (PASS on any / all; FAIL on all / any).
   GuardWindow   sensor + window: FAIL when the window ends (n candles)
-                without a PASS. The Strategy_10 touch guard is
+                without a PASS. The Strategy_1 touch guard is
                 GuardWindow(TouchSensor) or GuardWindow(AnyOf(Touch, Bayes)).
 """
 

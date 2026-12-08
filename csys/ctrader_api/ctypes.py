@@ -317,17 +317,17 @@ class T_SIG:
     fsig240: SIG = SIG.NOSIG
     fsig500: SIG = SIG.NOSIG
 
-    # kinetic_acceleration_sig_v1 (Strategy_7): SIDEWAYS = flat, CLOSE = decel
+    # kinetic_acceleration_sig_v1 (logged; Strategy_7 removed in TASK 69): SIDEWAYS = flat, CLOSE = decel
     base_slope_sig_v1: SIG = SIG.NOSIG
     slope30_sig_v1: SIG = SIG.NOSIG
 
-    # kinetic_acceleration_sig_v2 (V1-T32, Strategy_9): SIDEWAYS = dead,
+    # kinetic_acceleration_sig_v2 (V1-T32; Strategy_9 removed in TASK 69): SIDEWAYS = dead,
     # CLOSE = stalled / decelerating tail; slopes of ima{kin_v2_period}
     base_slope_sig_v2: SIG = SIG.NOSIG
     kin_v2_data: DTYPE = field(default_factory=DTYPE)
 
     # peak_trough_sig (V1-T29/T31/T44/T46): output of SanSignals.pt_mode
-    # (default "candle" = peak_trough_sig_v2); read by Strategy_8.
+    # (default "candle" = peak_trough_sig_v2); read by Strategy_1 / 2 (TASK 69 numbering).
     # _alt = "swing" (or "structure" when pt_mode is "swing"), a logged shadow.
     peak_trough_sig: SIG = SIG.NOSIG
     peak_trough_sig_alt: SIG = SIG.NOSIG

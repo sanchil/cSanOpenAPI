@@ -14,7 +14,6 @@ from .signals import (
     kinetic_acceleration_sig,
     kinetic_acceleration_sig_v1,
     kinetic_acceleration_sig_v2,
-    peak_trough_sig,
     peak_trough_sig_v2,
     slope_distribution_sig,
 )
@@ -37,7 +36,6 @@ __all__ = [
     "kinetic_acceleration_sig",
     "kinetic_acceleration_sig_v1",
     "kinetic_acceleration_sig_v2",
-    "peak_trough_sig",
     "peak_trough_sig_v2",
     "body_vote",
     "slope_distribution_sig",

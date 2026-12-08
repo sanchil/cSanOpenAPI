@@ -8,9 +8,8 @@ Migrated from:
 
 Deviation (V1-T26/T27): SanSignals keeps per-(symbol, series) flat-regime
 state for kinetic_acceleration_sig_v1 hysteresis; MQ4 SanSignals is stateless.
-Not MQ4 (V1-T29/T31): peak_trough_sig — market structure from find_extrema
-peaks and troughs weighted equally (score = peak trend + trough trend), with
-a close-beyond-zone break override; computed in init_sig, read by Strategy_8.
+T_SIG.peak_trough_sig is the Strategy_1 / Strategy_2 signal, by pt_mode
+(TASK 69 removed the older "structure" (V1-T31) and "peaks" (V1-T29) modes):
 Not MQ4 (V1-T44): pt_mode="swing" — a per-symbol stateful swing-structure
 regime (capp.signals.swing.SwingStructure, ATR zigzag + break of
 structure), fed each closed bar once.
@@ -18,17 +17,18 @@ Not MQ4 (V1-T46, TASK 27): peak_trough_sig_v2 — weighted candle-body vote
 (capp.signals.body_vote): t-1's body top / bottom against t-2..t-6,
 exponential position weights, peaks and troughs must agree, gated by the
 ima14 slope sign. Always computed into T_SIG.peak_trough_sig_v2;
-pt_mode="candle" (default) makes it peak_trough_sig, read by Strategy_8.
+pt_mode="candle" (default) makes it peak_trough_sig, read by Strategy_1 / 2.
 Not MQ4 (V1-T32): kinetic_acceleration_sig_v2 — stateless, compares the
 5-bar tail slope with the 16 bars before it, on ima{kin_v2_period} (default
-120, faster than MQ4's ima240); read by Strategy_9.
+120, faster than MQ4's ima240); logged and read by the regime kinetic lens
+(Strategy_9, which traded it, was removed in TASK 69).
 Not MQ4 (V1-T34): slope_distribution_sig — shape of the 1-bar close-slope
 distribution (Kelly skew + median side, two-sided tail veto). Computed in
 init_sig; no strategy reads it yet.
 Ported in pips (V1-T60, TASK 35): close_on_profit_percentage_sig —
 SanSignals::closeOnProfitPercentageSIG profit-retention exit; stateless, the
 caller passes current and peak profit. Not part of init_sig / T_SIG (it needs
-position state); no strategy reads it yet.
+position state); read by ProfitRetentionSensor (Strategy_1).
   SanSignals::fastSlowSIG
   HSIG::fuseSIG
   HSIG::initSIG  (fast path: fsig* + base/slope30 kinetic + fused fastSIG)
@@ -45,7 +45,6 @@ from typing import Dict, Optional, Sequence, Tuple
 
 from csys.ctypes import DTYPE, IndData, SIG, T_SIG
 
-from capp.physics import find_extrema
 
 from .body_vote import (
     PT2_DECAY,
@@ -118,12 +117,9 @@ COLP_PERCENTAGE = 0.20     # new max loss > (1 + pct) × reference max loss → 
 COLP_ARM_PIPS = 10.0       # reference floor: losses below this are never judged
 COLP_MODES = ("swing", "step")
 
-# peak_trough_sig defaults (not MQ4; untuned starting points, V1-T29).
-PT_ORDER = 5               # find_extrema order (distinct values each side)
-PT_LOOKBACK = 240          # closed bars scanned for extrema
-PT_ZONE_ATR = 0.5          # peaks within this many ATRs are the same zone
-# "swing" (V1-T44) is stateful; "candle" (V1-T46) = peak_trough_sig_v2
-PT_MODES = ("peaks", "structure", "swing", "candle")
+# peak_trough_sig modes (not MQ4): "swing" (V1-T44) is stateful; "candle"
+# (V1-T46) = peak_trough_sig_v2. "structure" / "peaks" removed in TASK 69.
+PT_MODES = ("swing", "candle")
 PT2_TREND_MAS = (5, 14, 20, 30, 60, 120, 240, 500)
 
 
@@ -384,7 +380,7 @@ class SanSignals:
     ) -> SIG:
         """
         Kinetic acceleration v1 — intentional redesign of kineticAccelerationSIG
-        (TASKS.txt TASK 3/4; not MQ4 behavior, used by Strategy_7).
+        (TASKS.txt TASK 3/4; not MQ4 behavior; traded by Strategy_7, removed in TASK 69).
 
         Slopes are pips/bar (slope_val) and ``atr_pips`` is ATR in pips, so
         every threshold is in ATR per bar and means the same on every symbol.
@@ -456,7 +452,7 @@ class SanSignals:
     ) -> SIG:
         """
         Kinetic acceleration v2 — tail energy vs. history (TASKS.txt TASK 9;
-        not MQ4, used by Strategy_9). Stateless.
+        not MQ4; traded by Strategy_9, removed in TASK 69). Stateless.
 
         The slow slope over n_slow bars contains the fast one, so the history
         before the tail is old = (n_slow·s - n_fast·f) / (n_slow - n_fast),
@@ -665,91 +661,6 @@ class SanSignals:
     closeOnLossPercentageSIG = close_on_loss_percentage_sig
 
     @staticmethod
-    def extrema_trend(points: Sequence[Tuple[int, float]], zone: float) -> Optional[int]:
-        """Compare the last two extrema: +1 higher, -1 lower, 0 same zone
-        (|diff| <= zone), None if fewer than two."""
-        if len(points) < 2:
-            return None
-        diff = points[-1][1] - points[-2][1]
-        if abs(diff) <= zone:
-            return 0
-        return 1 if diff > 0.0 else -1
-
-    @staticmethod
-    def peak_trough_sig(
-        highs: Sequence[float],
-        lows: Optional[Sequence[float]] = None,
-        *,
-        zone: float,
-        order: int = PT_ORDER,
-        pip_size: Optional[float] = None,
-        mode: str = "structure",
-        close: Optional[float] = None,
-    ) -> SIG:
-        """
-        Peak/trough market-structure signal (not MQ4; V1-T29, reworked V1-T31).
-
-        Extrema come from capp.physics.find_extrema: peaks (maxima) on
-        ``highs``, troughs (minima) on ``lows``. A peak is a zone, not a
-        point: two extrema are "equal" when within ``zone`` (pips if
-        ``pip_size`` is given, else price units). Series are oldest → newest,
-        closed bars only.
-
-        Each side gets a trend from its last two extrema: +1 higher, -1
-        lower, 0 same zone. mode="structure" (default, TASKS.txt TASK 8)
-        weighs peaks and troughs equally, score = peaks + troughs:
-        - score > 0 → BUY:  HH+HL, flat peaks + HL (ascending triangle),
-                            HH + flat troughs
-        - score < 0 → SELL: LH+LL, LH + flat troughs (descending triangle),
-                            flat peaks + LL
-        - score = 0 → SIDEWAYS: both flat, or peaks and troughs opposite
-                      (expanding / contracting range)
-        - fewer than two peaks or two troughs → NOSIG
-        mode="peaks" (V1-T29 baseline): peaks only, +1 BUY / -1 SELL /
-        0 SIDEWAYS; ``lows`` not needed.
-
-        Break override (``close`` = last closed price): a close beyond the
-        latest peak zone (> peak + zone) sets peaks to +1, a close beyond the
-        latest trough zone (< trough - zone) sets troughs to -1. A new higher
-        peak / lower trough is then already forming, so the structure reacts
-        without waiting ``order`` bars for it to confirm. Example: HH+HL then
-        a close under the last trough → score 0 → SIDEWAYS.
-        """
-        if mode not in ("peaks", "structure"):
-            raise ValueError(
-                'mode must be "peaks" or "structure" ("swing" / "candle": init_sig)'
-            )
-        # Raw prices: find_extrema's pip output is relative to series[0],
-        # which differs between highs and lows; compare in price units.
-        z = zone * pip_size if pip_size else zone
-        brk = close is not None and close == close
-        maxima, _ = find_extrema(highs, order)
-        p = SanSignals.extrema_trend(maxima, z)
-        if p is not None and brk and close > maxima[-1][1] + z:
-            p = 1
-        if mode == "peaks":
-            if p is None:
-                return SIG.NOSIG
-            return SIG.BUY if p > 0 else (SIG.SELL if p < 0 else SIG.SIDEWAYS)
-
-        if lows is None:
-            raise ValueError('mode="structure" needs lows')
-        _, minima = find_extrema(lows, order)
-        t = SanSignals.extrema_trend(minima, z)
-        if t is not None and brk and close < minima[-1][1] - z:
-            t = -1
-        if p is None or t is None:
-            return SIG.NOSIG
-        score = p + t
-        if score > 0:
-            return SIG.BUY
-        if score < 0:
-            return SIG.SELL
-        return SIG.SIDEWAYS
-
-    peakTroughSIG = peak_trough_sig
-
-    @staticmethod
     def fuse_sig(a: SIG, b: SIG, weight_a: float = 1.0, weight_b: float = 1.0) -> SIG:
         """
         Weighted fusion — HSIG::fuseSIG.
@@ -874,7 +785,7 @@ class SanSignals:
             " Slope30",
         )
 
-        # --- v1 kinetic (Strategy_7): flat band in ATR units ---
+        # --- v1 kinetic (logged; Strategy_7 removed in TASK 69): flat band in ATR units ---
         try:
             atr_pips = mql_at(ind.atr, sh) / resolve_pip(pip, point)
         except (IndexError, TypeError, ValueError):
@@ -889,7 +800,7 @@ class SanSignals:
             close_acc=KIN_V1_CLOSE_ACC_SLOPE30, close_limit=KIN_V1_CLOSE_LIMIT_SLOPE30,
         )
 
-        # --- v2 kinetic (Strategy_9): tail vs. history on ima{kin_v2_period} ---
+        # --- v2 kinetic (logged, regime lens; Strategy_9 removed): tail vs. history on ima{kin_v2_period} ---
         t.kin_v2_data = slope_val(
             getattr(ind, f"ima{self.kin_v2_period}"), slope_denom=SLOPE_DENOM,
             slope_denom_wide=SLOPE_DENOM_WIDE, shift=sh, pip_size=pip, point=point,
@@ -917,10 +828,10 @@ class SanSignals:
         # --- peak_trough_sig_v2 (V1-T46): candle-body vote, always computed ---
         t.peak_trough_sig_v2, t.pt2_data = self._pt2(ind, sh)
 
-        # --- peak/trough for Strategy_8 per pt_mode (+ the alt shadow) ---
+        # --- peak/trough for Strategy_1 / 2 per pt_mode (+ the alt shadow) ---
         t.peak_trough_mode = self.pt_mode
         t.peak_trough_sig = self._peak_trough(ind, sh, atr_pips, resolve_pip(pip, point))
-        alt = "structure" if self.pt_mode == "swing" else "swing"
+        alt = "candle" if self.pt_mode == "swing" else "swing"
         t.peak_trough_sig_alt = self._peak_trough(
             ind, sh, atr_pips, resolve_pip(pip, point), mode=alt
         )
@@ -982,27 +893,14 @@ class SanSignals:
     def _peak_trough(
         self, ind: IndData, shift: int, atr_pips: float, pip: float, mode: Optional[str] = None
     ) -> SIG:
-        """peak_trough_sig on the last PT_LOOKBACK closed bars of high/low
-        (``mode`` defaults to self.pt_mode; "swing" → _swing_regime)."""
+        """peak_trough_sig for ``mode`` (default self.pt_mode): "swing" →
+        the swing regime, "candle" → peak_trough_sig_v2. ``atr_pips`` / ``pip``
+        are unused since TASK 69 (kept for the call signature)."""
+        _ = atr_pips, pip
         mode = mode or self.pt_mode
         if mode == "swing":
             return self._swing_regime(ind, shift)
-        if mode == "candle":
-            return self._pt2(ind, shift)[0]
-        if atr_pips != atr_pips or atr_pips <= 0.0:
-            return SIG.NOSIG
-        n = len(ind.high)
-        end = n - max(shift, 0)
-        start = max(end - PT_LOOKBACK, 0)
-        if end <= start or len(ind.low) != n:
-            return SIG.NOSIG
-        highs = list(islice(ind.high, start, end))
-        lows = list(islice(ind.low, start, end)) if mode == "structure" else None
-        close = ind.close[end - 1] if len(ind.close) == n else None
-        return self.peak_trough_sig(
-            highs, lows, zone=PT_ZONE_ATR * atr_pips, pip_size=pip, mode=mode,
-            close=close,
-        )
+        return self._pt2(ind, shift)[0]
 
     @staticmethod
     def peak_trough_sig_v2(
@@ -1128,14 +1026,6 @@ def slope_distribution_sig(shape: DTYPE, **kwargs: float) -> SIG:
 
 def fuse_sig(a: SIG, b: SIG, weight_a: float = 1.0, weight_b: float = 1.0) -> SIG:
     return SanSignals.fuse_sig(a, b, weight_a, weight_b)
-
-
-def peak_trough_sig(
-    highs: Sequence[float],
-    lows: Optional[Sequence[float]] = None,
-    **kwargs,
-) -> SIG:
-    return SanSignals.peak_trough_sig(highs, lows, **kwargs)
 
 
 def peak_trough_sig_v2(

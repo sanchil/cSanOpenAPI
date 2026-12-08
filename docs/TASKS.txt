@@ -1508,6 +1508,14 @@ about the lower layers.
 
 Review, evaluate and highlight the points on architecure and record them for later implementation  
 
+TASK 69: 
+
+Code Clean up.
+
+Remove unused legacy code.
+Remove redundant strategies and renumber the strategies.
+Rename the profiles to drop the strategy part from its nomenclature 
+
 
 
 

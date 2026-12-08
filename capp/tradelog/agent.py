@@ -81,7 +81,7 @@ class TradeLogConfig:
     rotation: Rotation = "day"             # day | hour | week | seconds
     utc: bool = True                       # period boundaries in UTC (else local)
     console: bool = True                   # echo log lines to stdout
-    compare_strategies: Tuple[int, ...] = (7, 8, 9)
+    compare_strategies: Tuple[int, ...] = (2,)   # Strategy_2 candle (TASK 69: 7 / 9 removed)
     compare_signals: Tuple[str, ...] = (
         "peak_trough_sig", "peak_trough_sig_alt", "slope_dist_sig", "base_slope_sig_v2",
         "market_regime",
@@ -361,7 +361,7 @@ class TradeLogAgent:
         self, strategies: Any, t_sig: T_SIG, active: int, trade_sig: SIG, avg_pnl: float, sid: int
     ) -> Dict[str, SIG]:
         """Active strategy output plus compared strategies and T_SIG signals.
-        The active strategy is not re-run (Strategy_6 keeps sticky state)."""
+        The active strategy is not re-run (Strategy_3 keeps sticky state)."""
         out: Dict[str, SIG] = {f"Strategy_{active}": trade_sig}
         for n in self.config.compare_strategies:
             if n == active or strategies is None:

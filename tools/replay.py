@@ -16,7 +16,7 @@ Replay per bar k, mirroring the live cycle (CTraderApp._apply_live_trendbar):
   - bar k is appended as the forming bar with O=H=L=C=open[k] (live sees
     only its first update), compute_indicators runs once, and init_sig runs
     with shift=1 (bar k-1 closed). One SanSignals per pt_mode.
-  - each variant runs its strategy (own avg-PnL input for Strategy_6/7), then
+  - each variant runs its strategy (own avg-PnL input for Strategy_3, MQ4), then
     ProfitTrail on bar k-1 when enabled, then the OrderExecutor policy at
     open[k]: flat + BUY/SELL opens, same side holds, opposite or CLOSE closes
     (no reversal in the same cycle, no SL/TP).
@@ -36,8 +36,9 @@ firewall and trail, exactly as the live bot runs it. Default: all profiles
 them. Bar CSVs carry no spread, so firewall spread stages see
 "spread_unknown". --tod-seed-days N starts trading N days later and seeds
 TodRVOL from the skipped bars (as live seeds 7 days; V1-T56 volume stage).
-Former variant names → profiles: "S8 candle" = s8_candle, "S8 candle opp" =
-s8_candle_opp, "S8 candle fw:trend+alive" = s8_candle_fw_trend_alive, …
+Former variant names → profiles: "S8 candle" = candle, "S8 candle opp" =
+candle_opp, "S8 candle fw:trend+alive" = candle_fw_trend_alive, … (TASK 69
+dropped the s8_ / s10_ prefixes; old names still resolve, e.g. s10_guard).
 (docs/design_v1.txt V1-T57).
 """
 
@@ -59,7 +60,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from capp.signals.regime import (DEFAULT_POLICY, POLICIES, REG_ER_OFF, REG_ER_ON,  # noqa: E402
                                  REG_TREND_EMA, REG_TREND_MIN, REG_TREND_SPAN)
 from capp.signals import SanSignals  # noqa: E402
-from capp.strategies import CStrategies, PROFILES, ProfitTrail, StrategyProfile  # noqa: E402
+from capp.strategies import CStrategies, PROFILE_ALIASES, PROFILES, ProfitTrail, StrategyProfile  # noqa: E402
+from capp.strategies import get_profile  # noqa: E402
 from capp.strategies.profiles import REPLAY_PROFILES  # noqa: E402
 from csys.cindicators.snapshot import compute_indicators  # noqa: E402
 from csys.ctypes import SIG, IndData  # noqa: E402
@@ -214,7 +216,11 @@ class Variant:
 
 
 def default_variants(names=REPLAY_PROFILES) -> List[Variant]:
-    return [Variant(n, PROFILES[n]) for n in names]
+    out = []
+    for n in names:
+        p = get_profile(n)          # old names map to the new ones (TASK 69)
+        out.append(Variant(p.name, p))
+    return out
 
 
 def _make_ind(capacity: int, pip: float, digits: int, symbol_id: int,
@@ -388,7 +394,7 @@ def main() -> None:
                     help="efficiency-lens choppy hysteresis for the regime panel (V1-T54)")
     ap.add_argument("--regime-policy", default=DEFAULT_POLICY, choices=tuple(POLICIES),
                     help="consensus policy for the rg:consensus variants (V1-T54)")
-    ap.add_argument("--profiles", nargs="+", metavar="NAME", choices=tuple(PROFILES),
+    ap.add_argument("--profiles", nargs="+", metavar="NAME", choices=tuple(PROFILES) + tuple(PROFILE_ALIASES),
                     default=list(REPLAY_PROFILES), help="strategy profiles to replay (V1-T57; default: all)")
     ap.add_argument("--list-profiles", action="store_true", help="print the strategy profiles and exit")
     ap.add_argument("--trend-min", type=float, default=REG_TREND_MIN,

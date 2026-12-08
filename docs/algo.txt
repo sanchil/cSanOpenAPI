@@ -19,7 +19,7 @@ Sections
  10. EXIT 9 failure checks: touch / close / armed   replay only (not built)          TASK 53
  11. Where they stand (replay summary)
  12. Signal structure: SIGNAL + GUARD_WINDOW (sensors) + COOLING   recommended            TASK 55 / 57
- 13. Strategy profiles: list and behaviour (2026-12-07, v0.5-sensors)                    V1-T57 … T74
+ 13. Strategy profiles: list and behaviour (2026-12-07, v0.5-sensors; names TASK 69)                    V1-T57 … T74
  14. Sensor models and input parameters; tunable parameters and the armed question;
      StdDev CP / OP and the body-balance sensor                                          TASK 65 / 66
  15. Successful sensors and profiles (windows, sensors, results by timeframe)          TASK 67
@@ -778,76 +778,81 @@ Execution policy (all strategies)
 13. STRATEGY PROFILES: LIST AND BEHAVIOUR (2026-12-07, tag v0.5-sensors)
 ------------------------------------------------------------------------
 
-    42 profiles in capp/strategies/profiles.py. Plain `python main.py` runs s10_guard; choose another
+    Names (TASK 69, 2026-12-08): strategies renumbered 1 guard (was 10), 2 candle (was 8), 3 MQ4
+    (was 6); profiles dropped the strategy prefix (s10_<x> → <x>, s8_<x> → <x>, s6 → mq4). Old names
+    still work. Sections 1–12 keep the old names (s10_guard = guard, s8_candle = candle,
+    Strategy_10 = Strategy_1, Strategy_8 = Strategy_2, Strategy_6 = Strategy_3); parameter names
+    there are the old s10_* / s8_* ones (s10_touch_k = touch_k, …; design_v1 V1-T84 rev 2).
+
+    36 profiles in capp/strategies/profiles.py (TASK 69). Plain `python main.py` runs guard; choose another
     with --profile <name> (or CTRADER_PROFILE); `python main.py --list-profiles` prints them.
     Unless noted: entry = candle vote (peak_trough_sig_v2: last candle's body vs the 5 before it,
     IMA14 slope gate), 0.6 entry gate, one position, no stop-loss, firewall off.
     Figures: "M1 year" = 2025-12-05 … 2026-12-04, net USD mtm; "16 days" = 2026-10-05 … 10-21 M1.
     "—" = no replay figure recorded here.
 
-    13.1 Strategy_10: profit-guard family (current work)
+    13.1 Strategy_1: profit-guard family (current work)
       Exit: retention (arms at ≈ +2.78 p, keeps 95 % of the peak; ProfitRetentionSensor); once the peak
       reaches +5 p the candle CLOSE / SIDEWAYS / opposite also close. No loss close unless a sensor adds one.
 
       profile            behaviour                                                        M1 year
-      s10_guard          as above (DEFAULT, live)                                         +893, 468 trades, worst −64 p
-      s10_touch          + touch guard: CLOSE if no candle high / low 0.1 ATR its way      +826
+      guard              as above (DEFAULT, live)                                         +893, 468 trades, worst −64 p
+      touch              + touch guard: CLOSE if no candle high / low 0.1 ATR its way      +826
                            within 20 candles (TouchSensor in a GuardWindow)
-      s10_touch_bayes    + touch guard where a candle-body posterior >= 0.7 also passes    +846
-      s10_touch_logit    + touch guard where sigmoid(Σ w·logit(candle P)) >= 0.7 also     +894
+      touch_bayes        + touch guard where a candle-body posterior >= 0.7 also passes    +846
+      touch_logit        + touch guard where sigmoid(Σ w·logit(candle P)) >= 0.7 also     +894
                            passes; w = min(1, 30 / TF min) = 1.0 on M1 (V1-T75)
-      s10_loss           + loss sensor: CLOSE when the loss passes 1.3 × the previous      +157, worst −628 p
+      loss               + loss sensor: CLOSE when the loss passes 1.3 × the previous      +157, worst −628 p
                            bar's max loss, floor 20 p (LossDeepeningSensor, step)
-      s10_guard3         candle exits join after a 3 p peak instead of 5 p                 —
-      s10_guard10        the same after a 10 p peak                                        —
-      s10_guard_fm       + entry gate: BUY only if IMA5 > IMA14, SELL only if IMA5 < IMA14  —
+      guard3             candle exits join after a 3 p peak instead of 5 p                 —
+      guard10            the same after a 10 p peak                                        —
+      guard_fm           + entry gate: BUY only if IMA5 > IMA14, SELL only if IMA5 < IMA14  —
       Opt-in sensors (touch, touch_bayes, touch_logit, loss) are loss closes: insurance against stuck trades. On M1
-      this year they cost 50–740 USD against s10_guard (no stuck M1 trade); on M5–H1 the touch guards
+      this year they cost 50–740 USD against guard (no stuck M1 trade); on M5–H1 the touch guards
       cut stuck trades of −420 … −800 p to −65 … −136 p (section 10, docs/task56_sensor_window_review.md).
 
-    13.2 Strategy_8: candle vote, exit on the vote (former default and variants)
+    13.2 Strategy_2: candle vote, exit on the vote (former default and variants)
       Exit: any candle-vote CLOSE / SIDEWAYS / opposite from the first bar → fast, high churn.
 
       profile                 behaviour                                                  16 days
-      s8_candle               former default (until 2026-12-07)                          1406 trades, −1145
-      s8_candle_raw           no 0.6 entry gate                                          1820, −1491
-      s8_candle_opp           ignore CLOSE; exit on an opposite signal only              515, −370
-      s8_candle_opp_raw       opp, no entry gate                                         —
-      s8_candle_opp_trail     opp + ATR trailing profit lock (arm 3 ATR, give back 2)     —
-      s8_candle_opp_trail63   the same with 6 / 3 ATR                                    —
-      s8_candle_sloping       CLOSE only while |IMA30 slope| > 0.1 p/bar (hold sideways)  1028, −765
+      candle                  former default (until 2026-12-07)                          1406 trades, −1145
+      candle_raw              no 0.6 entry gate                                          1820, −1491
+      candle_opp              ignore CLOSE; exit on an opposite signal only              515, −370
+      candle_opp_raw          opp, no entry gate                                         —
+      candle_opp_trail        opp + ATR trailing profit lock (arm 3 ATR, give back 2)     —
+      candle_opp_trail63      the same with 6 / 3 ATR                                    —
+      candle_sloping          CLOSE only while |IMA30 slope| > 0.1 p/bar (hold sideways)  1028, −765
 
       Regime entry gate (blocks entries against the regime panel, V1-T54):
-      s8_candle_rg_consensus  consensus        s8_candle_rg_structure   structure lens
-      s8_candle_rg_struct_eff structure + efficiency lenses
-      s8_candle_opp_rg_consensus  opp exit + consensus
+      candle_rg_consensus     consensus           candle_rg_structure   structure lens
+      candle_rg_struct_eff    structure + efficiency lenses
+      candle_opp_rg_consensus     opp exit + consensus
 
       Market firewall (parked; blocks entries only, never closes; V1-T55 / T56):
       profile                        blocks entries when
-      s8_candle_fw_regime            dead or whipsaw (plus wide spread)
-      s8_candle_fw_whipsaw           whipsaw
-      s8_candle_fw_dead              dead
-      s8_candle_fw_trend             no trend (|EMA15 slope| <= 0.1 p/bar)
-      s8_candle_fw_trend_alive       flat, dead or whipsaw
-      s8_candle_fw_volume            tick activity quiet for the hour
-      s8_candle_fw_regime_vol        dead, whipsaw or quiet
-      s8_candle_fw_trend_alive_vol   flat, dead, whipsaw or quiet (best firewall replay)
-      s8_candle_opp_fw_regime        opp exit + dead or whipsaw
-      s8_candle_opp_fw_regime_vol    opp exit + dead, whipsaw or quiet
-      s8_candle_opp_fw_trend         opp exit + no trend
-      s8_candle_opp_fw_trend_alive   opp exit + trend_alive
-      s8_candle_fwclose              firewall dead | whipsaw on entries; CLOSE acted on only on NOTRADE
-      s8_candle_fwclose_vol          the same + quiet
+      candle_fw_regime               dead or whipsaw (plus wide spread)
+      candle_fw_whipsaw              whipsaw
+      candle_fw_dead                 dead
+      candle_fw_trend                no trend (|EMA15 slope| <= 0.1 p/bar)
+      candle_fw_trend_alive          flat, dead or whipsaw
+      candle_fw_volume               tick activity quiet for the hour
+      candle_fw_regime_vol           dead, whipsaw or quiet
+      candle_fw_trend_alive_vol      flat, dead, whipsaw or quiet (best firewall replay)
+      candle_opp_fw_regime           opp exit + dead or whipsaw
+      candle_opp_fw_regime_vol       opp exit + dead, whipsaw or quiet
+      candle_opp_fw_trend            opp exit + no trend
+      candle_opp_fw_trend_alive      opp exit + trend_alive
+      candle_fwclose                 firewall dead | whipsaw on entries; CLOSE acted on only on NOTRADE
+      candle_fwclose_vol             the same + quiet
 
-    13.3 Strategy_8 with older signal modes (not the candle vote)
-      s8_swing            swing structure: zigzag 8 × slow ATR, break of structure (16 days: 28 trades, +46)
-      s8_swing_trail      swing + ATR trailing profit lock
-      s8_peaks            local peaks / troughs           s8_peaks_trail       peaks + trail
-      s8_structure        older structure mode            s8_structure_trail   structure + trail
+    13.3 Strategy_2 on the swing signal mode
+      swing                  swing structure: zigzag 8 × slow ATR, break of structure (16 days: 28 trades, +46)
+      swing_trail            swing + ATR trailing profit lock
+      (s8_peaks*, s8_structure* removed in TASK 69)
 
-    13.4 Legacy
-      s7                  Strategy_7, kinetic v1 (slope deceleration)
-      s6                  Strategy_6, MQ4 parity baseline (sticky HSIG, profit close at 2.0)
+    13.4 MQ4 baseline
+      mq4                 Strategy_3 (was Strategy_3, profile s6), MQ4 parity baseline (sticky HSIG,
+                          profit close at 2.0). s7 (Strategy_7, kinetic v1) removed in TASK 69.
 
 
 14. SENSOR MODELS AND INPUT PARAMETERS (TASK 65, 2026-12-07; code as of v0.6-touch-logit)
@@ -875,7 +880,7 @@ Execution policy (all strategies)
                best = max over candles of d · (H or L − entry) / pip      (H for BUY, L for SELL)
                PASS when best ≥ T.   value = best / T  (1 = touched)
       Params:  k          ATR multiple                        s10_touch*: 0.1 (M1)
-               fallback   pips when ATR is missing             1.0 (S10_TOUCH_FALLBACK_PIPS)
+               fallback   pips when ATR is missing             1.0 (TOUCH_FALLBACK_PIPS)
                N          window length in candles (GuardWindow, not the sensor)   20 (M1)
       Never FAILs by itself; the window's clock does (14.6).
 
@@ -921,7 +926,7 @@ Execution policy (all strategies)
                Σ logit(p') ≥ logit(hi) / w = 0.85 / w   (hi 0.7)
       Params:  w      evidence weight per candle               min(1, 30 / TF min): 1.0 on M1 (s10_touch_logit)
                bias   starting log-odds (0 = prior 0.5)         0
-               hi     pass level                                0.7 (S10_TOUCH_LOGIT_HI)
+               hi     pass level                                0.7 (LOGIT_HI)
                lo     fail level (None = never fails)           None
                clip   caps one candle's evidence                0.95 → max step 2.94 · w
                method candle probability (14.2)                 heuristic
@@ -988,13 +993,13 @@ Execution policy (all strategies)
         hi, lo   pass / fail probability levels (Bayes, Logit)  hi 0.7, lo None
         k        touch size as an ATR multiple                  M1 0.1 (already ATR-scaled)
         pips     the fixed-pip levels: touch fallback 1 p, retention close_pips 2.2 → arm 2.78 p,
-                 s10_guard_pips 5 p (+5 p peak_trough hand-over), loss arm 20 p
+                 guard_pips 5 p (+5 p peak_trough hand-over), loss arm 20 p
         w        logit weight, w = min(1, c / TF), c = 30 today and tunable
 
       Other cheap knobs already in the code (no extra compute; listed by expected value):
         1. arm point in ATR instead of pips: close_pips (and so arm = 1.2 · close_pips / 0.95)
            as a multiple of ATR. Closes the open gap between the touch and the arm (§12 a2).
-        2. s10_guard_pips (5 p) in ATR: the point where the peak_trough exits join.
+        2. guard_pips (5 p) in ATR: the point where the peak_trough exits join.
         3. pct of the profit sensor (5 % give-back): wider on noisy timeframes.
         4. touch on wick vs touch on close (a switch, §10): closes are far stricter (see 14.11).
         5. κ (Bayes step bound) and clip (Logit step cap, 0.95): the size of one candle's push.
@@ -1121,9 +1126,9 @@ Execution policy (all strategies)
     Left out (failed): loss deepening, probability sensors alone, body balance, close / armed.
 
     Successful profiles                windows  sensors  guard window
-      s10_guard (live default)         1        1        — (profit window only)
-      s10_touch                        2        2        Touch, N 20
-      s10_touch_logit                  2        3        AnyOf(Touch, Logit), N 20
-      s10_touch_bayes                  2        3        AnyOf(Touch, Bayes), N 20
-    Best: M1 s10_guard ≈ s10_touch_logit (+893 / +894); M5–H1 s10_touch_logit (+947, +679, +1026,
-    +890 vs s10_guard +657, +160, −383, +218). The guard window is a loss close: opt-in only.
+      guard (live default)         1        1        — (profit window only)
+      touch                        2        2        Touch, N 20
+      touch_logit                  2        3        AnyOf(Touch, Logit), N 20
+      touch_bayes                  2        3        AnyOf(Touch, Bayes), N 20
+    Best: M1 guard ≈ touch_logit (+893 / +894); M5–H1 touch_logit (+947, +679, +1026,
+    +890 vs guard +657, +160, −383, +218). The guard window is a loss close: opt-in only.
