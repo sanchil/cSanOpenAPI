@@ -92,6 +92,7 @@ Review and roadmap: `docs/task68_architecture_review.md` and `docs/design_v1.txt
 │   ├── task53_quick_exit_review.md        # TASK 53: EXIT 9 quick exit if the trade never moves its way in N bars / minutes + cooling; one-year replay: loses on M1 (live); touch ≈1–1.5 p within 1–4 h beats base on M5 (up to +1372 vs +657) and M15; review only
 │   ├── task56_sensor_window_review.md     # TASK 56: touch sensor size (1/1.5/3/5 p) × guard window (4–20 candles) on M5/M15/M30/H1, one year; size ≈ 0.2–0.3 ATR matters most, window secondary; replay only
 │   ├── task68_architecture_review.md     # TASK 68: architecture review: duplicates, per-bar recomputation (indicators 88 % of bar cost), layers L0–L6, Signal class per file, StateStore; roadmap V1-T77..T83 (planned)
+│   ├── task70_kinetic_guard_review.md     # TASK 70: kinetic v2 (IMA60 / IMA120) instead of peak_trough in guard / touch_logit, M5–H4, one year: candle better on M5–H1; kv60 best on H4 (+745..+851, stable across start dates); exit swap irrelevant (retention closes ~all)
 │   ├── metrics_math_review.md             # TASK 32: MQ4 metrics / math → Python table (ported, import, library, drop), MQ4 defects
 │   ├── inputs/                            # task inputs, all git-ignored (own .gitignore): screenshots, TASK 27 draft,
 │   │                                      #   statement.html, resumes
