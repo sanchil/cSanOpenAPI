@@ -9,7 +9,7 @@ Precedence when docs disagree: code > design_v1.txt > AGENTS.md > design.txt.
 
 This document is the project blueprint. Together with ../CLAUDE.md it must
 stay sufficient to bring the whole app back online from scratch and to rebuild
-any module from its contract (sections 1.1–1.13).
+any module from its contract (sections 1.1–1.14).
 
 It is derived from the current codebase (capp/, csys/), design.txt TASK
 1–11, ctraderapp_flow.txt, and comparison to the MQ4 / cBot references.
@@ -597,6 +597,118 @@ Out of scope (unless a task explicitly reopens them):
   run" (tested pins: deploy/requirements.docker.txt).
   No test suite or linter; verify pure functions with python -c on small
   series and order logic with OrderExecutor(..., dry_run=True).
+
+1.14 Sensors: the successful ones and the profiles that use them (TASK 67)
+--------------------------------------------------------------------------
+
+  Status 2026-12-08, code as of v0.6-touch-logit (capp/sensors, Strategy_10).
+  Frame: SIGNAL + GUARD_WINDOW(sensors) + COOLING (docs/algo.txt §12). Full
+  model of every sensor, including the failed ones: docs/algo.txt §14.
+  Notation: d = +1 BUY / −1 SELL; entry = fill price; all distances in pips;
+  ATR = ATR(21) of the first in-trade candle in pips; TF = timeframe minutes.
+  "Successful" = beats or equals s10_guard on at least one timeframe in the
+  one-year replay (USDJPY 2025-12 … 2026-12, net of costs, mtm).
+
+  S1 ProfitRetentionSensor (profit side; live in s10_guard; MQ4
+     closeOnProfitPercentageSIG)
+     Model: peak-retention rule on closes.
+       curr = d · (C − entry) / pip;   peak = max curr
+       threshold = (1 − pct) · (peak − allowance)
+       armed when threshold > 0 and threshold > arm_factor · close_pips
+       armed and curr < threshold → CLOSE (take the profit)
+       arm point = arm_factor · close_pips / (1 − pct) = 1.2 · 2.2 / 0.95 ≈ 2.78 p
+     Variables: pct 0.05 (keeps 95 % of the peak), close_pips 2.2,
+       arm_factor 1.2, allowance 0; input: candle closes only.
+     Window: variable, price-driven (from the arm point to a 5 % pullback;
+       stretches with every new peak). Runs from entry; no FAIL.
+     Not TF-scaled (pips). Candidate: arm point in ATR (V1-T76).
+
+  S2 TouchSensor in a GuardWindow (loss side; opt-in s10_touch*)
+     Model: scaled excursion threshold.
+       T = k · ATR   (fallback 1 p when ATR is unknown)
+       best = max over window candles of d · (H or L − entry) / pip
+       PASS when best ≥ T (the trade lives on, the window closes)
+       GuardWindow: no PASS within N candles → FAIL → CLOSE (a loss close)
+     Variables: k (ATR multiple), N (window candles); input: candle highs /
+       lows, ATR. TF-scaled through ATR.
+     Values by TF (TASK 56 / 63): M1 0.1 / 20, M5 0.1 / 16, M15 0.1 / 6,
+       M30 and H1 0.25 / 16. Rule tying them: strictness s = k / √N in
+       0.04 – 0.07; same strictness with a new k: N_new = N_old · (k_new/k_old)².
+     Result: beats s10_guard on M5–H1 (it cuts the stuck trades), slightly
+       below it on M1 (no stuck M1 trade this year).
+
+  S3 LogitSensor, OR-ed with touch in the same window (loss side, pass only;
+     opt-in s10_touch_logit)
+     Model: evidence sum in log-odds (naive-Bayes / logistic form).
+       candle p (heuristic, ≈ Chaikin CLV): p_raw = 0.5 + 0.5 · s, s from
+         body vs tails ((C − O)/R when the body ratio > 0.3, else
+         (lower tail − upper tail)/R); shrunk to 0.5 for small / quiet
+         candles: p = 0.5 + (p_raw − 0.5) · min(1, R/ATR) · min(1, V/V_ref)
+       p_side = p (BUY) or 1 − p (SELL), clipped to [0.05, 0.95]
+       score += w · ln(p_side / (1 − p_side))
+       value = sigmoid(bias + score);  PASS when value ≥ hi
+       (with bias 0: PASS when Σ logit(p_side) ≥ logit(hi) / w = 0.85 / w)
+     Variables: w = min(1, c / TF) with c = 30 (1.0 on M1–M30, 0.5 on H1,
+       0.125 on H4); hi 0.7; bias 0; clip 0.95; lo None (never FAILs);
+       candle-p inputs: O H L C, tick volume V, ATR, V_ref (mean volume of
+       the 60 candles before entry), body / tail limit 0.3.
+     Used only as touch | logit (AnyOf): alone it loses on every TF.
+     Result: = s10_guard on M1 (+894 vs +893), best on M5 (+947) and M30
+       (+1026); on H1 needs w 0.5 (higher w passes the stuck trades).
+
+  S4 BayesSensor, OR-ed with touch (loss side, pass only; opt-in
+     s10_touch_bayes) — successful but superseded by S3
+     Model: sequential Bayes update on the same candle p.
+       P(e|H) = 0.5 + κ (p_side − 0.5);  P(e|¬H) = 0.5 − κ (p_side − 0.5)
+       posterior = P(e|H) · prior / (P(e|H) · prior + P(e|¬H) · (1 − prior))
+       (log-odds step ln((0.5 + κ(p − ½)) / (0.5 − κ(p − ½))) ≤ ln 3 at κ 0.5)
+       PASS when posterior ≥ hi
+     Variables: κ 0.5, hi 0.7, prior 0.5, lo None, time decay off; candle-p
+       inputs as S3.
+     Result: touch | bayes ≥ touch on every TF (+846 M1, +956 M30, +875 H1)
+       but ≤ touch | logit everywhere; Bayes κ 0.5 ≈ Logit w 0.5.
+     touch | bayes | logit (harness logs/scratch/t66.py, w from the formula;
+       no profile; the code builds AnyOf(Touch, Bayes, Logit) when
+       s10_touch_logit_w and s10_touch_bayes_hi are both set): = touch | logit
+       on M1–H1 (+894 / +947 / +679 / +1026 / +890; with w ≥ 0.5 the logit
+       passes every trade Bayes would); H4 +834 vs +831 (w 0.125, Bayes does
+       the passing; one failure close fewer, = touch | bayes). Not worth a
+       profile.
+
+  Combiners: GuardWindow(sensor, N) adds the clock (FAIL after N candles);
+    AnyOf passes on any child's PASS and fails when all fail.
+
+  Left out (failed in replay): LossDeepeningSensor (s10_loss, M1 +157 vs +893,
+    worst −628 p); every probability sensor alone (Bayes, Logit, body balance);
+    the close and armed checks (TASK 53); body balance OR touch (= touch,
+    algo §14.13); AllOf (unused).
+
+  Successful profiles: windows and sensors
+    Every Strategy_10 profile: entry = candle vote (peak_trough_sig_v2, gate
+    0.6); after a +5 p peak the candle CLOSE / SIDEWAYS / opposite also close
+    (a signal exit, not a sensor). Windows run in parallel from entry; each bar
+    the first to fire closes: profit CLOSE → +5 p signal exit → guard FAIL.
+
+    profile           windows  sensors  window 1: profit (variable)   window 2: guard (fixed N)
+    s10_guard (live)  1        1        S1                            —
+    s10_touch         2        2        S1                            S2 Touch(k 0.1), N 20
+    s10_touch_logit   2        3        S1                            AnyOf(S2 Touch, S3 Logit w auto), N 20
+    s10_touch_bayes   2        3        S1                            AnyOf(S2 Touch, S4 Bayes κ 0.5), N 20
+    (s10_guard3 / s10_guard10 = s10_guard in replay: guard length has no
+    effect at 95 % retention. Left out: s10_loss (3 windows incl. a loss
+    sensor; loses), s10_guard_fm (60-day replay loses).)
+
+    One year, net USD mtm (M1 values are the profiles as defined; other TFs
+    use the k / N above and w from the formula):
+      profile           M1      M5      M15     M30      H1
+      s10_guard         +893    +657    +160    −383     +218
+      s10_touch         +826    +837    +679    +951     +755
+      s10_touch_bayes   +846    +837    +679    +956     +875
+      s10_touch_logit   +894    +947    +679    +1026    +890
+    Best per TF: M1 s10_guard ≈ s10_touch_logit; M5, M30 s10_touch_logit;
+    M15 any touch profile; H1 s10_touch_logit (w 0.5). The touch window is a
+    loss close: opt-in only (no-SL policy, user decision). Profiles fix k / N
+    for M1; other timeframes need a profile per TF (V1-T76).
 
 
 ================================================================================
@@ -1366,7 +1478,7 @@ Critical path for safe extension of strategies:
   - Touches only the layer that owns the concern (csys vs capp).
   - Preserves once-per-cycle and single-trade invariants unless redesign task.
   - Updates AGENTS.md and this task's Status line when complete.
-  - Keeps sections 1.1–1.13 (and ../CLAUDE.md for setup / run) true: any change to entry points, defaults,
+  - Keeps sections 1.1–1.14 (and ../CLAUDE.md for setup / run) true: any change to entry points, defaults,
     dependencies, .env keys, indicator params, signal/strategy logic,
     execution policy or startup order updates the matching subsection
     (and gaps G* / status board) in the same change.

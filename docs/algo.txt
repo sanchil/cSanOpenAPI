@@ -22,6 +22,7 @@ Sections
  13. Strategy profiles: list and behaviour (2026-12-07, v0.5-sensors)                    V1-T57 … T74
  14. Sensor models and input parameters; tunable parameters and the armed question;
      StdDev CP / OP and the body-balance sensor                                          TASK 65 / 66
+ 15. Successful sensors and profiles (windows, sensors, results by timeframe)          TASK 67
 
 
 0. CONVENTIONS
@@ -1103,3 +1104,26 @@ Execution policy (all strategies)
           wicked 0.1–0.25 ATR its way), except M30 bal 0.7: 3 rescued trades that lost (−50 USD).
         - The StdDev expansion condition (CP / OP > 1) is the worst variant everywhere.
       Verdict: no gain; body balance repeats what touch and the open profit already see. Not built.
+
+
+15. SUCCESSFUL SENSORS AND PROFILES (TASK 67, 2026-12-08)
+---------------------------------------------------------
+
+    The full summary (math model and variables of each successful sensor, the profiles with their
+    windows and sensors, one-year results by timeframe) is in docs/design_v1.txt §1.14. Each
+    sensor's model in detail: section 14. In short:
+
+    Successful sensors                          model                              variables
+      S1 profit retention (live)                keep 95 % of the peak once armed   pct, close_pips, arm_factor
+      S2 touch in a guard window                k · ATR excursion within N candles k, N (s = k/√N)
+      S3 logit, OR-ed with touch                Σ w · logit(candle p) ≥ 0.85 / w   w = min(1, 30/TF), hi, clip
+      S4 bayes, OR-ed with touch (superseded)   Bayes update, step ≤ ln 3 (κ 0.5)  κ, hi, prior
+    Left out (failed): loss deepening, probability sensors alone, body balance, close / armed.
+
+    Successful profiles                windows  sensors  guard window
+      s10_guard (live default)         1        1        — (profit window only)
+      s10_touch                        2        2        Touch, N 20
+      s10_touch_logit                  2        3        AnyOf(Touch, Logit), N 20
+      s10_touch_bayes                  2        3        AnyOf(Touch, Bayes), N 20
+    Best: M1 s10_guard ≈ s10_touch_logit (+893 / +894); M5–H1 s10_touch_logit (+947, +679, +1026,
+    +890 vs s10_guard +657, +160, −383, +218). The guard window is a loss close: opt-in only.
