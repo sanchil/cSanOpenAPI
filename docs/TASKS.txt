@@ -1411,6 +1411,27 @@ Closing a GUARD_WINDOW renders all the sensors inactive.
 This is the current understanding. Please validate it, correct it or update it.
 Update docs/algo.txt CLAUDE.md.
 
+TASK 65:
+
+Identify the heuristic or mathematical model powering each sensor.
+
+What are the input parameters to each sensor 
+touch(k,N)
+k= multpile for atr, pips and N= number of candles in guard window
+bayesian
+logits(W)
+
+Please list of out model and variable powering each model, also make sure that these are noted in algorithms.
+
+Once the params its relationships are known are know, we can tune each input params to the time frame and Develop
+a time frame based relationship for each param as a separate task.
+
+For this task only understand the input params and the model used for each sensor.
+
+
+
+
+
 
 
 

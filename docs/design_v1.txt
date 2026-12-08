@@ -661,6 +661,7 @@ Out of scope (unless a task explicitly reopens them):
   V1-T60 BUILT       closeOnProfitPercentageSIG (TASK 35): SanSignals.close_on_profit_percentage_sig, pips, stateless (caller tracks the peak); not wired (2026-12-02)
   V1-T61 BUILT       Strategy_10 profit guard (TASK 36): open on peak_trough_sig_v2, closeOnProfitPercentageSIG guard phase then also peak_trough exits, no loss close; profiles s10_guard* (2026-12-02; s10_guard default since 2026-12-07, tag v0.2-s10-guard); rev 2: peak persisted to strategy_state.json, missed bars folded in on reseed
   V1-T62 FIXED       order rejections (OrderErrorEvent / ORDER_REJECTED) raised as OrderRejectedError and logged; were silent and re-sent every bar (2026-12-03)
+  V1-T75 BUILT       logit pass in the touch window (TASK 63 + w follow-up): LogitSensor OR-ed with touch, w = min(1, 30 / TF minutes) (logit_w_for_tf); opt-in profile s10_touch_logit (2026-12-07)
   V1-T74 BUILT       profit / loss sensors (TASK 62): ProfitRetentionSensor (closeOnProfitPercentageSIG) and LossDeepeningSensor (closeOnLossPercentageSIG + LossTracker) in capp/sensors; Strategy_10 retention exit rewired onto the profit sensor (results unchanged); opt-in profile s10_loss (2026-12-07)
   V1-T73 BUILT       candle probability registry (capp/physics/candle_prob.py) + sensor layer (capp/sensors: Touch, Bayes, Logit, AnyOf, AllOf, GuardWindow) + tools/candle_prob_eval.py; Strategy_10 guard rewired onto it, results unchanged (TASK 61, 2026-12-07)
   V1-T72 BUILT       Strategy_10 touch-bayes pass (TASK 59): touch OR candle-body posterior >= 0.7 passes the guard window; opt-in profile s10_touch_bayes (2026-12-07)
@@ -3973,6 +3974,33 @@ TASK 63 results (2026-12-07): LogitSensor as a guard sensor, replay only.
   (+1026), but on H1 it passes the stuck trades too (1 failure close, worst
   −741 p) — it turns the guard off. touch|bayes|logit adds nothing over the
   best pair. Not wired: no profile; w1.0 is a candidate only for M1–M30.
+Logit weight w per timeframe (2026-12-07, after TASK 63; replay only).
+  1) Logistic fit (logs/scratch/t65_fit.py; s10_guard trades, P(good | S_t),
+     S_t = Σ logit(p) over in-trade candles, good = final > −1 ATR): fitted w
+     0.13 (M1) / 0.27 (M5) / 0.28 (M15) / 0.35 (M30) / 0.14 (H1), bias ≈ 3–4,
+     AUC 0.61–0.79. Candle evidence is worth 0.1–0.35 of face value, but the
+     base rate (92–98 % good) puts a calibrated P(good) above 0.7 at S = 0:
+     a calibrated sensor passes every trade. In the guard (bias 0, hi 0.7) w
+     only sets the pass point S ≥ logit(0.7)/w ≈ 0.85/w, so it is tuned by
+     replay, not by the fit.
+  2) Replay grid touch | logit w (t65.py, one year, net USD mtm):
+       w        M1    M5    M15   M30          H1          H4
+       touch    +826  +837  +679  +951         +755        +831
+       0.25     +825  +837  +679  +949         +792        +831
+       0.5      +846  +837  +679  +986         +890 best   +834
+       0.75     +894  +947  +679  +981         +198 (−741 p)
+       1.0      +894  +947  +679  +1026 best   +198        +834
+       1.25     +896  +947  +679  +1026        +198
+       1.5      +896  +947  +688  +734 (−389 p) +198
+       2.0      +899  +933  +693  +734         +198
+     (H4: 0.0625 / 0.125 = touch, +831.) M1–M15: a plateau from 0.75 up, no
+     cliff to 2.0. M30: best 1.0–1.25, cliff at 1.5. H1: best 0.5, cliff at
+     0.75. A cliff = the logit passes a stuck trade (one or two trades).
+  3) Relationship: w(TF) = min(1, 30 / TF minutes), i.e. pass point
+     S* = 0.85 · max(1, TF / 30). M1–M30 → 1.0 (on the plateau; at M30 1.5×
+     below the cliff), H1 → 0.5 (best, 1.5× below its cliff), H4 → 0.125
+     (= touch; logit adds ≤ 3 USD there). Fragile: the M30 / H1 cliffs rest on
+     1–2 trades of one year of one pair.
 
 TASK V1-T74:  [BUILT 2026-12-07]  Profit and loss sensors (TASKS.txt TASK 62; not MQ4)
 
@@ -4012,9 +4040,32 @@ Verified:
   - M1 year (live timeframe): s10_guard 468 trades +2070.6 p +893.33 USD mtm,
     identical to V1-T61 / T70; s10_loss 646 trades +156.68 USD, worst −627.8 p
     (TASK 52: +157).
+
+TASK V1-T75:  [BUILT 2026-12-07]  Logit pass in the touch window (TASK 63 follow-up; not MQ4)
+
+Spec: capp/sensors: LOGIT_W_AUTO = −1 and logit_w_for_tf(tf_min) =
+  min(1, 30 / tf_min) (results under V1-T73 "Logit weight w per timeframe").
+  Strategy_10 s10_touch_logit_w (0 = off, > 0 fixed, −1 auto from
+  IndData.period): the guard window is GuardWindow(AnyOf(Touch[, Bayes],
+  LogitSensor(heuristic, w, hi 0.7)), N). Profile s10_touch_logit = s10_touch
+  (k 0.1, N 20) + logit auto (w 1.0 on M1). Opt-in: the touch window is a
+  loss close.
+Verified: smoke test unchanged; w resolves 1.0 / 1.0 / 1.0 / 0.5 / 0.125
+  for M1 / M5 / M30 / H1 / H4; replays = the grid: M5 year (k 0.1, N 16)
+  +947.03, H1 year (k 0.25, N 16) +889.83 USD; 16-day M1 +43.66 USD
+  (s10_guard +60.43, s10_touch +41.95).
+  M1 year (live timeframe): s10_touch_logit 575 trades +2222.8 p +894.45 USD
+  mtm, worst −70.8 p (= grid w 1.0; s10_guard +893.33, s10_touch +826.13).
+  touch | bayes | logit with w from the formula (logs/scratch/t66.py, one
+  year): M5 +947, M15 +679, M30 +1026, H1 +890, H4 +834 — = touch | logit on
+  M5–H1 (bayes adds nothing when w ≥ 0.5), = touch | bayes on H4 (w 0.125:
+  the logit is nearly inert, bayes adds +3).
+  M1 touch | bayes | logit: +894.45 USD (= touch | logit).
 ================================================================================
 10. TASK STATUS BOARD (update as work lands)
 ================================================================================
+  V1-T75   B       BUILT       logit pass in the touch window, w from TF;
+                               opt-in profile s10_touch_logit
   V1-T74   B       BUILT       profit / loss sensors (TASK 62); retention
                                exit rewired; opt-in profile s10_loss
   V1-T73   B       BUILT       candle probability registry + capp/sensors

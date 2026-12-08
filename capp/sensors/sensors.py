@@ -129,6 +129,18 @@ class BayesSensor(Sensor):
         self.post = float(s.get("post", self.prior))
 
 
+LOGIT_W_AUTO = -1.0     # profile value: take w from logit_w_for_tf
+
+
+def logit_w_for_tf(tf_minutes: float) -> float:
+    """LogitSensor weight per timeframe (TASK 63 follow-up, one-year replay
+    grid of touch | logit): w = min(1, 30 / TF minutes) → M1–M30 1.0, H1 0.5,
+    H4 0.125; pass point S* = logit(0.7) / w. Keeps 1.5× below the w at which
+    the logit starts passing stuck trades (M30 1.5, H1 0.75)."""
+    tf = float(tf_minutes)
+    return min(1.0, 30.0 / tf) if tf > 0 else 1.0
+
+
 @register_sensor
 class LogitSensor(Sensor):
     """value = sigmoid(bias + Σ w · logit(p_side)), p clipped to [1 − clip, clip]."""

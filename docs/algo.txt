@@ -700,6 +700,18 @@ Execution policy (all strategies)
          OR-ed with touch: touch|logit w0.5 = touch|bayes (M1–M15), slightly better on M30 / H1.
          touch|logit w1.0: best on M1 (+894), M5 (+947), M30 (+1026); on H1 it passes the stuck
          trades (worst −741 p), so the guard stops guarding. touch|bayes|logit adds nothing.
+         Weight per timeframe (follow-up, replay grid w 0.25 … 2.0, one year):
+           w(TF) = min(1, 30 / TF minutes)        pass point S* = 0.85 · max(1, TF / 30)
+           TF     best w        cliff (passes a stuck trade)    rule
+           M1     0.75 … 2.0    none to 2.0                    1.0
+           M5     0.75 … 1.5    none to 2.0                    1.0
+           M15    flat          none                           1.0
+           M30    1.0 … 1.25    1.5 (worst −389 p)             1.0
+           H1     0.5           0.75 (worst −741 p)            0.5
+           H4     any (±3 USD)  none to 1.0                    0.125
+         A logistic fit gives w 0.13 … 0.35 (candle evidence ≈ 0.1–0.35 of face value), but a
+         calibrated P(good) is > 0.7 before any candle (92–98 % of s10_guard trades end well),
+         so in the guard w is a pass-point setting, chosen by replay.
 
       g) Sensor behaviour, validated against the code (TASK 64, 2026-12-07; v0.5-sensors)
          The user's model (TASK 64):
@@ -763,7 +775,7 @@ Execution policy (all strategies)
 13. STRATEGY PROFILES: LIST AND BEHAVIOUR (2026-12-07, tag v0.5-sensors)
 ------------------------------------------------------------------------
 
-    41 profiles in capp/strategies/profiles.py. Plain `python main.py` runs s10_guard; choose another
+    42 profiles in capp/strategies/profiles.py. Plain `python main.py` runs s10_guard; choose another
     with --profile <name> (or CTRADER_PROFILE); `python main.py --list-profiles` prints them.
     Unless noted: entry = candle vote (peak_trough_sig_v2: last candle's body vs the 5 before it,
     IMA14 slope gate), 0.6 entry gate, one position, no stop-loss, firewall off.
@@ -779,12 +791,14 @@ Execution policy (all strategies)
       s10_touch          + touch guard: CLOSE if no candle high / low 0.1 ATR its way      +826
                            within 20 candles (TouchSensor in a GuardWindow)
       s10_touch_bayes    + touch guard where a candle-body posterior >= 0.7 also passes    +846
+      s10_touch_logit    + touch guard where sigmoid(Σ w·logit(candle P)) >= 0.7 also     +894
+                           passes; w = min(1, 30 / TF min) = 1.0 on M1 (V1-T75)
       s10_loss           + loss sensor: CLOSE when the loss passes 1.3 × the previous      +157, worst −628 p
                            bar's max loss, floor 20 p (LossDeepeningSensor, step)
       s10_guard3         candle exits join after a 3 p peak instead of 5 p                 —
       s10_guard10        the same after a 10 p peak                                        —
       s10_guard_fm       + entry gate: BUY only if IMA5 > IMA14, SELL only if IMA5 < IMA14  —
-      Opt-in sensors (touch, touch_bayes, loss) are loss closes: insurance against stuck trades. On M1
+      Opt-in sensors (touch, touch_bayes, touch_logit, loss) are loss closes: insurance against stuck trades. On M1
       this year they cost 50–740 USD against s10_guard (no stuck M1 trade); on M5–H1 the touch guards
       cut stuck trades of −420 … −800 p to −65 … −136 p (section 10, docs/task56_sensor_window_review.md).
 

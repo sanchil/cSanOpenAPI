@@ -71,6 +71,8 @@ class StrategyProfile:
     s10_touch_bayes_hi: float = 0.0
     s10_touch_bayes_kappa: float = 0.5
     s10_touch_bayes_method: str = "heuristic"     # capp.physics.candle_prob method (V1-T73)
+    # logit pass in the touch window (TASK 63, V1-T75): 0 = off, -1 = auto min(1, 30 / TF min)
+    s10_touch_logit_w: float = 0.0
     # loss-deepening sensor (TASK 52 / 62, V1-T74): pct 0 = off; arm pips; swing | step
     s10_loss_pct: float = 0.0
     s10_loss_arm: float = 10.0
@@ -95,6 +97,10 @@ class StrategyProfile:
                              f"{sorted(CANDLE_PROBS)}")
         if self.s10_loss_pct < 0 or self.s10_loss_arm < 0 or self.s10_loss_mode not in ("swing", "step"):
             raise ValueError(f"profile {self.name}: s10_loss_pct, s10_loss_arm >= 0, mode swing | step")
+        if not (self.s10_touch_logit_w == -1.0 or self.s10_touch_logit_w >= 0):
+            raise ValueError(f"profile {self.name}: s10_touch_logit_w >= 0, or -1 (auto)")
+        if self.s10_touch_logit_w != 0 and self.s10_touch_k <= 0:
+            raise ValueError(f"profile {self.name}: s10_touch_logit_w needs the touch guard (s10_touch_k > 0)")
         if self.s10_touch_bayes_hi > 0 and self.s10_touch_k <= 0:
             raise ValueError(f"profile {self.name}: s10_touch_bayes_hi needs the touch guard (s10_touch_k > 0)")
         if self.entry_ma_gate is not None:
@@ -137,6 +143,9 @@ class StrategyProfile:
                 parts.append(f"touch={self.s10_touch_k:g}ATR/{self.s10_touch_n}bars")
                 if self.s10_touch_bayes_hi > 0:
                     parts.append(f"|bayes>={self.s10_touch_bayes_hi:g}(κ{self.s10_touch_bayes_kappa:g})")
+                if self.s10_touch_logit_w:
+                    w = "min(1,30/TF)" if self.s10_touch_logit_w == -1.0 else f"{self.s10_touch_logit_w:g}"
+                    parts.append(f"|logit>=0.7(w {w})")
             if self.s10_loss_pct > 0:
                 parts.append(f"loss={self.s10_loss_mode}{self.s10_loss_pct:.0%}(arm {self.s10_loss_arm:g}p)")
         if self.entry_ma_gate:
@@ -226,6 +235,9 @@ _ALL = [
     _p("s10_touch_bayes", "s10_touch + Bayesian pass: the trade also passes when the "
        "candle-body posterior reaches 0.7 (touch OR bayes >= 0.7; TASK 59; M1)",
        strategy=10, s10_touch_k=0.1, s10_touch_n=20, s10_touch_bayes_hi=0.7),
+    _p("s10_touch_logit", "s10_touch + logit pass: the trade also passes when sigmoid(Σ w · logit("
+       "candle P)) reaches 0.7, w = min(1, 30 / TF minutes) (1.0 on M1) (TASK 63; M1)",
+       strategy=10, s10_touch_k=0.1, s10_touch_n=20, s10_touch_logit_w=-1.0),
     _p("s10_loss", "S10 guard + loss-deepening sensor: CLOSE when the loss passes 1.3 × the "
        "previous bar's max loss (floor 20 p) (TASK 52 step arm20 30 %; TASK 62)",
        strategy=10, s10_loss_pct=0.30, s10_loss_arm=20.0, s10_loss_mode="step"),

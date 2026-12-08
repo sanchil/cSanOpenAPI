@@ -56,6 +56,10 @@ No cooling. This is a loss close: off by default (s10_touch_k = 0).
 Since V1-T73 the guard is a capp.sensors GuardWindow(TouchSensor) (or
 GuardWindow(AnyOf(TouchSensor, BayesSensor)) for the Bayesian pass), kept
 in the position state and persisted with it.
+Logit pass (TASK 63, V1-T75, profile s10_touch_logit): with
+s10_touch_logit_w != 0 a LogitSensor (Σ w · logit(candle P), PASS at 0.7) is
+OR-ed into the touch window; w = LOGIT_W_AUTO takes min(1, 30 / TF minutes)
+from IndData.period (M1–M30 1.0, H1 0.5, H4 0.125).
 Profit and loss sensors (TASK 62, V1-T74): the retention exit is a
 ProfitRetentionSensor (closeOnProfitPercentageSIG on the candle closes;
 CLOSE verdict); with s10_loss_pct > 0 a LossDeepeningSensor
@@ -90,8 +94,9 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from csys.ctypes import IndData, SIG, T_SIG
 from capp.physics.candle_prob import DEFAULT_CANDLE_PROB, CandleInput
-from capp.sensors import (AnyOf, BayesSensor, EntryContext, GuardWindow, LossDeepeningSensor,
-                          ProfitRetentionSensor, Sensor, TouchSensor, Verdict)
+from capp.sensors import (LOGIT_W_AUTO, AnyOf, BayesSensor, EntryContext, GuardWindow,
+                          LogitSensor, LossDeepeningSensor, ProfitRetentionSensor, Sensor,
+                          TouchSensor, Verdict, logit_w_for_tf)
 from capp.sensors import sensor_from_dict
 from capp.signals import SanSignals
 from capp.signals.signals import COPP_CLOSE_PIPS, COPP_PERCENTAGE
@@ -118,6 +123,7 @@ S10_TOUCH_K = 0.0
 S10_TOUCH_N = 20
 S10_TOUCH_FALLBACK_PIPS = 1.0
 S10_TOUCH_BAYES_HI = 0.0          # 0 = off; s10_touch_bayes uses 0.7
+S10_TOUCH_LOGIT_HI = 0.7          # logit pass level (V1-T75)
 S10_TOUCH_BAYES_KAPPA = 0.5
 S10_TOUCH_BAYES_VREF_BARS = 60
 
@@ -156,6 +162,7 @@ class CStrategies:
         s10_touch_bayes_hi: float = S10_TOUCH_BAYES_HI,
         s10_touch_bayes_kappa: float = S10_TOUCH_BAYES_KAPPA,
         s10_touch_bayes_method: str = DEFAULT_CANDLE_PROB,
+        s10_touch_logit_w: float = 0.0,
         s10_loss_pct: float = 0.0,
         s10_loss_arm: float = 10.0,
         s10_loss_mode: str = "swing",
@@ -203,6 +210,8 @@ class CStrategies:
         self.s10_touch_bayes_hi = float(s10_touch_bayes_hi)        # 0 = off
         self.s10_touch_bayes_kappa = float(s10_touch_bayes_kappa)
         self.s10_touch_bayes_method = str(s10_touch_bayes_method)
+        # logit pass (TASK 63, V1-T75): 0 = off, LOGIT_W_AUTO = w from the timeframe
+        self.s10_touch_logit_w = float(s10_touch_logit_w)
         # loss-deepening sensor (TASK 52 / 62, V1-T69 / T74): 0 = off
         self.s10_loss_pct = float(s10_loss_pct)
         self.s10_loss_arm = float(s10_loss_arm)
@@ -235,6 +244,7 @@ class CStrategies:
                    s10_touch_bayes_hi=profile.s10_touch_bayes_hi,
                    s10_touch_bayes_kappa=profile.s10_touch_bayes_kappa,
                    s10_touch_bayes_method=profile.s10_touch_bayes_method,
+                   s10_touch_logit_w=profile.s10_touch_logit_w,
                    s10_loss_pct=profile.s10_loss_pct, s10_loss_arm=profile.s10_loss_arm,
                    s10_loss_mode=profile.s10_loss_mode, **kw)
 
@@ -413,7 +423,7 @@ class CStrategies:
             st.loss = LossDeepeningSensor(self.s10_loss_pct, self.s10_loss_arm, self.s10_loss_mode)
             st.loss.start(d, ctx)
         if st.guard is None and self.s10_touch_k > 0.0:
-            st.guard = self._s10_make_guard()
+            st.guard = self._s10_make_guard(ind)
             st.guard.start(d, ctx)
 
     @staticmethod
@@ -425,13 +435,28 @@ class CStrategies:
                 if s.ctx is not None and s.ctx.entry != st.entry:
                     s.ctx.entry = st.entry
 
-    def _s10_make_guard(self) -> Sensor:
-        """The profile's guard window: touch, or touch OR bayes (V1-T70 / T72)."""
-        s: Sensor = TouchSensor(self.s10_touch_k, S10_TOUCH_FALLBACK_PIPS)
+    def _s10_make_guard(self, ind: Optional[IndData] = None) -> Sensor:
+        """The profile's guard window: touch, OR-ed with bayes and / or logit
+        passes (V1-T70 / T72 / T75)."""
+        parts: List[Sensor] = [TouchSensor(self.s10_touch_k, S10_TOUCH_FALLBACK_PIPS)]
         if self.s10_touch_bayes_hi > 0.0:
-            s = AnyOf(s, BayesSensor(self.s10_touch_bayes_method, self.s10_touch_bayes_kappa,
+            parts.append(BayesSensor(self.s10_touch_bayes_method, self.s10_touch_bayes_kappa,
                                      hi=self.s10_touch_bayes_hi))
+        if self.s10_touch_logit_w != 0.0:
+            parts.append(LogitSensor(self.s10_touch_bayes_method, self.s10_logit_w(ind),
+                                     hi=S10_TOUCH_LOGIT_HI))
+        s = parts[0] if len(parts) == 1 else AnyOf(*parts)
         return GuardWindow(s, self.s10_touch_n)
+
+    def s10_logit_w(self, ind: Optional[IndData] = None) -> float:
+        """The logit weight: the profile's, or min(1, 30 / TF minutes) for auto."""
+        if self.s10_touch_logit_w != LOGIT_W_AUTO:
+            return self.s10_touch_logit_w
+        try:
+            tf = int(getattr(ind, "period", 60) or 60) / 60.0
+        except (TypeError, ValueError):
+            tf = 1.0
+        return logit_w_for_tf(tf)
 
     @staticmethod
     def _s10_vref(ind: IndData) -> float:
