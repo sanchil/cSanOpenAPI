@@ -28,6 +28,11 @@ instead of wrapping to the newest value. Nothing here is wired into a signal.
 V1-T59 (TASKS.txt TASK 33): return_pacf (PacfProfile) — partial
 autocorrelation of bar returns in pips, via capp.physics.math.pacf. Not wired.
 
+V1-T91 (TASKS.txt TASK 77): scatter_plot (ScatterFit, MQ4 Stats::scatterPlot)
+— least-squares slope / intercept / r² of any series over start / length;
+five MQ4 defects fixed (see its section; MQ4's intercept was right). linreg_fit
+now uses it. Not wired.
+
 Series convention
 -----------------
 Inputs are **oldest → newest** (IndData / project standard). The analysis
@@ -1399,11 +1404,91 @@ def ma_cluster_spread(fast: ArrayLike, medium: ArrayLike, slow: ArrayLike, pip_s
 
 
 # -------------------------------------------------------------------------
-# linreg_fit — MQ4 Stats::scatterPlot (~L13096)
+# scatter_plot — MQ4 Stats::scatterPlot (~L13096), TASK 77 / V1-T91
 #
-#   Least-squares slope over N bars plus r² (how straight the move is).
-#   Fix: MQ4 computed the intercept with its sign-flipped slope. Here:
-#   scipy.stats.linregress on x = 0..n−1, oldest → newest.
+#   Least-squares line through a window of any series (price, IMA, StdDev,
+#   tick volume, …): slope and intercept, plus r² and the fitted end value.
+#   x = 0 … n−1 runs oldest → newest over the window.
+#
+#   MQ4 math checked against this fit (500 noisy series, |diff| < 1e-12):
+#   its slope and intercept are right. x ran newest-first (j = 0 at the
+#   newest bar); negating the slope and computing the intercept from it is
+#   the same as reversing x, so MQ4's intercept is the fitted value at the
+#   window's oldest point, as here. (The V1-T58 review called this a
+#   defect; it is not.) MQ4 defects fixed:
+#     1. Window size: the loop ran i = SHIFT … SIZE−1, so SIZE = 21 with
+#        SHIFT = 1 fitted 20 points (SIZE − SHIFT). Here start / length
+#        give the window exactly.
+#     2. num == 0 was nudged by +1e-6, so a flat series gave a tiny
+#        negative slope (−7.5e-11) instead of 0. Here a flat window has
+#        slope 0 and r² 0.
+#     3. denom == 0 (one point) was nudged by +1e-6, giving slope −1.0
+#        from nothing. Here fewer than 2 points → NaN fit.
+#     4. No NaN / EMPTY_VALUE / bounds checks. Here a NaN or inf in the
+#        window → NaN fit; a window past either end is cut to what exists.
+#     5. Units: MQ4 fitted raw price units. Here values are divided by
+#        pip_size (pips for prices; leave 1.0 for StdDev ratios, volumes,
+#        probabilities or anything already in its own units).
+#   Closed form on centred x (no scipy call): O(n), no per-call import.
+# -------------------------------------------------------------------------
+@dataclass(frozen=True)
+class ScatterFit:
+    slope: float = float("nan")       # units (pips if pip_size given) per bar, + = rising
+    intercept: float = float("nan")   # fitted value at the window's first (oldest) point
+    r2: float = float("nan")          # 0..1, how straight the window is (0 for a flat window)
+    end: float = float("nan")         # fitted value at the window's last (newest) point
+    n: int = 0                        # points in the window
+
+
+def _window(series: ArrayLike, start: int = 0, length: int = -1) -> np.ndarray:
+    """series[start:start + length] (length −1 = to the end). The series is
+    oldest → newest; a negative start counts from the newest end, as in
+    Python slicing (start=−22, length=21 → the 21 bars before the newest)."""
+    if length < -1:
+        raise ValueError("length must be -1 (all) or >= 0")
+    a = np.asarray(series, dtype=float).ravel()
+    if length == -1:
+        return a[start:]
+    if start < 0 and start + length >= 0:
+        return a[start:]                      # window reaches the newest value
+    return a[start:start + length]
+
+
+def scatter_plot(series: ArrayLike, start: int = 0, length: int = -1,
+                 pip_size: float = 1.0) -> ScatterFit:
+    """Least-squares line through ``series[start:start + length]``.
+
+    ``start`` = 0 and ``length`` = −1 fit every value. A negative ``start``
+    counts from the newest end (Python slicing). Fewer than 2 points, a
+    NaN / inf in the window or pip_size <= 0 → ScatterFit with NaNs.
+
+    >>> scatter_plot([1.0, 2.0, 3.0]).slope
+    1.0
+    """
+    w = _window(series, start, length)
+    n = int(w.size)
+    if n < 2 or not np.isfinite(w).all() or not _pip_ok(pip_size):
+        return ScatterFit(n=n)
+    y = w / pip_size
+    xm = (n - 1) / 2.0
+    xc = np.arange(n, dtype=float) - xm
+    ym = float(y.mean())
+    yc = y - ym
+    sxx = float(xc @ xc)
+    syy = float(yc @ yc)
+    slope = float(xc @ yc) / sxx
+    r2 = (slope * slope * sxx / syy) if syy > 0.0 else 0.0
+    return ScatterFit(slope=slope, intercept=ym - slope * xm, r2=min(max(r2, 0.0), 1.0),
+                      end=ym + slope * xm, n=n)
+
+
+
+
+# -------------------------------------------------------------------------
+# linreg_fit — trend-quality view of scatter_plot over the last N bars
+#   (V1-T58): slope, r² (how straight the move is), the scatter around the
+#   line and the newest bar's distance from it. Built on scatter_plot since
+#   TASK 77 (same results; was scipy.stats.linregress).
 # -------------------------------------------------------------------------
 @dataclass(frozen=True)
 class LinRegFit:
@@ -1417,16 +1502,11 @@ def linreg_fit(series: ArrayLike, n: int = 21, shift: int = 1, pip_size: float =
     w = _tail(series, n, shift)
     if w.size < 3 or not np.isfinite(w).all() or not _pip_ok(pip_size):
         return LinRegFit()
-    y = (w - w[0]) / pip_size
-    x = np.arange(y.size, dtype=float)
-    if float(np.ptp(y)) == 0.0:
-        return LinRegFit(slope_pips=0.0, r2=0.0, resid_std_pips=0.0, end_pips=0.0)
-    from scipy.stats import linregress
-
-    res = linregress(x, y)
-    fit = res.intercept + res.slope * x
-    return LinRegFit(slope_pips=float(res.slope), r2=float(res.rvalue ** 2),
-                     resid_std_pips=float(np.std(y - fit)), end_pips=float(fit[-1] - y[-1]))
+    f = scatter_plot(w, pip_size=pip_size)
+    y = w / pip_size
+    resid = y - (f.intercept + f.slope * np.arange(y.size, dtype=float))
+    return LinRegFit(slope_pips=f.slope, r2=f.r2, resid_std_pips=float(np.std(resid)),
+                     end_pips=float(f.end - y[-1]))
 
 
 slopeRange = slope_range
@@ -1481,4 +1561,4 @@ cosineProbSimilarity = cosine_prob_similarity
 kineticProbAlignment = kinetic_prob_alignment
 isSqueezeReversal = is_squeeze_reversal
 # V1-T58 aliases (MQ4 names)
-scatterPlot = linreg_fit
+scatterPlot = scatter_plot   # TASK 77: the MQ4 name maps to the faithful port (was linreg_fit)

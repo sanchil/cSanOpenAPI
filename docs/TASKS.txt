@@ -1577,3 +1577,29 @@ Is it better than closeOnProfitPercentageSIG (profit retention)? Replay, one yea
 - below the arm: climax only while the peak is below the retention arm point (2.78 p), retention unchanged above
 It counts as better only if it helps on most timeframes.
 Replay only, no code changes. Record the results in the specs (docs/design_v1.txt).
+
+TASK 77:
+
+Add a metric: ScatterPlot.
+
+This metric already existed in MQ4. If it has bugs then please review evaluate it and fix the bugs.
+Port the mexiting metric or desing a new one.
+It should accept a series of values as inputs and plot a scatter plot with slope and intercept values as return values
+. It must have a start and end params optional params.
+start=0 and length=-1 <- which means all values
+
+Scatter plot metric can be useful for slopes of ima, stdev and a few other curves
+
+
+TASK 78:
+
+StdDev cycle: exit at max expansion, cool during contraction, enter on the new expansion (follow-up to TASK 75 / 76).
+Model: expansion (std rises, price runs to its band edge) → climax (max expansion: exit the old trade and the old trend; profit retention already does this on actual profit) → contraction (cool down, no entries) → min contraction (std at its minimum) → new expansion (std turns up) → enter a new trade on the new trend.
+Max and min contraction are measured the same way as max profit: track the minimum std since the climax and arm when the std rises x % above it (closeOnProfitPercentageSIG mirrored on the std). This gives COOLING a measured end.
+Direction: expansion and contraction give none. The user's view is that the new trade is almost always opposite to the old trend; in real time a climax is a turning point only about 30 % of the time (TASK 75), so check it: take the direction from the new expansion and measure how often it is opposite to the old trend.
+Replay only, one year, M1 / M5 / M15 / M30 / H1 / H4:
+1. Phase check (no trading): cooling length, how often the next expansion is opposite to the old trend, the move after the turn-up after costs (x at a few values).
+2. As an entry: flat → enter only on the expansion onset in its own direction, retention exit as today; compare with the candle vote, and a variant where the candle vote may enter only after cooling has ended.
+3. Breathing window (user, after part 1 / 2): the expansion after a contraction is not a reversal; it means the market opens up for new trades (a reversal can happen but often does not). So use the cycle as timing only: the candle vote may enter only within the first W bars after an expansion onset (W = 5 / 10 / 20), blocked at all other times; direction from the candle vote, exits as built. Also compare the candle entries inside vs outside the window.
+4. Breathing on H1 and above (user, after part 3: breathing appears to help from H1 onwards): check H1, H4, 1 day, 1 week and 1 month. Allow entries only while breathing in (expansion from the minimum); on the exhale (contraction) be ready to exit, but only if a trend reversal is sensed, because the market often keeps its trend on the second breath and the exhale only consolidates. D1 / W1 / MN bars fetched read-only from cTrader (several years).
+No code changes. Record the results in the specs (docs/design_v1.txt).

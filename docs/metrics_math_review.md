@@ -99,7 +99,7 @@ The order of import that fits the current direction (inner signals and exits fir
 | `det`, `det4`, `detLU`, `getElement`, `createSubmatrix` | `np.linalg.det`, already wrapped as `math.matrix_determinant` | library (done) |
 | `sigmoid`, `tanh`, `logit`, `safeLog` | `scipy.special.expit`, `np.tanh`, `scipy.special.logit` + `np.clip` | library |
 | `Arctan2`, `MathArctan2` | `np.arctan2` / `math.atan2` | library |
-| `scatterPlot` | `scipy.stats.linregress` / `np.polyfit` | library (metric row 6 wraps it) |
+| `scatterPlot` | `scipy.stats.linregress` / `np.polyfit` | ported as `scatter_plot` (TASK 77 / V1-T91); `linreg_fit` (row 6) builds on it |
 | `sigMeanDeTrend`, `sigLinearDeTrend` | `scipy.signal.detrend(type="constant" / "linear")` | library |
 | `dftFormula`, `dftTransform` | `np.fft.rfft` (+ `np.abs`, `np.angle`) | library |
 | `hilbertTransform` | `scipy.signal.hilbert` (MQ4 uses a 7-tap FIR approximation) | library |
@@ -121,7 +121,7 @@ The order of import that fits the current direction (inner signals and exits fir
 | `stdDevSIG` | Calls `stdDev(data, shift, period)` against the signature `(data, type, n, shift)`: arguments in the wrong order | Plain z over the last N closed bars |
 | `convDivTest` | Exact float equality on price ratios (the "flat" cases almost never fire); counter index → label mapping is shifted (`upflat` returns DIVDOWN, `downdive` returns CONVDOWN, …) | Reimplement from width / mid slopes in pips with a flat band |
 | `clusterData` | Ratios of fractional parts after `(int)` truncation of prices: meaningless for JPY (≈159) and EURUSD (≈1) alike | Use pip spreads ÷ ATR |
-| `scatterPlot` | Intercept computed with the sign-flipped slope | Use `linregress` on oldest → newest x |
+| `scatterPlot` | ~~Intercept computed with the sign-flipped slope~~ (TASK 77: not a defect; negating the slope of a newest-first x is reversing x, so the intercept is the fitted value at the window's oldest point). Real defects: fits SIZE − SHIFT points (20 for SIZE 21), +1e-6 nudges (flat → −7.5e-11, one point → −1.0), no NaN / bounds checks, raw price units | `scatter_plot` (TASK 77 / V1-T91): start / length window, closed form, pips via pip_size |
 | `Stats::arraySum` | `i = i++` never advances (infinite loop) | Use `np.sum` |
 | `histogram` | Adaptive bin size in pips but a hard-coded `+1.0` offset | Use `np.histogram` with explicit edges |
 

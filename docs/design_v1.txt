@@ -769,6 +769,8 @@ Out of scope (unless a task explicitly reopens them):
   V1-T88 DONE        TASK 74: StdDev lookback 5–1260 bars (equal time spans across TFs), guard / touch_logit entries, M1–H4; M1 shows no std lean at any lookback, M5–H1 lean wide at ~5–42 bars, no common time span; keep 21; replay only, no code changes (2026-12-08)
   V1-T89 DONE        TASK 75: StdDev at accurate trade points: hindsight pivots = std climax on every TF (band edge |b| ≈ 2, std +15 %, r 1.09, contraction after); entry and close are the same bar; bot entries not separated by std; analysis only (2026-12-09)
   V1-T90 DONE        TASK 76: climax close (band edge then contraction, in profit) vs closeOnProfitPercentageSIG: replace / either / below-the-arm, M1–H4; 0–15 closes a year, not better; replay only, not built (2026-12-09)
+  V1-T91 BUILT       TASK 77: scatter_plot (ScatterFit) in capp/physics/metrics.py, MQ4 Stats::scatterPlot: least-squares slope / intercept / r² / end of any series over start / length (−1 = all), pips via pip_size; MQ4 intercept was right, 5 other defects fixed; linreg_fit rebuilt on it, results unchanged; not wired (2026-12-09)
+  V1-T92 DONE        TASK 78: StdDev cycle (climax → cooling → expansion onset) as entry timing, M1–H4 one year + D1 / W1 / MN 35–38 years (part 4): cycle regular, new expansion opposite the old trend ≈ 50 %; onset entries and the breathing window (candle vote only within W bars of an onset) not consistently better than the candle vote; part 4 inhale gate / exhale reversal exits on H1–MN: no consistent recent gain (D1 exhale exit gain is the 1990s); oracle bound for a wrong-side sensor recorded; replay only (2026-12-09)
   V1-T77..T83 PLANNED  architecture refactor roadmap (TASK 68): BarContext + metrics consolidation, incremental indicators, shared engine + Broker, StateStore keyed by position_id, Signal contract + SignalSet, profiles as data, legacy quarantine; review docs/task68_architecture_review.md (2026-12-08)
   V1-T76 PLANNED     sensor parameters per timeframe (TASK 65 / 66): tunable list + armed-flip experiments E1–E4 (docs/algo.txt §14.10–14.11); notes only, no code (2026-12-07)
   V1-T75 BUILT       logit pass in the touch window (TASK 63 + w follow-up): LogitSensor OR-ed with touch, w = min(1, 30 / TF minutes) (logit_w_for_tf); opt-in profile s10_touch_logit (2026-12-07)
@@ -4636,9 +4638,143 @@ Verdict: not better than closeOnProfitPercentageSIG; retention already
   (nothing below the arm point) needs a different cover: the climax does
   not reach it.
 
+TASK V1-T91:  [BUILT 2026-12-09; metric only, not wired]  ScatterPlot metric (TASKS.txt TASK 77; MQ4 Stats::scatterPlot)
+
+Spec: capp/physics/metrics.py scatter_plot(series, start=0, length=-1,
+  pip_size=1.0) → ScatterFit(slope, intercept, r2, end, n). Least-squares
+  line through series[start:start + length] (series oldest → newest;
+  length −1 = to the end; a negative start counts from the newest end as
+  in Python slicing, e.g. start −22, length 21 = the 21 closed bars before
+  the forming bar). x = 0 … n−1 oldest → newest; slope per bar, intercept
+  = fitted value at the window's oldest point, end = fitted value at its
+  newest point, r² 0..1 (0 for a flat window). Values are divided by
+  pip_size (pips for prices; 1.0 for StdDev ratios, volumes, probabilities).
+  Any series: IMA, StdDev, close, tick volume, … Closed form on centred x,
+  O(n), ≈ 6 µs for 21 points. Exported from capp.physics (ScatterFit,
+  scatter_plot); MQ4 name scatterPlot now maps to it (was linreg_fit).
+  linreg_fit (V1-T58) is rebuilt on scatter_plot (was scipy linregress).
+MQ4 review: slope and intercept match MQ4 to < 1e-12 on 500 noisy series.
+  MQ4's newest-first x with a negated slope equals reversing x, so its
+  intercept is the fitted value at the oldest point: correct. The V1-T58
+  review (docs/metrics_math_review.md) had listed it as a defect; corrected.
+  Real defects, fixed: (1) fits SIZE − SHIFT points (SIZE 21, SHIFT 1 → 20);
+  (2) num == 0 nudged by 1e-6 → flat series slope −7.5e-11, not 0;
+  (3) denom == 0 nudged → one point gives slope −1.0, here NaN; (4) no NaN /
+  EMPTY_VALUE / bounds checks; (5) raw price units (pips rule).
+Verified: vs numpy polyfit on 300 random walks (2–200 points) max |diff|
+  1.4e-14 (slope, intercept, r², end); [1,2,3] → slope 1, intercept 1,
+  end 3, r² 1; flat → slope 0, r² 0; 2 points → exact; 0 / 1 point, NaN →
+  NaN; 150.00 → 150.10 over 11 bars with pip 0.01 → 1.0 pip / bar;
+  start / length windows incl. negative start and windows past the end;
+  length < −1 raises. linreg_fit outputs unchanged vs before (202 cases,
+  max |diff| 4.8e-12). Smoke test unchanged (cSanOpenAPI 2000 [4] 2 candle).
+Use: slopes of IMA, StdDev and other curves over a chosen window (TASK 78
+  StdDev cycle, the V1-T76 lookback item). Not wired into any signal.
+
+TASK V1-T92:  [DONE 2026-12-09; replay only, no code changes]  StdDev cycle: contraction → expansion as timing (TASKS.txt TASK 78)
+
+Model (user): a std climax (max expansion) ends the old trade / trend;
+  cool down while the std contracts; the next expansion opens the market
+  for new trades. Expansion carries no direction (user, part 3: "it only
+  means the market is opening up to breathe in new trades").
+Definitions (closed bars, N = 21 closes, pips): climax |b| >= 2 with
+  b = (close − mean21) / std21, old trend = sign b; cooling = from the
+  climax until the onset; onset = std >= (1 + x) · min std since the
+  climax (after some contraction), d = sign b at the onset. One year
+  (4_M1_2025-12-03_2026-12-04), M1–H4, costs 0.3 p + 0.70 USD.
+1. Phases (no trading): the cycle is real and regular. Cooling lasts a
+  median 15–22 bars (p90 26–38) on every timeframe, x = 0.05 / 0.10 /
+  0.20 (M1: 7446 / 4999 / 2504 cycles a year). The new expansion is
+  opposite to the old trend 49–56 % of the time on M1–M30 (36–45 % on H1):
+  a coin flip, no reversal. The move along d after the onset has no edge:
+  M1 −1.4 to −1.6 p net at 5 / 10 / 20 bars = random bars; M5–M30 within
+  ±2 p of random; H1 +3.7 to +12 p (36–119 events, "same side" carries it);
+  H4 erratic (12–32 events).
+2. Entries (guard / touch_logit exits as built), mark-to-market USD:
+  onset entry in direction d, x = 0.05 / 0.10 / 0.20, vs the candle vote:
+                 M1          M5          M15        M30        H1         H4
+    guard base   +893        +657        +161       −399       +296       −509
+    onset best   +715 (x5)   +515 (x10)  +793 (x5)  +330 (x20) +407 (x10) +86 (x20)
+    tl base      +895        +986        −38        +804       +296       +406
+    onset best   +552 (x20)  +859 (x5)   +758 (x5)  +256 (x20) +407 (x10) +86 (x20)
+  The best x changes per timeframe; candle vote + touch_logit stays best
+  on M1, M5, M30, H4. Onset "wins" on M15 / H1 come from missing the
+  stuck SELL that the base holds all year. "Candle vote only after cooling"
+  loses on 8 of 12 rows (it delays good candle entries and still holds the
+  stuck trade).
+3. Breathing window (candle vote may enter only within W bars after an
+  onset, x = 0.10; direction and exits unchanged), mtm USD:
+                 M1     M5     M15    M30    H1     H4
+    guard base   +893   +657   +161   −399   +296   −509
+      W5/10/20   −277 / −36 / −19   +84 / −355 / +221   −213 / −135 / −218
+                 −37 / −38 / −184   +470 / +538 / +85   +76 / +331 / +174
+    tl base      +895   +986   −38    +804   +296   +406
+      W5/10/20   −400 / −179 / +580   +153 / +356 / +586   +542 / +401 / +659
+                 −135 / +77 / +82   +470 / +495 / +85   +76 / +293 / +136
+  Base candle entries inside vs outside the window (same trades): no
+  consistent split. Inside wins more per trade on M5 (W10 +5.0..6.0 vs
+  +1.8..2.4 USD/trade, 34–37 trades) and H1 W5 (+9.4 vs +2.2, 10 trades);
+  outside wins on M1 (guard), M30 and H4; M15 / H1 flip sign between W10
+  and W20. Gains over guard base on H1 / H4 / M15-tl again come from
+  skipping the stuck SELL. The window cuts trades 2–5x and cuts profit
+  where the base is healthy (M1, M5, M30-tl).
+4. Breathing on H1 and above (user): breath from the 21-bar std of closes,
+  inhale = std above its value 5 bars ago (≈ 47–49 % of bars), exhale =
+  below; first breath = onset (part 1) until the std turns down (4–6 % of
+  bars). Entry gates for the candle vote: inhale / breath1. Exhale exits
+  (only on an exhale, only if a reversal is sensed; retention unchanged):
+  Xv = candle vote opposite, Xm = close past the 21-bar mean against the
+  trade. H1 / H4 from the one-year M1 file; D1 / W1 / MN fetched read-only
+  from cTrader 2026-12-09 (logs/bars/4_D1_1989-05-27_2026-12-07.csv,
+  4_W1_1991-07-28_2026-11-29.csv, 4_MN1_1988-12-31_2026-10-31.csv; 35–38
+  years). Same costs; swap not modelled; 0.633 USD / pip fixed. mtm USD,
+  guard (touch_logit same pattern; equal on H1):
+                     H1 (1 y)   H4 (1 y)   D1 (37 y)   W1 (35 y)   MN (38 y)
+    base             +296       −509       +9674       −258        −4024
+    inhale           +728       −478       +13581      −1492       −1967
+    breath1          +221       +24        −3155       +411        +228
+    base + Xv        −1018      −102       +30048      −809        +560
+    base + Xm        −637       +221       +34813      +133        +2509
+    inhale + Xm      −53        −26        +21310      +1414       −300
+  (touch_logit H4: base +406, inhale −478.) H1 inhale: closed trades +826
+  vs +766, +17.3 vs +13.6 p / trade, 7 / 7 months; much of the mtm gap is
+  the stuck SELL (open −153 p vs −741 p). Exhale exits churn on H1 (450–570
+  trades, ≈ 50 % wins): the trend usually resumes after the exhale. D1 by
+  decade (1990s / 2000s / 2010s / 2020–26): base +6902 / +1028 / +1640 /
+  +1455; base + Xm +23900 / +9445 / +457 / +1012; inhale +11440 / +1510 /
+  0 / +1545. The D1 exhale-exit gain is the 1990s (huge yen moves vs fixed
+  costs); since 2010 Xm is worse than base. Xm cuts D1 holds from ≈ 75 to
+  ≈ 5 days and ends the stuck trades. W1 / MN: 4–169 trades in 35+ years,
+  results decided by one or two multi-year trades; not judgeable.
+  Part 4 verdict: no consistent recent gain on any timeframe. Lead only:
+  inhale gate on H1 (one year).
+Verdict: the std cycle exists but is timing without direction, and as an
+  entry gate or entry signal it does not beat the candle vote on any
+  timeframe consistently. Not built. Lead only: H1 W5 / W10 (guard
+  +470 / +538 vs +296, 9 of 10 months positive) — rests on 55–70 trades and
+  on missing one stuck trade.
+Follow-up (user): use the cycle on the wrong side of the trade as a
+  failure sensor instead. Oracle bound (trades as replayed, losers closed
+  perfectly, winners untouched, USD/yr): M1 +893 → +999 at entry, +783 at
+  candle 10 (nothing to gain); M5 +657 / +985 → +779 / +963 at candle 10;
+  M15 +161 / −38 → +552 / +308; M30 −399 / +804 → +55 / +938; H1 +295 →
+  +538. Most of it is the one stuck trade open at year end (−250..−510
+  USD on M15–H1; closed losers worst −20..−83). Affordable false closes
+  per loser caught: ≈ 0 on M1 / M5, 0.4 on H1, 1 on M15. A plain stop at
+  3–20 ATR loses on almost every row (cuts more winners than losers).
+  Candidate TASK 79 (not yet set): a slow wrong-side sensor that reads
+  market state (std expansion against the trade, trend against it), not
+  the drawdown.
+Harness: scratchpad t79.py (phases), t80.py (onset), t81.py (breathing
+  window), t82–t84 (oracle, wide stop), t85–t87 (part 4), fetch_htf.py.
+
 ================================================================================
 10. TASK STATUS BOARD (update as work lands)
 ================================================================================
+  V1-T92   R       DONE        StdDev cycle as timing (TASK 78): cycle real (15–22 bars),
+                               no direction; onset / breathing-window entries not better; not built
+  V1-T91   B       BUILT       ScatterPlot metric scatter_plot (TASK 77):
+                               slope / intercept / r² of any series; not wired
   V1-T90   B       DONE        climax close vs retention (TASK 76):
                                replay only; rare, not better, not built
   V1-T89   B       DONE        StdDev at accurate trade points (TASK 75):
