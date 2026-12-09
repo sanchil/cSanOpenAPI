@@ -763,6 +763,12 @@ Out of scope (unless a task explicitly reopens them):
   V1-T61 BUILT       Strategy_10 profit guard (TASK 36): open on peak_trough_sig_v2, closeOnProfitPercentageSIG guard phase then also peak_trough exits, no loss close; profiles s10_guard* (2026-12-02; s10_guard default since 2026-12-07, tag v0.2-s10-guard); rev 2: peak persisted to strategy_state.json, missed bars folded in on reseed
   V1-T62 FIXED       order rejections (OrderErrorEvent / ORDER_REJECTED) raised as OrderRejectedError and logged; were silent and re-sent every bar (2026-12-03)
   V1-T84 DONE        code cleanup (TASK 69): Strategy_1–5 / 7 / 9 and pt_modes structure / peaks removed; strategies renumbered 1 guard (was 10), 2 candle (was 8), 3 MQ4 (was 6); profiles renamed without the strategy prefix (s10_guard → guard, s8_candle → candle, s6 → mq4), old names / numbers still resolve; replays identical (2026-12-08)
+  V1-T85 DONE        TASK 71: StdDev CP / OP ratio as a touch-window pass (= touch everywhere) and as a contraction exit (pc / pt, no consistent sign M5–H4); replay only, not built (2026-12-08)
+  V1-T86 DONE        TASK 72: narrow StdDev(CP) / ATR as an entry block (bottom third / half) and fw_trend vs none, guard / touch_logit, M1–H4; skipped trades mostly winners, no consistent sign; replay only, no code changes (2026-12-08)
+  V1-T87 DONE        TASK 73: exits in pips vs scaled by entry ATR to M1's ATR terms (V1-T76 E4), guard / touch_logit, M1–H4; M1 = M5 as noise, exit scale and cost differ; ATR exits fewer, larger wins, worse on most rows; keep pips; replay only, no code changes (2026-12-08)
+  V1-T88 DONE        TASK 74: StdDev lookback 5–1260 bars (equal time spans across TFs), guard / touch_logit entries, M1–H4; M1 shows no std lean at any lookback, M5–H1 lean wide at ~5–42 bars, no common time span; keep 21; replay only, no code changes (2026-12-08)
+  V1-T89 DONE        TASK 75: StdDev at accurate trade points: hindsight pivots = std climax on every TF (band edge |b| ≈ 2, std +15 %, r 1.09, contraction after); entry and close are the same bar; bot entries not separated by std; analysis only (2026-12-09)
+  V1-T90 DONE        TASK 76: climax close (band edge then contraction, in profit) vs closeOnProfitPercentageSIG: replace / either / below-the-arm, M1–H4; 0–15 closes a year, not better; replay only, not built (2026-12-09)
   V1-T77..T83 PLANNED  architecture refactor roadmap (TASK 68): BarContext + metrics consolidation, incremental indicators, shared engine + Broker, StateStore keyed by position_id, Signal contract + SignalSet, profiles as data, legacy quarantine; review docs/task68_architecture_review.md (2026-12-08)
   V1-T76 PLANNED     sensor parameters per timeframe (TASK 65 / 66): tunable list + armed-flip experiments E1–E4 (docs/algo.txt §14.10–14.11); notes only, no code (2026-12-07)
   V1-T75 BUILT       logit pass in the touch window (TASK 63 + w follow-up): LogitSensor OR-ed with touch, w = min(1, 30 / TF minutes) (logit_w_for_tf); opt-in profile s10_touch_logit (2026-12-07)
@@ -4213,6 +4219,23 @@ StdDev CP / OP and body balance (user idea, 2026-12-07/08; algo §14.12–14.13)
   Forward AUC 0.47–0.52 (no direction). Body-balance guard sensor, one year
   M1–H1 (logs/scratch/t67.py): alone −264 … −3375 USD (churn); OR-ed with
   touch = touch everywhere except M30 bal 0.7 (−50). Not built.
+Lookbacks in time, not bars (user, 2026-12-08, after TASK 73 / 74): the
+  metric lookbacks are fixed bar counts, the same on every TF: 21
+  (DEFAULT_STD_PERIOD, DEFAULT_ATR_PERIOD, DEFAULT_ADX_PERIOD in
+  csys/cindicators/snapshot.py; SLOPE_DENOM_WIDE), 5 (SLOPE_DENOM,
+  PT2_LOOKBACK, PT2_TREND_SPAN, REG_SLOPE_SPAN, ANGLE_SPAN), 60 (SD_BARS,
+  VREF_BARS), IMA periods 5–500. 21 bars = 21 min on M1, 3.5 days on H4.
+  A lookback does two jobs: sample size (bars: stability of the estimate)
+  and market horizon (time span). Candidate form per metric:
+  bars = max(min_bars, span_minutes / TF minutes), one tunable span per
+  metric, picked by direction across TFs and checked on a second period.
+  Keep bar-based where the metric's job is bar size (ATR as the scale of
+  other levels). Std tested (TASK 74 / V1-T88): no common time span, 21–42
+  bars as good as any, M1 flat at every lookback. Next if wanted: slope pair
+  (SLOPE_DENOM / _WIDE) → only metrics that feed a live decision (candle
+  vote trend MA / lookback, ATR of the touch sensor). Home in code: the
+  metrics layer of V1-T77 (BarContext), declared once per metric. Replay
+  experiments only until then.
 Open code note: capp/sensors/sensors.py docstring still calls LogitSensor
   "new, untested in replay" (tested in TASK 63 / V1-T75); fix with the next
   code change.
@@ -4319,9 +4342,315 @@ Rev 2 (2026-12-08, user follow-up): internal names lose the s8_ / s10_
   unchanged; a legacy {"s10": …} state file loads and is re-saved as
   {"guard": …}.
 
+TASK V1-T85:  [DONE 2026-12-08; replay only, nothing built]  StdDev CP / OP ratio as a sensor input (TASKS.txt TASK 71; not MQ4)
+
+Question: can r = StdDev(CP) / StdDev(OP) (ind.std_close / ind.std_open,
+  21 bars, at the last closed bar) help a trade sensor? Earlier checks:
+  docs/algo.txt §14.12 (StdDev(OP)_t = StdDev(CP)_(t−1) on FX, so r measures
+  expansion and is blind to direction; forward AUC 0.50 ± 0.02) and §14.13
+  (r > 1 AND body balance as a touch-window pass = touch).
+Variants (harness scratchpad t71.py, the tools/replay.py loop; one year
+  4_M1_2025-12-03_2026-12-04.csv resampled; warm M5 600, M15–H1 520, H4 300;
+  costs 0.3 p + 0.70 USD; mtm with the open trade):
+  A. touch window (touch_logit): AnyOf(touch, logit, RatioPass) in the
+     GuardWindow; RatioPass = PASS when r > thr (1.00 / 1.05) and the trade
+     is in profit at the candle close.
+  B. profit side (guard, touch_logit), applied after the strategy when it
+     holds; run = closed bars in a row with r < 1 while in the trade:
+     pcM  CLOSE when open profit >= max(1.5 p, 0.25 · ATR pips) and run >= M
+     ptM  CLOSE when the peak >= 1.5 p, run >= M and open < 80 % of the peak
+          (retention already keeps 95 % above 2.78 p, so pt only acts in
+          the 1.5–2.78 p band below the arm point)
+     M = 2, 3.
+  r over the year: p5 / p50 / p95 ≈ 0.86 / 0.99 / 1.15 on every TF; < 1 on
+  56–59 % of bars.
+Results, mtm USD (closed net USD in brackets where the open trade differs):
+                      M5            M15           M30            H1           H4
+  guard               +657 (+925)   +161 (+637)   −399 (+108)    +296 (+766)  −509 (none)
+  guard + pc2         +647 (+915)   +204 (+680)   −340 (+167)    +345 (+815)  = guard
+  guard + pc3         −182 (stuck)  +197 (+674)   −381 (+125)    +308 (+778)  = guard
+  guard + pt2         +187 (+566)   +89  (+566)   −383 (+124)    +259 (+729)  = guard
+  guard + pt3         +115 (+494)   +123 (+599)   −390 (+117)    +268 (+738)  = guard
+  touch_logit         +986 (+1038)  −38  (+364)   +804 (+1051)   +296 (+766)  +406
+  tl | ratio>1.00     = touch_logit on every TF
+  tl | ratio>1.05     = touch_logit on every TF
+  tl + pc2            +617 (+885)   +917 (+971)   +130 (+591)    +345 (+815)  +338
+  tl + pc3            +281 (+659)   +212 (+614)   +406 (+653)    +308 (+778)  +305
+  tl + pt2            +126 (+505)   +365 (+442)   +1078 (+1325)  +259 (+729)  = tl
+  tl + pt3            +48  (+427)   +416 (+493)   +1044 (+1291)  +268 (+738)  = tl
+  (guard H4: the candle vote opens the Feb 2026 SELL at the start and holds
+  it all year, so no variant has a closed trade; touch_logit = guard on H1.)
+Reading:
+  - A is inert: the ratio pass never decides first. A trade in profit with
+    r > 1 has already moved its way, which touch (0.1 ATR) sees on the same
+    candle or earlier. Confirms §14.13.
+  - B has no consistent sign. pc2 on guard is the only variant that is not
+    worse on any TF (M15 / M30 / H1 closed +43 / +59 / +49 USD, M5 −10), a
+    5–7 % change that is within the year's path noise. Every other variant
+    flips sign between TFs, and the big moves (tl + pc2 on M15 +955 mtm,
+    tl + pt2 on M30 +274 mtm) come from re-entries that change which trade
+    gets stuck, not from better exits: on M5 the same touch_logit rules
+    lose 154–611 USD of closed net.
+  - pt (tighter give-back below the arm point) costs on guard M5 / M15 / H1: a
+    contraction early in a trade is usually a pause, and the trade later
+    reaches the retention arm.
+Verdict: no gain worth a sensor. The CP / OP ratio adds nothing to touch in
+  the guard window, and as a contraction exit it only reshuffles timing.
+  Not built. If revisited, pc2 on guard M15–H1 is the only lead, and it
+  would need a second year / symbol first.
+
+TASK V1-T86:  [DONE 2026-12-08; replay only, no code changes]  Narrow StdDev → no entry? (TASKS.txt TASK 72; not MQ4)
+
+Idea (user, after V1-T85): narrow StdDev(CP) = sideways market → do not
+  open; the CP / OP ratio is ≈ 1 in both quiet and wide markets, so the std
+  level is the variable. z = StdDev(CP, 21) pips / ATR pips at the last
+  closed bar (std ≈ 6 · |slope| + noise, algo §14.12a, so a low z is close
+  to the fw_trend "flat" test).
+Step 1, which entries win (scratchpad t72.py): guard / touch_logit entries
+  bucketed by z at entry (thirds), one year; win rate low / mid / wide z:
+    M1  guard 87 / 82 / 81 %   touch_logit 83 / 78 / 79 %  (low z: 0 stuck)
+    M5  guard 73 / 72 / 80 %   touch_logit 66 / 73 / 79 %
+    M15 guard 57 / 62 / 72 %   touch_logit 56 / 47 / 70 %
+    M30 touch_logit 63 / 65 / 78 %          H1 58 / 63 / 60 %
+  Ratio ≈ 1 (within 5 %) vs far: no consistent difference at any z level.
+  On M1 the narrow-z entries are the safest (+252 / +291 USD a year).
+Step 2, entry blocks (scratchpad t73.py; tools/replay.py loop; one year,
+  warm M1 2000, M5 600, M15–H1 520, H4 300; costs 0.3 p + 0.70 USD):
+  stdP  a flat-book BUY / SELL → NOSIG when z < the P-th percentile of z over
+        the last 1000 closed bars (causal; active after 200 bars)
+  fw_trend  the existing firewall regime stage, policy fw_trend
+  "skipped" = the unblocked variant's trades whose entry bar the block hit.
+  mtm USD (closed net) [skipped base trades: n, winners, USD]:
+                 M1                    M5                   M15                  M30                   H1                    H4
+  guard          +893 (+935)           +657 (+925)          +161 (+637)          −399 (+108)           +296 (+766)           −509 (none)
+   std<p33       +1059 (+1130) [36,29,+66]  +490 (+849) [40,31,+127]  +248 (+725) [22,13,+54]  +564 (+981) [4,3,+15]  −50 (+439) [6,3,+163]  = guard
+   std<p50       +679 (+867) [53,40,+78]    +1009 (+1221) [42,26,+216] +191 (+651) [27,15,+99] +521 (+939) [4,3,+15]  +845 (+867) [44,29,−85] = guard
+   fw_trend      +814 (+881) [22,17,+23]    +768 (+1036) [5,4,+18]    +155 (+631) [1,1,+7]    −428 (+79) [1,1,+4]    = guard (0 blocks)    = guard
+  touch_logit    +895 (+936)           +986 (+1038)         −38 (+364)           +804 (+1051)          = guard               +406
+   std<p33       +1165 (+1191) [55,42,+46]  +586 (+945) [30,22,+113]  +780 (+872) [23,12,+2]   +1235 (+1235) [42,27,−54] = guard std<p33  +223 [8,6,+151]
+   std<p50       +797 (+824) [101,77,+103]  +125 (+338) [15,10,+0]    −26 (+434) [26,11,−64]   +534 (+896) [46,30,+283]  = guard std<p50  +42 [11,9,+209]
+   fw_trend      +674 (+740) [26,21,+36]    +1006 (+1084) [10,6,+68]  −44 (+358) [1,1,+7]     −428 (+79) [1,1,+4]    = guard               = touch_logit
+Reading:
+  - The trades a std block skips are mostly winners (skipped base trades net
+    positive in 26 of 30 cells; 42–90 % winners). The block does not remove
+    losers; it moves entries to later bars, and the totals change with the
+    path (which trade gets stuck, how many re-entries).
+  - No consistent sign. std<p33 gains on M1 (+166 / +270), M15 and M30 and
+    loses on M5, H1 and H4; std<p50 reverses M1 (−214 / −97) and wins on M5
+    guard and H1. A real filter would move in one direction as P rises.
+    The M30 guard gain (+962) is escaping the Feb 2026 stuck SELL.
+  - fw_trend (0.1 p/bar, fixed pips, M1-tuned) blocks 34–39 entry bars on
+    M1, ≤ 11 on M5, ~0 above; M1 −79 / −220, M5 +111 / +20.
+Verdict: narrow StdDev is not a "do not trade" condition here. On M1 the
+  narrow-std entries are the best ones, and every block mostly skips
+  winners. No entry block adopted. Lead only: std<p33 on M1 (both profiles
+  better, same drawdown, 10–11 positive months), but p50 reverses it, so a
+  P sweep (25–45) and a second period are needed before reading anything
+  into it.
+
+TASK V1-T87:  [DONE 2026-12-08; replay only, no code changes]  M1 vs M5+: nature of M1 or fixed-pip exits? (TASKS.txt TASK 73; V1-T76 E4; not MQ4)
+
+Question (user, after V1-T86): results flip between M1 and M5+ (narrow-std
+  entries best on M1, wide-std on M5–M30; touch loses on M1, wins on M5+;
+  candle vote best on M1). Is that the nature of M1 (noise), or our exit
+  levels, which are fixed in pips and tuned for M1?
+Measured (one year, USDJPY): M1 and M5 alike as noise: lag-1 return
+  autocorrelation −0.014 / −0.014, variance ratio (20) 0.97 / 0.95; the
+  market turns slightly trending from M30 (VR 1.07–1.13). The exit scale is
+  what differs: median ATR 1.7 / 4.3 / 8.0 / 11.9 / 17.4 / 35.5 p (M1 … H4),
+  so the retention arm 2.78 p = 1.66 / 0.65 / 0.35 / 0.23 / 0.16 / 0.08 ATR,
+  guard 5 p = 2.98 … 0.14 ATR, cost 1.4 p = 0.83 / 0.33 / 0.17 / 0.12 /
+  0.08 / 0.04 ATR.
+Test (scratchpad t74.py; tools/replay.py loop; warm M1 2000, M5 600,
+  M15–H1 520, H4 300; costs 0.3 p + 0.70 USD): exits as built (pips) vs
+  scaled by f = ATR pips of the first in-trade candle / 1.68 p (the M1
+  median): retention close_pips 2.2 f (arm 2.78 f), guard_pips 5 f.
+  mtm USD (trades):
+                      M1            M5           M15          M30          H1           H4
+  guard pips          +893 (468)    +657 (281)   +161 (116)   −399 (19)    +296 (99)    −509 (0)
+  guard ATR           +465 (171)    +595 (89)    +879 (72)    −345 (5)     −291 (3)     −509 (0)
+  touch_logit pips    +895 (575)    +986 (369)   −38 (129)    +804 (157)   +296 (99)    +406 (37)
+  touch_logit ATR     +1008 (295)   +483 (85)    +224 (41)    −345 (5)     −83 (10)     −189 (10)
+  ATR scaling: win rate 89–100 %, pips per trade × 1.8–8.4, trade count −38 …
+  −97 %; M30+ keep 3–10 trades a year and hold the Feb 2026 stuck SELL.
+  The M1 "control" is not neutral: the candle vote enters after active bars,
+  so the entry ATR is mostly above the yearly median (f > 1) and M1 also
+  loses 49–63 % of its trades.
+  Win rate by StdDev(CP) / ATR at entry, thirds low / mid / wide:
+                      pips              ATR-scaled
+  M1 guard            87 / 82 / 81 %    95 / 93 / 93 %
+  M1 touch_logit      83 / 78 / 79 %    87 / 89 / 90 %
+  M5 guard            72 / 71 / 80 %    83 / 90 / 100 %
+  M5 touch_logit      66 / 73 / 79 %    83 / 89 / 86 %
+  M15 guard           56 / 62 / 72 %    92 / 100 / 96 %
+  M15 touch_logit     56 / 48 / 70 %    71 / 93 / 100 %
+  (M30+ under ATR scaling: too few trades to bucket.)
+Reading:
+  - On M5 / M15 the wide-std lean stays under both exits: not an exit-scale
+    effect there.
+  - On M1 the narrow-std advantage shrinks (guard) or reverses (touch_logit)
+    once the exit is in ATR: part of the M1 behaviour comes from the exit
+    being large in ATR terms (1.66 ATR arm; cost 0.83 ATR), not from noise,
+    which measures the same on M1 and M5.
+  - So both: M1's cost and exit scale relative to its bars (not a noisier
+    price process) and a real wide-std effect on M5 / M15.
+  - The pip exits as built are better on most rows: their small, frequent
+    wins on M5+ beat fewer, larger ones, which leave room for stuck trades.
+    Exceptions: guard M15 (+718) and touch_logit M1 (+114, 11 / 11 months,
+    half the trades), single-year leads only.
+Verdict: keep the exits in pips. E4 (ATR-scaled arm point) does not close
+  the §12 a2 gap without cost; if revisited, scale only on M15 / M1
+  touch_logit and check a second period.
+
+TASK V1-T88:  [DONE 2026-12-08; replay only, no code changes]  StdDev lookback in time, not bars (TASKS.txt TASK 74; not MQ4)
+
+Question (user): the metric lookback is 21 bars on every TF (21 min on M1,
+  3.5 days on H4). Does M1's narrow-std lean (V1-T86 / T87) line up with
+  M5+ once the std lookback covers the same time span, and which lookback
+  per TF gives the clearest, steadiest lean? (The lookback is the std
+  period before entry, not the guard window, which stays at 20 candles.)
+Test (scratchpad t75.py; tools/replay.py loop; guard / touch_logit, exits
+  as built; one year; warm M1 2000, M5 600, M15–H1 520, H4 300): at each
+  entry z = population StdDev of the last W closed closes (pips) / ATR at
+  entry, W = 5, 10, 21, 42, 84, 105, 168, 315, 630, 1260 bars (time span
+  W × TF). Per W: entries split into thirds by z; lean = win rate of the
+  wide third − win rate of the low third (points). Steadiness: same sign in
+  both halves of the year (= same, x flipped).
+  lean (time span):
+    W bars        5        10       21       42       84       105      168      315      630      1260
+    M1 guard      +3=      −1x      −3=      −2=      −1x      +1x      +1x      +0x      +1x      +6=
+                  (5 m)    (10 m)   (21 m)   (42 m)   (1.4 h)  (1.8 h)  (2.8 h)  (5.2 h)  (10.5 h) (21 h)
+    M1 tl         −5=      −7=      −4x      −3=      −2x      +1x      −1x      −1x      −7x      +1x
+    M5 guard      +0x      −4=      +12x     −4=      −9=      −3=      +6x      +7x      +9x      +5x
+                  (25 m)   (50 m)   (1.8 h)  (3.5 h)  (7 h)    (8.8 h)  (14 h)   (26 h)   (52 h)   (105 h)
+    M5 tl         −2x      +0x      +17=     +2x      +1x      +4=      +9=      +10=     +5=      +0x
+    M15 guard     +10=     +18=     +13x     +15=     +0x      +8x      +13x     +3x      −13=     −17x
+                  (1.2 h)  (2.5 h)  (5.2 h)  (10.5 h) (21 h)   (26 h)   (42 h)   (79 h)   (158 h)  (315 h)
+    M15 tl        +30=     +5x      +23=     +5=      −14=     −5x      −5x      −7x      −12=     −10x
+    M30 tl        +2x      −9=      +9x      +17=     +9=      +11x     +0x      +0x      +12=     +8x
+                  (2.5 h)  (5 h)    (10.5 h) (21 h)   (42 h)   (52 h)   (84 h)   (158 h)  (315 h)  (630 h)
+    H1 (both)     +12=     +12x     +0x      +12=     +9x      +3x      +6=      −18x     −20x     +9
+                  (5 h)    (10 h)   (21 h)   (42 h)   (84 h)   (105 h)  (168 h)  (315 h)  (630 h)  (1260 h)
+  (M30 guard 20 trades, H4 37 trades, guard H4 1: too few.) Noise: one
+  third holds 33–190 entries, so a win-rate difference has a standard
+  error of ≈ 4.5 points (M1) to 9–10 points (M15+); with 100 cells a few
+  2–3 SE leans are expected by chance.
+Reading:
+  - M1 does not line up with M5 at equal time spans. At every lookback,
+    5 min to 21 h, M1's lean is −7 … +6 points (≤ 1.5 SE): on M1 the std
+    level carries no win-rate information, and the narrow-std lean of
+    V1-T86 (87 vs 81 %) sits inside that noise. At the same spans M5 / M15
+    swing −14 … +23.
+  - M5–H1: entries in a wide-std market win more often with short to
+    medium lookbacks (about 5–42 bars), and the lean fades or turns
+    negative with very long ones (M15 from 21 h, H1 from 315 h).
+  - No common time span: the positive spans are ~1–2 h and 14–52 h on M5,
+    1–10 h on M15, 21–42 h on M30, 5–42 h on H1. Counted in bars, 21–42
+    fits about as well as any span. For StdDev, the fixed 21-bar lookback
+    is not shown to be the problem.
+Verdict: no change to the std lookback. The time-span idea stays a
+  hypothesis per metric (V1-T76 note "Lookbacks in time, not bars"); std
+  does not support it. Std level stays a logged metric, not a decision
+  input.
+
+TASK V1-T89:  [DONE 2026-12-09; analysis only, no code changes]  StdDev at accurate trade points (TASKS.txt TASK 75; not MQ4)
+
+Question (user): assuming the trades are accurate, what are StdDev(CP) and
+  StdDev(OP) at the trade (BUY / SELL) and CLOSE points, and is there a
+  common relationship a sensor could use? (Guess: wide std for a trade,
+  narrow for a close; M1 the exception.)
+Features at closed bar t (N = 21, population std, pips): z = std(CP) / ATR,
+  r = std(CP) / std(OP) (= std now vs one bar ago, V1-T85), ds = ln(std_t /
+  std_t−5), b = (close − mean21) / std21 = position in its own band (signed;
+  measured toward the trade's / pivot's side).
+View 1, ideal points in hindsight (scratchpad t76.py): ZigZag on closes,
+  reversal at 3 × ATR(21); trough = ideal BUY entry and SELL close, peak =
+  ideal SELL entry and BUY close. One year; M1 14264 pivots, M5 2513, M15
+  837, H1 150; median leg 20–25 bars. Event study (mean; M1 / M5, M15 and
+  H1 nearly identical):
+    bars from pivot   −10    −3     −1     0           +1     +3     +5     +10   ordinary
+    b (pivot side)    0.3    0.9    1.4    1.9–2.2     1.0    0.3    0      −0.6  0.1–0.3
+    r                 1.00   1.01   1.04   1.09        1.01   0.98   0.98   0.99  0.99–1.00
+    ds                −0.01  +0.02  +0.07  +0.15       +0.17  +0.13  −0.03  −0.04 −0.02
+    z                 1.30   1.33   1.37   1.44 (M1)   1.43   1.38   1.32   1.24  1.26
+  AUC pivot bar vs other bars: |b| 0.81–0.85, r 0.71–0.75, ds 0.63–0.66,
+  z 0.61–0.62; trough vs peak by b 0.99–1.00. Causal: |b| ≥ 2.5 (4 % of
+  bars) → a pivot on that side within 0..+2 bars 30 % of the time (base
+  17–19 %; H1 20 vs 12 %); |b| ≥ 2.0 → 25–26 %.
+View 2, the bot's trades (scratchpad t77.py; guard / touch_logit, exits
+  as built, M1–H1): the candle vote enters with price already stretched its
+  way (b ≈ +1.5, 20–35 % at b ≥ 2). Winners vs losers at entry: AUC 0.46–0.55
+  for b, r, ds; z 0.56–0.60 on M5–M30 (the V1-T86 wide-std lean), 0.47–0.49
+  on M1 / H1. Retention exits sit in the climax state: b +1.2 … +1.46 on the
+  trade's side, ds +0.16 … +0.31, r 1.00–1.03.
+Reading:
+  - One relationship on every TF, M1 included: an accurate turning point
+    is a std climax. The std expands (≈ +15 % over 5 bars, r spikes to 1.09
+    on the pivot bar), price sits at its own band edge (|b| ≈ 2); within
+    1–3 bars the std contracts (r < 1) and price crosses back through the
+    mean within ≈ 5 bars.
+  - An accurate CLOSE and the next accurate entry are the same bar, so the
+    std cannot tell them apart; "wide for a trade, narrow for a close" does
+    not hold. Direction comes from the band side (sign of b), close vs open
+    from whether a trade is held.
+  - Partly built in (a pivot bar is the extreme close). As a forward signal
+    the band edge lifts the turning-point odds 1.6–1.8 ×, but 70 % of
+    band-edge bars are continuation: no fade entry.
+  - At the bot's entries the std state does not separate winners from
+    losers; retention already closes at the climax.
+Sensor lead: a climax CLOSE (profit side), tested in V1-T90.
+
+TASK V1-T90:  [DONE 2026-12-09; replay only, no code changes]  Climax close vs profit retention (TASKS.txt TASK 76; not MQ4)
+
+Sensor (scratchpad t78.py): in a trade with open profit ≥ 1.5 p (costs
+  1.4 p), CLOSE at bar t when b_t−1 ≥ 2.0 on the trade's side, r_t < 1 and
+  b_t < b_t−1 (V1-T89 features). Variants on guard / touch_logit (the +5 p
+  signal exits and the touch window as built): base = retention
+  (closeOnProfitPercentageSIG); replace = climax only (retention disarmed);
+  either = retention or climax, first to fire; below = climax only while
+  the peak < 2.78 p (the retention arm), retention above. One year; warm M1
+  2000, M5 600, M15–H1 520, H4 300; costs 0.3 p + 0.70 USD.
+  mtm USD (climax closes a year):
+                      M1           M5           M15          M30          H1           H4
+  guard base          +893         +657         +161         −399         +296         −509 (no trade)
+   replace            +154 (15)    −9 (8)       −87 (5)      −387 (2)     −311 (4)     = base
+   either             +906 (10)    +190 (4)     +162 (1)     −399 (0)     +286 (1)     = base
+   below              +883 (3)     +163 (1)     +161 (0)     = base       = base       = base
+  touch_logit base    +895         +986         −38          +804         +296         +406
+   replace            −290 (11)    −28 (8)      +45 (11)     +765 (13)    −236 (4)     +161 (3)
+   either             −242 (4)     +971 (5)     −35 (1)      +796 (2)     +286 (1)     = base
+   below              −258 (1)     +959 (1)     = base       = base       = base       = base
+Reading:
+  - The climax close is rare: 0–15 closes a year. Its own trades are
+    break-even to profitable (0 … +248 USD), but too few to matter.
+  - replace loses on 9 of 11 rows: without retention the trades run on to
+    the +5 p signal exit or the touch window and give gains back.
+  - below the arm: the gap is real (no profit cover below 2.78 p), but a
+    band-edge climax almost never happens there (0–3 a year): trades that
+    peak below the arm never stretched price to its band edge.
+  - either / below change the totals through the path, not the sensor:
+    1–4 climax closes shift later entries into a stuck trade (M5 guard
+    −470 … −490, M1 touch_logit −1137 … −1153 into the Feb 2026 SELL).
+Verdict: not better than closeOnProfitPercentageSIG; retention already
+  closes in the climax state (V1-T89 view 2). Not built. The §12 a2 gap
+  (nothing below the arm point) needs a different cover: the climax does
+  not reach it.
+
 ================================================================================
 10. TASK STATUS BOARD (update as work lands)
 ================================================================================
+  V1-T90   B       DONE        climax close vs retention (TASK 76):
+                               replay only; rare, not better, not built
+  V1-T89   B       DONE        StdDev at accurate trade points (TASK 75):
+                               std climax at every turn, all TFs
+  V1-T88   B       DONE        StdDev lookback in time, not bars (TASK
+                               74): replay only; no common span, keep 21
+  V1-T87   B       DONE        M1 vs M5+: noise or fixed-pip exits? (TASK
+                               73, E4): replay only; keep pip exits
+  V1-T86   B       DONE        narrow StdDev → no entry? (TASK 72): replay
+                               only; blocks skip winners, no consistent sign
+  V1-T85   B       DONE        StdDev CP / OP ratio as a sensor input
+                               (TASK 71): replay only, no gain, not built
   V1-T84   C       DONE        code cleanup (TASK 69): legacy strategies and
                                modes removed, renumbered 1 guard / 2 candle /
                                3 mq4, profiles renamed (old names alias)

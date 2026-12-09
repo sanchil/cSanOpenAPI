@@ -1109,6 +1109,9 @@ Execution policy (all strategies)
           wicked 0.1–0.25 ATR its way), except M30 bal 0.7: 3 rescued trades that lost (−50 USD).
         - The StdDev expansion condition (CP / OP > 1) is the worst variant everywhere.
       Verdict: no gain; body balance repeats what touch and the open profit already see. Not built.
+      Follow-up TASK 71 (V1-T85, 2026-12-08): the CP / OP ratio alone as a touch-window pass (r > 1 and
+      in profit) = touch on M5–H4; as a contraction exit (r < 1 for 2–3 bars while in profit) no
+      consistent sign across TFs. Not built.
 
 
 15. SUCCESSFUL SENSORS AND PROFILES (TASK 67, 2026-12-08)

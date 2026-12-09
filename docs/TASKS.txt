@@ -1516,14 +1516,64 @@ Remove unused legacy code.
 Remove redundant strategies and renumber the strategies.
 Rename the profiles to drop the strategy part from its nomenclature 
 
+TASK 70:
+
+Please evaluate kinetic_v2 in guard profile (instead of peak and trough) for m5, m15, m30, h1 and h4
+
+TASK 71:
+
+StdDev CP / OP ratio as a sensor input (follow-up to the question after TASK 70; earlier checks in docs/algo.txt §14.12–14.13).
+Run both replays, one year, M5 / M15 / M30 / H1 / H4, against guard and touch_logit:
+- Touch window: ratio StdDev(CP) / StdDev(OP) > 1 while the trade is in profit counts as a PASS in the touch window (touch OR logit OR ratio).
+- Profit side: while the trade is in profit, a ratio < 1 for a few bars (the move contracting) closes the trade or tightens the retention exit.
+Update the specs (docs/design_v1.txt) with the results.
+
+TASK 72:
+
+Narrow StdDev means a sideways market: do not open a trade (follow-up to TASK 71; the CP / OP ratio is 1 in both quiet and wide markets, so the std level is the variable).
+Replay, one year, M1 / M5 / M15 / M30 / H1 / H4, on guard and touch_logit, three entry blocks:
+- none (as today)
+- block new entries when StdDev(CP) / ATR is in the bottom third (also bottom half) of its own recent history
+- the existing firewall trend lens fw_trend (|EMA15 slope| > 0.1 pips / bar, else no entry)
+Replay only, no code changes. Count the profitable trades a block skips, not only the losers. Record the results in the specs (docs/design_v1.txt).
+
+TASK 73:
+
+Is the M1 vs M5+ difference the nature of M1, or our fixed-pip exit levels? (follow-up to TASK 72; experiment E4 of V1-T76)
+M1 and M5 measure alike as noise (autocorrelation, variance ratio), but the exit levels are fixed in pips: the retention arm 2.78 p is 1.66 ATR on M1, 0.65 on M5 and 0.08 on H4.
+Replay, one year, M1 / M5 / M15 / M30 / H1 / H4, guard and touch_logit: the exit levels as today (pips) vs scaled by ATR at entry to M1's values in ATR terms (retention close 2.2 p and guard 5 p times ATR / 1.68 p, the M1 median ATR).
+Compare the results and whether the M1 vs M5+ flips (std level at entry, win rates) remain.
+Replay only, no code changes. Record the results in the specs (docs/design_v1.txt).
+
+TASK 74:
+
+StdDev lookback window in time, not bars (follow-up to TASK 73). The lookback is the number of past bars the StdDev is computed over before entry (today 21); it is not the guard window (candles after entry, touch_n). 21 bars is 21 minutes on M1 but 105 minutes on M5; on M1 narrow-std entries win more often, on M5+ wide-std entries do.
+The lookback length is a tunable parameter, and different timeframes may need different lookback sizes.
+Replay, one year, M1 / M5 / M15 / M30 / H1 / H4, guard and touch_logit entries (exits as built): bucket each entry by StdDev(CP) / ATR measured over several lookbacks (5 … 1260 bars, so equal time spans can be compared across timeframes: M1 105 bars = M5 21 bars = 105 min) and compare the win rate and USD of the low / mid / wide thirds.
+Does M1 line up with M5 once the window covers the same time? Which lookback per timeframe gives the clearest and steadiest lean? The guard window stays as built (20 candles).
+Replay only, no code changes. Record the results in the specs (docs/design_v1.txt).
+
+TASK 75:
+
+No code change expected.
+
+Theory: 
+StdDev is a heart beat much like any indicator and throws up values at every bar for CP and OP.
+We make trades(BUY/SELL) or CLOSE on bars at specific conditions. Assuming that the trades are accurate 
+then at that specific instance what might be the values of STDDEV for OP and CP. 
+From those values is it possible to forge a common realtionship for Trade(BUY/SELL) and CLOSE.
+The assumption of a wide std for trade and naarrow std for close is an guess (M1 being an exception)
+What other possible relationship the std on actual trade point be telling.
+That is the question. From that model a sensor may be developed.
 
 
+TASK 76:
 
-
-
-
-
-
-
-
-
+Climax close: a profit sensor from the StdDev heartbeat (follow-up to TASK 75). At accurate turning points price sits at the edge of its own 21-bar band (about 2 std from the mean) with the std expanding, and on the next bars the std contracts (CP / OP ratio < 1) and price falls back.
+Sensor: in a trade in profit (above costs), price was at its band edge on the trade's side on the previous bar, and on this bar the ratio drops below 1 and price retreats from the edge → CLOSE.
+Is it better than closeOnProfitPercentageSIG (profit retention)? Replay, one year, M1 / M5 / M15 / M30 / H1 / H4, guard and touch_logit:
+- replace: climax close instead of retention
+- either: retention or climax, whichever fires first
+- below the arm: climax only while the peak is below the retention arm point (2.78 p), retention unchanged above
+It counts as better only if it helps on most timeframes.
+Replay only, no code changes. Record the results in the specs (docs/design_v1.txt).
