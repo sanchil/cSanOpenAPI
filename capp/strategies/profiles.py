@@ -106,6 +106,18 @@ class StrategyProfile:
     # entry MA gate (TASK 39 follow-up): (fast, mid) IMA periods; flat entries
     # need fast > mid for BUY, fast < mid for SELL. None = off
     entry_ma_gate: Optional[Tuple[int, int]] = None
+    # zigzag guard window (TASK 95 / 96, V1-T107 / T108): ZigZagSensor(k) is the
+    # window's only sensor (PASS once the k × ATR zigzag trend agrees with the trade,
+    # else CLOSE after touch_n candles); 0 = off; needs touch_k = 0
+    zigzag_k: float = 0.0
+    # split exit (TASK 89 / 90 / 96, V1-T101 / T102 / T108): while the trade is in a
+    # loss >= split_atr × entry ATR, peak_trough closes it: "any" = CLOSE / SIDEWAYS /
+    # opposite, "opp" = opposite only; "off" = no split exit. A loss close (opt-in)
+    # how the zigzag joins touch / bayes / logit in the window: "or" = one more pass
+    # route, "and" = required together with them (TASK 96b, V1-T109)
+    zigzag_join: str = "or"
+    split_exit: str = "off"
+    split_atr: float = 1.0
 
     def __post_init__(self) -> None:
         try:
@@ -127,10 +139,16 @@ class StrategyProfile:
             raise ValueError(f"profile {self.name}: loss_pct, loss_arm >= 0, mode swing | step")
         if not (self.logit_w == -1.0 or self.logit_w >= 0):
             raise ValueError(f"profile {self.name}: logit_w >= 0, or -1 (auto)")
-        if self.logit_w != 0 and self.touch_k <= 0:
-            raise ValueError(f"profile {self.name}: logit_w needs the touch guard (touch_k > 0)")
+        if self.logit_w != 0 and self.touch_k <= 0 and self.zigzag_k <= 0:
+            raise ValueError(f"profile {self.name}: logit_w needs a guard window (touch_k or zigzag_k > 0)")
         if self.bayes_hi > 0 and self.touch_k <= 0:
             raise ValueError(f"profile {self.name}: bayes_hi needs the touch guard (touch_k > 0)")
+        if self.zigzag_k < 0 or self.zigzag_join not in ("or", "and"):
+            raise ValueError(f"profile {self.name}: zigzag_k >= 0, zigzag_join or | and")
+        if self.split_exit not in ("off", "any", "opp") or self.split_atr < 0:
+            raise ValueError(f"profile {self.name}: split_exit off | any | opp, split_atr >= 0")
+        if (self.zigzag_k > 0 or self.split_exit != "off") and self.strategy != STRAT_GUARD:
+            raise ValueError(f"profile {self.name}: zigzag_k / split_exit need Strategy_1 (guard)")
         if self.entry_ma_gate is not None:
             g = tuple(int(x) for x in self.entry_ma_gate)
             if len(g) != 2 or g[0] not in SLOPE_MAS or g[1] not in SLOPE_MAS or g[0] >= g[1]:
@@ -169,11 +187,17 @@ class StrategyProfile:
                          f"(arm {self.retention_close_pips:g}p)")
             if self.touch_k > 0:
                 parts.append(f"touch={self.touch_k:g}ATR/{self.touch_n}bars")
+            if self.touch_k > 0 or self.zigzag_k > 0:
                 if self.bayes_hi > 0:
                     parts.append(f"|bayes>={self.bayes_hi:g}(κ{self.bayes_kappa:g})")
                 if self.logit_w:
                     w = "min(1,30/TF)" if self.logit_w == -1.0 else f"{self.logit_w:g}"
                     parts.append(f"|logit>=0.7(w {w})")
+            if self.zigzag_k > 0:
+                j = ("&" if self.zigzag_join == "and" else "|") if (self.touch_k > 0 or self.logit_w or self.bayes_hi > 0) else ""
+                parts.append(f"{j}zigzag={self.zigzag_k:g}ATR/{self.touch_n}bars")
+            if self.split_exit != "off":
+                parts.append(f"split={self.split_exit}>={self.split_atr:g}ATR")
             if self.loss_pct > 0:
                 parts.append(f"loss={self.loss_mode}{self.loss_pct:.0%}(arm {self.loss_arm:g}p)")
         if self.entry_ma_gate:
@@ -222,6 +246,18 @@ _ALL = [
     _p("loss", "guard + loss-deepening sensor: CLOSE when the loss passes 1.3 × the "
        "previous bar's max loss (floor 20 p) (TASK 52 step arm20 30 %; TASK 62)",
        strategy=STRAT_GUARD, loss_pct=0.30, loss_arm=20.0, loss_mode="step"),
+    _p("zigzag", "guard + zigzag guard window: CLOSE if the k = 2 ATR zigzag trend has not "
+       "agreed with the trade within 20 closed candles (TASK 95 / 96; D1 / H4 lead)",
+       strategy=STRAT_GUARD, zigzag_k=2.0, touch_n=20),
+    _p("touch_zigzag", "touch OR zigzag: the trade passes the 20-candle window when it moves "
+       "0.1 ATR its way or the k = 2 ATR zigzag trend agrees (TASK 96b)",
+       strategy=STRAT_GUARD, touch_k=0.1, touch_n=20, zigzag_k=2.0),
+    _p("zigzag_logit", "zigzag OR logit: the trade passes when the k = 2 ATR zigzag trend agrees "
+       "or sigmoid(Σ w · logit(candle P)) >= 0.7, w = min(1, 30 / TF min) (TASK 96b)",
+       strategy=STRAT_GUARD, zigzag_k=2.0, touch_n=20, logit_w=-1.0),
+    _p("zigzag_split", "zigzag + split exit: while the loss is >= 1 entry ATR, the opposite "
+       "candle vote closes the trade (TASK 89 / 90 / 96; H4 / D1 only, a loss close)",
+       strategy=STRAT_GUARD, zigzag_k=2.0, touch_n=20, split_exit="opp", split_atr=1.0),
     _p("guard3", "guard with a 3-pip guard phase", strategy=STRAT_GUARD, guard_pips=3.0),
     _p("guard10", "guard with a 10-pip guard phase", strategy=STRAT_GUARD, guard_pips=10.0),
     _p("guard_fm", "guard + entry gate: BUY only if ima5 > ima14, SELL only if "

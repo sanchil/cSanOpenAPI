@@ -18,6 +18,8 @@ from .signals import (
     slope_distribution_sig,
 )
 from .body_vote import body_vote
+from .zig_zag import ZigZagReading, ZigZagSig, zig_zag_sides, zig_zag_sig, zigZagSIG
+from .oracle_trend import OracleTrendReading, OracleTrendSig, oracle_trend_sides, oracleTrendSIG
 from .stats import (
     compute_stencil_kinematics,
     computeStencilKinematics,
@@ -28,6 +30,15 @@ from .stats import (
 )
 
 __all__ = [
+    "ZigZagReading",
+    "ZigZagSig",
+    "zig_zag_sides",
+    "zig_zag_sig",
+    "zigZagSIG",
+    "OracleTrendReading",
+    "OracleTrendSig",
+    "oracle_trend_sides",
+    "oracleTrendSIG",
     "SanSignals",
     "T_SIG",
     "DTYPE",

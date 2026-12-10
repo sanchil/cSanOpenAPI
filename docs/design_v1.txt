@@ -783,6 +783,11 @@ Out of scope (unless a task explicitly reopens them):
   V1-T102 DONE       TASK 90: V1-T101 split exit with a loss threshold (L 0.5 / 1 / 2 ATR) ± cooling, M5–D1: M5–H1 every variant loses (best M30 −369), H4 / D1 keep +14053..+36256 with steadier later years; on M5–H1 the base earns only by holding losers (2026-12-10)
   V1-T103 DONE       TASK 91: swap (US − JP rate ± 0 / 1 / 2 % markup, per day held) on H4 / D1 split exit, pruners, base, candle: split exits and pruners lose 2–5 % (short holds), base loses most (D1 +9674 → +1447 at 1 %); steadiest late years: D1 Ho L1 / P0f, H4 P1f / Ho L2 (2026-12-10)
   V1-T104 BUILT      TASK 92: bot efficiency scale: oracle_max_profit (exact DP ceiling) + zigzag_profit (prominent turns, k × ATR) in capp/physics/metrics.py, tools/oracle_eval.py → docs/oracle_readings.csv (M1–D1, one year + every full year); intraday bots 1–5 % of zz4, H4 split 15 %, D1 split 52 % (2026-12-10)
+  V1-T105 BUILT      TASK 93: capp/signals/oracle_trend.py OracleTrendSig (forward oracle programme, h = k × ATR; side + edge); equals a causal zigzag (flips = hindsight legs); traded alone it loses exactly the cost on M1–M15, small gross edge only M30+ k4 / H4 / D1; not wired (2026-12-10)
+  V1-T106 BUILT      TASK 94: capp/signals/zig_zag.py ZigZagSig (causal zigzag: side, pivot, bars, ext_atr); oracle / zigzag trend as entry filter or guard-window sensor: M5 zz2 EF +1460 vs +657, H4 zz2 fresh-leg +5972 (both decades +), D1 trend window +14840..+15365 vs +10427; OR with touch adds nothing; M15–H1 stuck (2026-12-10)
+  V1-T107 BUILT      TASK 95: capp/sensors ZigZagSensor / OracleTrendSensor (primed from new EntryContext.history), tested alone and OR-ed with touch / touch_logit in the guard window: OR changes nothing (touch passes first); alone D1 +14840 vs +10427, H4 +2482..+3602 vs +1462, M5 ≈ touch; not wired (2026-12-10)
+  V1-T108 BUILT      TASK 96: Strategy_1 zigzag guard window (zigzag_k, EntryContext.history) + split exit (split_exit off|any|opp, split_atr, _GuardPosition.atr0); opt-in profiles zigzag / zigzag_split; reproduces the replay harness; H4 +14669, D1 +34557, zigzag alone D1 +14840 (2026-12-10)
+  V1-T109 BUILT      TASK 96 part 2: zigzag_join or|and; profiles touch_zigzag, zigzag_logit; M1–D1 replay: zigzag_logit M1 +942 / M5 +1137, = zigzag on H4 / D1; touch_zigzag = guard (2026-12-10)
   V1-T77..T83 PLANNED  architecture refactor roadmap (TASK 68): BarContext + metrics consolidation, incremental indicators, shared engine + Broker, StateStore keyed by position_id, Signal contract + SignalSet, profiles as data, legacy quarantine; review docs/task68_architecture_review.md (2026-12-08)
   V1-T76 PLANNED     sensor parameters per timeframe (TASK 65 / 66): tunable list + armed-flip experiments E1–E4 (docs/algo.txt §14.10–14.11); notes only, no code (2026-12-07)
   V1-T75 BUILT       logit pass in the touch window (TASK 63 + w follow-up): LogitSensor OR-ed with touch, w = min(1, 30 / TF minutes) (logit_w_for_tf); opt-in profile s10_touch_logit (2026-12-07)
@@ -5334,9 +5339,265 @@ Reading: intraday bots capture 1–5 % of the main turns; the H4 / D1 split exit
 Use: python tools/oracle_eval.py (refresh after new bars); divide a replay's net USD
   by the matching zz4 (or zz2) USD. Not wired into tools/replay.py yet.
 
+TASK V1-T105:  [BUILT 2026-12-10; signal class, not wired]  Causal oracle trend signal (TASKS.txt TASK 93; not MQ4)
+
+Question (user): can a bot come close to the oracle ceiling (V1-T104) even if humans
+  cannot? Reasoning: cut losers, hug the trend, more short prudent trades; take profits
+  quickly on noisy short timeframes, ride the trend on long ones.
+Discussion (stage 1):
+  - The oracle's profit comes entirely from knowing where each move ends. Any causal
+    version learns of a turn only after price has moved some distance h past it, so
+    it gives up ~h at each entry and ~h at each exit: per leg it keeps leg − 2h − cost.
+  - Running the oracle's dynamic programme forward on closed bars is causal: the
+    best value of a path ending long (L), short (S) or flat (F) now. L − S lies in
+    [−h, +h]; its sign says which side the hindsight trader would hold if the series
+    ended now. With h = k × ATR this is a causal zigzag of threshold k × ATR.
+  - So the realistic question is whether a causal turn detector has a positive gross
+    edge: on a random walk (M1 / M5 measured VR ≈ 0.95–0.97, V1-T87) it is zero, and
+    the costs make it negative.
+Built (stage 2): capp/signals/oracle_trend.py (exported from capp.signals):
+  OracleTrendSig(k=2.0, theta=1.0).update(close_pips, atr_pips) →
+  OracleTrendReading(side BUY / SELL / NOSIG, edge = (L − S) / h in [−1, 1], h);
+  hysteresis: side flips when |L − S| >= θ·h. reset(); batch oracle_trend_sides();
+  alias oracleTrendSIG. Stateful, O(1) per bar, market-bound (rebuild from the
+  history seed). No T_SIG field, no strategy (G26).
+Verified: class = study implementation on M15 2018–26 (all bars, k = 1 / 2 / 4); its
+  side flips match the hindsight zigzag leg counts (k1 25,363 vs 25,621; k2 10,459
+  vs 10,402; k4 3,581 vs 3,378). Smoke test unchanged.
+Test (scratchpad t109.py): trade the side alone, always in, executor policy
+  (opposite closes, re-open next bar), costs 1.41 p, close to close; USD per year:
+                 k0.5      k1        k2        k4       (trades / yr at k2)   hindsight zz2 / yr
+  M1 (1 y)       −70,358   −46,263   −21,427   −8,365   23,252                128,541
+  M5 (1 y)       −14,547   −9,804    −4,739    −2,316   4,158                 61,585
+  M15 2018–26    −4,489    −2,696    −1,171    −280     1,276                 36,056
+  M30 2018–26    −2,200    −1,010    −141      +108     602                   25,802
+  H1 2011–26     −999      −387      −197      +145     292                   17,051
+  H4 2007–26     +117      +148      −173      −44      72                    9,120
+  D1 1989–2026   +52       −82       +102      +117     11                    3,586
+  M1–M15: the loss per trade is −0.92 USD = −1.45 p, the cost itself: gross ≈ 0. The
+  causal detector catches every turn the hindsight zigzag catches (same counts) but
+  keeps nothing of it. From M30 / H1 at k4 and on H4 / D1 a small gross edge appears
+  (+0.5..+31 USD per trade), inconsistent across k.
+Reading: a bot cannot approach the oracle by detecting turns faster; the
+  hindsight-to-causal gap is the whole profit on M1–M15. "More trades = more profit"
+  needs an edge per trade first; trend hugging by a turn detector has none intraday.
+  Next: TASK 94 (zig_zag_sig) is this signal with explicit pivots; useful as a trend
+  side / filter or a trend-hugging exit, not as a stand-alone entry.
+Follow-up (user, 2026-12-10): higher k, and inside the signal infrastructure.
+  Stand-alone, USD per year (trades / yr):
+                 k4             k6             k10            k15
+    M1 (1 y)     −8365 (8312)   −5786 (4290)   −3172 (1740)   −2291 (850)
+    M5 (1 y)     −2316 (1457)   −1839 (746)    −482 (269)     +122 (120)
+    M15 18–26    −280 (443)     +26 (224)      −36 (95)       +306 (45)
+    M30 18–26    +108 (206)     +292 (105)     +305 (45)      +83 (24)
+    H1 11–26     +145 (104)     +143 (54)      +72 (23)       +21 (11)
+    H4 07–26     −44 (26)       +4 (13)        −11 (5)        +96 (3)
+    D1 89–26     +117 (4)       +30 (2)        +32 (1)        +62 (0.4)
+    Higher k only trades less; win rate 27–43 % (trend-following profile).
+  Inside Strategy_1 (scratchpad t110.py): t_sig.peak_trough_sig replaced per variant
+    by the oracle side (mode "oracle", candle score gate skipped); profit retention,
+    +5 p opposite-side exit, touch_logit guard window and executor unchanged; "hug" =
+    the opposite oracle side also closes a losing trade. mtm USD, guard (touch_logit
+    similar unless noted), candle-vote entry for reference:
+                 candle    k2       k4       k6       k10      best hug
+    M5 (1 y)     +657      −360     −331     −94      −335     k10 −2269 (2587 tr/yr)
+    M15 18–26    −2807     −2254    −2328    −1775    −1955    k10 −7625
+    M30 18–26    −2309     −2847    −1698    −763     +1082    k10 −2307
+                                                      (2018–22 +1847, 2023–26 −765)
+    H1 11–26     −5306     −4186    −4163    −5308    −3753    k4 −3807
+    H4 07–26     +1354     +4212    +1213    +1971    +2142    k6 +3588 (late +814)
+                           (touch_logit k4 +4156, both halves +)
+    D1 89–26     +9674     +6562    +4037    +3785    +769     k2 +31251 (late +731)
+  Reading: as an entry the oracle side does not beat the candle vote intraday;
+    without hug it still gets stuck (no loss close), with hug it trades thousands of
+    times and loses the cost. H4: better than the candle base (+1.2k → +4.2k) but far
+    below the candle split exit (V1-T101 H +16216). D1: hug k2 +31251 ≈ the split
+    exit (+37151), i.e. the same "cut losers on the slow timeframe" effect.
+
+TASK V1-T106:  [BUILT 2026-12-10; signal class + replay, not wired]  zig_zag_sig and trend filters in the guard window (TASKS.txt TASK 94; not MQ4)
+
+Built: capp/signals/zig_zag.py ZigZagSig(k) (aliases zig_zag_sig, zigZagSIG; batch
+  zig_zag_sides; exported from capp.signals). Streaming form of zigzag_profit:
+  update(close_pips, atr_pips) → ZigZagReading(side BUY up-leg / SELL down-leg,
+  pivot (pips), bars since the pivot's own bar, ext_atr = signed move from the pivot
+  in ATR, legs). O(1), market-bound. Verified: pivots = zigzag_profit legs + 1 on
+  M15 2018–26 (k2 10,403, k4 3,379); side = OracleTrendSig side on 96.9 % (k2) /
+  90.9 % (k4) of bars; smoke test unchanged. The loop mirrors the L2 metric (L2 may
+  not import L3): keep the two in step.
+Test (user: use them as filters like touch / logit, or combined; scratchpad
+  t111.py): candle-vote entries, Strategy_1 as built; trend = OracleTrendSig (or)
+  or ZigZagSig (zz), k = 2 / 4:
+  EF   entry filter: open only in the trend's direction (guard)
+  EFf  EF + fresh leg: zigzag ext_atr <= 2k (guard)
+  Wt   guard window = trend sensor alone (PASS once the trend side = the trade side;
+       FAIL = no agreement within 20 candles, closes the trade)  (touch_logit)
+  W+   window AnyOf(touch, logit, trend);  W&  window AllOf(AnyOf(touch, logit), trend)
+Results, mtm USD (base guard / touch_logit first):
+  M5 (1 y)     +657 / +985     zz2 EF +1460 (474 tr / yr, 76 %, no stuck), zz2 Wt +896;
+                               k4 variants +25..+692; zz2 EFf −203
+  M15 18–26    −2807 / −2795   all −1811..−2807 (zz4 EF best); every run stuck
+  M30 18–26    −2309 / −2235   all −2131..−3163; stuck
+  H1 11–26     −5306           all −4285..−5389; stuck (SELL 2011)
+  H4 07–26     +1354 / +1462   or4 W& +6329 (2017–26 −1490); zz2 EFf +5972 (2007–16
+                               +4360, 2017–26 +1612, no stuck trade, dd −2189);
+                               zz4 Wt +3602; or2 W& +3159
+  D1 89–26     +9674 / +10427  or2 = zz2 W& +15365 (1989–2007 +11007, 2008–26 +4358),
+                               Wt +14840 (late +5240), zz2 EF +12079 (late +5264)
+Findings:
+  - W+ (trend OR-ed into touch / logit) changes nothing: touch passes first.
+  - The useful forms are the trend sensor that can FAIL a trade (Wt, W&) and the
+    entry filter (EF). On M5 the zigzag entry filter doubles the one-year result;
+    on H4 the fresh-leg filter is the only variant with both decades positive and
+    no stuck trade; on D1 the trend window adds ~+5000 and lifts the later years.
+  - M15–H1: no filter frees the multi-year stuck trade (they act only at entry or in
+    the first 20 candles).
+  - oracle and zigzag give the same window results at k2; the zigzag's leg position
+    (EFf) is the one thing only it can do.
+  - All below the H4 / D1 split exit (V1-T101 / T102: +14000..+16200 / +34000..+37150).
+Verdict: leads, not built: M5 zz2 entry filter (one year only); H4 zz2 fresh-leg
+  filter; D1 trend window (Wt / W&). Untested: these filters together with the split
+  exit on H4 / D1, and M5 over several years (needs native M5 bars).
+Zigzag traded directly (TASK 94 "trade on those"; scratchpad t112.py = t110 with
+  ZigZagSig): stand-alone USD / yr within noise of OracleTrendSig on every timeframe
+  (M1 k2 −22,013 vs −21,427 ... D1 k2 +113 vs +102). As Strategy_1's entry, guard
+  (zigzag / oracle): M5 k2 −370 / −360; M15 k10 −1947 / −1955; H1 k10 −3900 / −3753;
+  H4 k2 +5152 / +4212; D1 k2 hug +30210 / +31251. Same reading as V1-T105.
+Harness: scratchpad t111.py, t112.py.
+
+TASK V1-T107:  [BUILT 2026-12-10; sensors, not wired]  Oracle and zigzag as sensors (TASKS.txt TASK 95; not MQ4)
+
+Built (capp/sensors):
+  - base.EntryContext.history: optional ((close pips, ATR pips), …) of the closed
+    bars before the first in-trade candle, oldest → newest; default (); dropped by
+    to_dict() (not persisted). Additive: existing sensors ignore it.
+  - sensors._TrendSensor → ZigZagSensor(k) (kind "zigzag", wraps ZigZagSig) and
+    OracleTrendSensor(k) (kind "oracle_trend", wraps OracleTrendSig); registered,
+    exported from capp.sensors. start() primes the signal from ctx.history;
+    update(ci) feeds the candle close (ATR from the candle, else the entry ATR).
+    PASS once the trend side = the trade side; never FAIL alone (GuardWindow gives
+    the FAIL); value +1 with / −1 against / 0 none. State = the primed signal
+    (to_dict / sensor_from_dict round trip checked).
+  Strategy_1 does not pass history yet (the replay injects it): wiring = build
+  EntryContext(history=…) in _guard_start_sensors + a profile field for the kind / k.
+Verified: primed sensor side = market signal side on every bar; GuardWindow FAILs a
+  SELL in a steady uptrend on candle 20, PASSes a BUY at once; smoke test unchanged;
+  "alone" reproduces the V1-T106 Wt results to the dollar (H4 slice and all runs).
+Test (scratchpad t113.py; candle-vote entries; touch_logit window settings, 20 candles,
+  touch 0.1 ATR): alone = GuardWindow(X); tOR = GuardWindow(AnyOf(Touch, X));
+  tlOR = GuardWindow(AnyOf(Touch, Logit, X)); X = zz / or, k = 2 / 4. mtm USD:
+                 guard / touch / touch_logit   alone (zz2 / or2 / zz4 / or4)        tOR / tlOR
+  M5 (1 y)       +657 / +870 / +985            +903 / +408 / +99 / +104             +677..+857 / +665..+692
+  M15 18–26      −2807 / −2795 / −2795         −2713 / −2730 / −2751 / −2757        = base
+  M30 18–26      −2309 / −2265 / −2235         −2288 / −2176 / −2286 / −3163        ≈ base
+  H1 11–26       −5306 (all)                   −5306 / −5306 / −5377 / −5377        = base
+  H4 07–26       +1354 / +1462 / +1462         +2482 / +3159 / +3602 / +1833        = base
+  D1 89–26       +9674 / +10427 / +10427       +14840 / +14840 / +8970 / +11622     = base
+  (D1 zz2 / or2 alone: 1989–2007 +9599, 2008–26 +5240, no stuck trade.)
+Findings:
+  - OR with touch or touch_logit = the base on every timeframe: touch (0.1 ATR) passes
+    almost every trade first, so a third pass route never matters.
+  - Alone, the trend sensor is a stricter gate (the trade must have the trend with it
+    within 20 candles, else it is closed): it helps on H4 (+1100..+2200) and D1 at
+    k2 (+4400, later years +5240 vs +2072); on M5 zz2 ≈ touch (+903 vs +870), below
+    touch_logit; M15–H1 unchanged (stuck trades).
+  - Zigzag and oracle equal at k2 on D1; differ at k4 (H4 zz4 +3602 vs or4 +1833).
+Verdict: useful only as the window's own sensor (not OR-ed); lead: D1 window =
+  ZigZagSensor(2) (opt-in, it closes trades = loss close). Not wired.
+Harness: scratchpad t113.py.
+
+TASK V1-T108:  [BUILT 2026-12-10; opt-in profiles, not live]  Zigzag guard window and split exit wired into Strategy_1 (TASKS.txt TASK 96)
+
+Built:
+  - profiles.StrategyProfile: zigzag_k (0 = off; the guard window = GuardWindow(
+    ZigZagSensor(k), touch_n); needs touch_k = 0), split_exit (off | any | opp) and
+    split_atr (L). Validated (Strategy_1 only); summary shows zigzag=…ATR/…bars and
+    split=…>=…ATR.
+  - strategies.CStrategies: zigzag_k / split_exit / split_atr (from_profile);
+    _guard_history(ind, pip): (close, ATR) pips of up to 400 closed bars before the
+    first in-trade candle → EntryContext.history (only when zigzag_k > 0);
+    _GuardPosition.atr0 = ATR pips of the first in-trade candle (persisted in
+    strategy_state.json). Strategy_1 order: profit retention CLOSE → +5 p signal
+    exit → split exit (open pips < 0, loss >= split_atr × atr0, peak_trough
+    opposite [any: also CLOSE / SIDEWAYS]; reason "split <SIG>") → loss sensor →
+    guard window FAIL.
+  - New opt-in profiles: zigzag (zigzag_k 2, 20 candles); zigzag_split (+ split opp,
+    1 ATR; H4 / D1 only). Default stays guard; the live bot (profile touch) is
+    unaffected until restarted with one of them.
+Verified: H4 slice guard +976 / touch_logit +1028 unchanged; zigzag = V1-T107 "zz2
+  alone" to the dollar; full runs reproduce the replay-harness results (H4 split any
+  +16216 = V1-T101 H, D1 +37151 = V1-T101 H; D1 opp 1 ATR +34557 vs harness +34236:
+  entry ATR now from the first in-trade candle); _GuardPosition round trip keeps
+  atr0 and the zigzag state (same verdicts after reload); smoke test unchanged.
+Results (scratchpad t114.py, the real Strategy_1 path), mtm USD:
+                 guard    touch_logit  zigzag   split    zigzag_split  L2       any (L0)
+  M5 (1 y)       +657     +985         +903
+  M15 18–26      −2807    −2795        −2713    (stuck in all)
+  M30 18–26      −2309    −2235        −2288    (stuck in all)
+  H1 11–26       −5306    −5306        −5306    (stuck in all)
+  H4 07–26       +1354    +1462        +2482    +14633   +14669        +13974   +16216
+                 later years (2017–26): zigzag −1394, split +1374, L2 +1240, any +1153
+  D1 89–26       +9674    +10427       +14840   +34557   +34557        +31274   +37151
+                 later years (2008–26): zigzag +5240, split / zigzag_split +3414,
+                 L2 +2961, any +615; dd −1176 (split) vs −2949 (guard)
+Findings:
+  - With the split exit the zigzag window adds nothing (split = zigzag_split on D1,
+    +36 USD on H4): the split exit cuts a loser before the 20-candle window would.
+  - Alone the zigzag window is the best non-loss-close-at-depth option on D1
+    (+14840, later years best of all at +5240) and helps H4 (+2482); M5 ≈ touch_logit;
+    M15–H1 unchanged.
+  - Steadiest with swap (V1-T103): split opp 1 ATR on D1; on H4 opp 1–2 ATR.
+Verdict: zigzag and zigzag_split are ready as opt-in profiles for H4 / D1 (loss
+  closes: user decision). The bot itself runs M1 only (fxpair / timeframe hardcoded,
+  V1-T01), so trading H4 / D1 also needs the timeframe made configurable.
+Harness: scratchpad t114.py.
+
+TASK V1-T109:  [BUILT 2026-12-10; opt-in profiles, not live]  Zigzag combined with touch / logit in the guard window (TASKS.txt TASK 96, second part)
+
+Built:
+  - CStrategies / StrategyProfile: zigzag_join ("or" default | "and"). The zigzag
+    sensor now joins touch / bayes / logit in one window: "or" = AnyOf(..., ZigZag),
+    "and" = AllOf(AnyOf(...), ZigZag). logit_w now needs touch_k or zigzag_k > 0.
+  - New opt-in profiles: touch_zigzag (touch 0.1 ATR OR zigzag k 2, 20 candles) and
+    zigzag_logit (zigzag k 2 OR logit >= 0.7, w = min(1, 30 / TF min)); zigzag
+    (V1-T108) is the third. No split exit in any of them.
+Verified: --list-profiles shows them; smoke test unchanged; guard / touch /
+  touch_logit / zigzag reproduce V1-T107 / T108 to the dollar.
+Results (scratchpad t115.py, the real Strategy_1 path), mtm USD:
+                 guard    touch    touch_logit  zigzag   touch_zigzag  zigzag_logit
+  M1 (1 y)       +893     +826     +894         +883     +880          +942
+  M5 (1 y)       +657     +870     +985         +903     +857          +1137
+  M15 18–26      −2807    −2795    −2795        −2713    −2790         −2713
+  M30 18–26      −2309    −2265    −2235        −2288    −2309         −2316
+  H1 11–26       −5306    all equal (one stuck SELL)
+  H4 07–26       +1354    +1462    +1462        +2482    +1354         +2482
+  D1 89–26       +9674    +10427   +10427       +14840   +9674         +14840
+  Trades: M1 469 / 565 / 576 / 514 / 476 / 517; M5 282 / 354 / 370 / 392 / 338 / 505.
+Findings:
+  - zigzag_logit is best on M1 (+942) and M5 (+1137, 505 trades: more, shorter
+    trades); on M15–D1 it equals zigzag (logit rarely reaches 0.7 before the zigzag).
+  - touch_zigzag adds nothing: two pass routes mean the window almost never closes
+    a trade, so it falls back to guard (M30, H4, D1 equal guard exactly).
+  - zigzag alone stays the H4 / D1 lead (D1 no stuck trade, later years +5240).
+  - M15–H1: one stuck trade decides every variant; the window can't reach it.
+  - Small on M1: +942 vs +893 (guard) over a year is within noise.
+Verdict: zigzag_logit is the candidate for M1 / M5 (a loss close via the window,
+  user decision); zigzag for H4 / D1, best with the split exit (zigzag_split,
+  V1-T108). touch_zigzag can be dropped.
+Harness: scratchpad t115.py.
+
 ================================================================================
 10. TASK STATUS BOARD (update as work lands)
 ================================================================================
+  V1-T109  S       BUILT       Zigzag OR touch / logit (TASK 96 part 2): profiles touch_zigzag, zigzag_logit;
+                               zigzag_logit best on M1 (+942) / M5 (+1137); touch_zigzag = guard; opt-in
+  V1-T108  S       BUILT       Zigzag window + split exit wired (TASK 96): profiles zigzag, zigzag_split;
+                               H4 +14669, D1 +34557; zigzag adds nothing on top of split; opt-in, not live
+  V1-T107  S       BUILT       Oracle / zigzag sensors (TASK 95): ZigZagSensor, OracleTrendSensor; OR with
+                               touch / touch_logit = base; alone: D1 +14840, H4 +2482..+3602; not wired
+  V1-T106  S       BUILT       zig_zag_sig + trend filters (TASK 94): ZigZagSig; M5 zz2 entry filter +1460
+                               (vs +657), H4 fresh-leg +5972, D1 trend window +15365; M15–H1 still stuck; not wired
+  V1-T105  S       BUILT       Causal oracle trend signal (TASK 93): OracleTrendSig = forward oracle DP
+                               = causal zigzag k×ATR; alone: gross ≈ 0 on M1–M15 (loses the cost); not wired
   V1-T104  M       BUILT       Hindsight profit ceilings (TASK 92): oracle_max_profit, zigzag_profit,
                                tools/oracle_eval.py → docs/oracle_readings.csv; bots 1–5 % intraday, D1 split 52 % of zz4
   V1-T103  R       DONE        H4 / D1 split exit with swap (TASK 91): swap costs it 2–5 %, base

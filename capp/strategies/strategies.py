@@ -82,10 +82,10 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from csys.ctypes import IndData, SIG, T_SIG
 from capp.physics.candle_prob import DEFAULT_CANDLE_PROB, CandleInput
-from capp.sensors import (LOGIT_W_AUTO, AnyOf, BayesSensor, EntryContext, GuardWindow,
+from capp.sensors import (LOGIT_W_AUTO, AllOf, AnyOf, BayesSensor, EntryContext, GuardWindow,
                           LogitSensor, LossDeepeningSensor, ProfitRetentionSensor, Sensor,
                           TouchSensor, Verdict, logit_w_for_tf)
-from capp.sensors import sensor_from_dict
+from capp.sensors import ZigZagSensor, sensor_from_dict
 from capp.signals import SanSignals
 from capp.signals.signals import COPP_CLOSE_PIPS, COPP_PERCENTAGE
 from capp.signals.stats import mql_at, mql_index, resolve_pip
@@ -113,6 +113,12 @@ TOUCH_FALLBACK_PIPS = 1.0
 BAYES_HI = 0.0          # 0 = off; profile touch_bayes uses 0.7
 LOGIT_HI = 0.7          # logit pass level (V1-T75)
 BAYES_KAPPA = 0.5
+# zigzag guard window (TASK 95 / 96): k × ATR; 0 = off. History bars that prime it.
+ZIGZAG_K = 0.0
+ZIGZAG_HISTORY = 400
+# split exit (TASK 89 / 90 / 96): in a loss >= split_atr × entry ATR, the peak_trough
+# exit closes the trade ("any" = CLOSE / SIDEWAYS / opposite, "opp" = opposite only)
+SPLIT_EXITS = ("off", "any", "opp")
 VREF_BARS = 60
 
 # ProfitTrail defaults (not MQ4; V1-T38). Checked on 2026-10-16 USDJPY M1
@@ -152,6 +158,10 @@ class CStrategies:
         loss_pct: float = 0.0,
         loss_arm: float = 10.0,
         loss_mode: str = "swing",
+        zigzag_k: float = ZIGZAG_K,
+        split_exit: str = "off",
+        split_atr: float = 1.0,
+        zigzag_join: str = "or",
     ) -> None:
         self.signals = signals or SanSignals()
         self.active = strategy_number(active)  # STRATEGIES: 1 guard, 2 candle, 3 mq4
@@ -199,6 +209,15 @@ class CStrategies:
         self.loss_pct = float(loss_pct)
         self.loss_arm = float(loss_arm)
         self.loss_mode = str(loss_mode)
+        # zigzag guard window (TASK 96, V1-T108): 0 = off; replaces touch as the window's sensor
+        self.zigzag_k = float(zigzag_k)
+        if zigzag_join not in ("or", "and"):
+            raise ValueError("zigzag_join must be 'or' or 'and'")
+        self.zigzag_join = str(zigzag_join)
+        # split exit (TASK 96, V1-T108; V1-T101 / T102 replay)
+        if split_exit not in SPLIT_EXITS:
+            raise ValueError(f"split_exit must be one of {SPLIT_EXITS}")
+        self.split_exit, self.split_atr = str(split_exit), float(split_atr)
         self._guard_pos: Dict[int, _GuardPosition] = {}
         self._guard_pending_entry: Dict[int, float] = {}
         self._guard_stash: Dict[int, _GuardPosition] = {}    # last state seen flat / loaded from file
@@ -229,7 +248,9 @@ class CStrategies:
                    candle_prob_method=profile.candle_prob_method,
                    logit_w=profile.logit_w,
                    loss_pct=profile.loss_pct, loss_arm=profile.loss_arm,
-                   loss_mode=profile.loss_mode, **kw)
+                   loss_mode=profile.loss_mode, zigzag_k=profile.zigzag_k,
+                   split_exit=profile.split_exit, split_atr=profile.split_atr,
+                   zigzag_join=profile.zigzag_join, **kw)
 
     # ------------------------------------------------------------------ API
     def evaluate(
@@ -396,7 +417,10 @@ class CStrategies:
         new = [x for x in ("profit", "loss", "guard") if getattr(st, x) is None]
         if not new:
             return
-        ctx = EntryContext(st.entry, pip, atr_pips_of(ind, 1), self._guard_vref(ind))
+        hist = self._guard_history(ind, pip) if self.zigzag_k > 0 else ()
+        ctx = EntryContext(st.entry, pip, atr_pips_of(ind, 1), self._guard_vref(ind), history=hist)
+        if st.atr0 != st.atr0:
+            st.atr0 = ctx.atr_pips
         if st.profit is None:
             st.profit = ProfitRetentionSensor(self.retention_close_pips, self.retention_pct)
             st.profit.start(d, ctx)
@@ -405,7 +429,7 @@ class CStrategies:
         if st.loss is None and self.loss_pct > 0.0:
             st.loss = LossDeepeningSensor(self.loss_pct, self.loss_arm, self.loss_mode)
             st.loss.start(d, ctx)
-        if st.guard is None and self.touch_k > 0.0:
+        if st.guard is None and (self.touch_k > 0.0 or self.zigzag_k > 0.0):
             st.guard = self._guard_make_window(ind)
             st.guard.start(d, ctx)
 
@@ -418,16 +442,40 @@ class CStrategies:
                 if s.ctx is not None and s.ctx.entry != st.entry:
                     s.ctx.entry = st.entry
 
+    @staticmethod
+    def _guard_history(ind: IndData, pip: float, n: int = ZIGZAG_HISTORY) -> tuple:
+        """(close pips, ATR pips) of the closed bars before the first in-trade
+        candle (shift >= 2), oldest → newest, at most n; NaN ATR skipped."""
+        try:
+            c, a = list(ind.close)[:-2], list(ind.atr)[:-2]
+        except (TypeError, AttributeError):
+            return ()
+        m = min(len(c), len(a), n)
+        out = []
+        for x, y in zip(c[-m:] if m else [], a[-m:] if m else []):
+            if x == x and y == y and y > 0:
+                out.append((float(x) / pip, float(y) / pip))
+        return tuple(out)
+
     def _guard_make_window(self, ind: Optional[IndData] = None) -> Sensor:
         """The profile's guard window: touch, OR-ed with bayes and / or logit
-        passes (V1-T70 / T72 / T75)."""
-        parts: List[Sensor] = [TouchSensor(self.touch_k, TOUCH_FALLBACK_PIPS)]
+        passes (V1-T70 / T72 / T75), and / or the zigzag trend sensor: one more
+        pass (zigzag_join "or") or required with the rest ("and") (V1-T108 / T109)."""
+        parts: List[Sensor] = []
+        if self.touch_k > 0.0:
+            parts.append(TouchSensor(self.touch_k, TOUCH_FALLBACK_PIPS))
         if self.bayes_hi > 0.0:
             parts.append(BayesSensor(self.candle_prob_method, self.bayes_kappa,
                                      hi=self.bayes_hi))
         if self.logit_w != 0.0:
             parts.append(LogitSensor(self.candle_prob_method, self.guard_logit_w(ind),
                                      hi=LOGIT_HI))
+        if self.zigzag_k > 0.0:                       # V1-T108 / T109
+            z = ZigZagSensor(self.zigzag_k)
+            if parts and self.zigzag_join == "and":
+                base = parts[0] if len(parts) == 1 else AnyOf(*parts)
+                return GuardWindow(AllOf(base, z), self.touch_n)
+            parts.append(z)
         s = parts[0] if len(parts) == 1 else AnyOf(*parts)
         return GuardWindow(s, self.touch_n)
 
@@ -751,6 +799,11 @@ class CStrategies:
         if st.peak >= self.guard_pips and pt in (SIG.CLOSE, SIG.SIDEWAYS, opposite):
             st.reason = f"signal {pt.name}"
             return SIG.CLOSE
+        if (self.split_exit != "off" and st.curr < 0.0 and st.atr0 == st.atr0
+                and -st.curr >= self.split_atr * st.atr0
+                and (pt == opposite or (self.split_exit == "any" and pt in (SIG.CLOSE, SIG.SIDEWAYS)))):
+            st.reason = f"split {pt.name}"         # peak_trough cuts a loser (V1-T108)
+            return SIG.CLOSE
         if st.loss is not None and st.loss.verdict == Verdict.FAIL:
             st.reason = "loss"               # loss sensor (closeOnLossPercentageSIG)
             return SIG.CLOSE
@@ -818,6 +871,7 @@ class _GuardPosition:
     guard: Optional[Sensor] = None           # guard window (V1-T70/T72/T73 sensors)
     profit: Optional[Sensor] = None          # profit retention sensor (V1-T74)
     loss: Optional[Sensor] = None            # loss deepening sensor (V1-T74, opt-in)
+    atr0: float = float("nan")               # ATR pips of the first in-trade candle (split exit)
 
     def sensors(self) -> List[Sensor]:
         return [s for s in (self.profit, self.loss, self.guard) if s is not None]
@@ -832,7 +886,8 @@ class _GuardPosition:
                 "last_time": self.last_time.isoformat() if self.last_time else None,
                 "guard": self.guard.to_dict() if self.guard is not None else None,
                 "profit": self.profit.to_dict() if self.profit is not None else None,
-                "loss": self.loss.to_dict() if self.loss is not None else None}
+                "loss": self.loss.to_dict() if self.loss is not None else None,
+                "atr0": self.atr0}
 
     @classmethod
     def from_dict(cls, d: Dict[str, Any]) -> "_GuardPosition":
@@ -845,7 +900,8 @@ class _GuardPosition:
                    last_time=datetime.fromisoformat(lt) if lt else None,
                    guard=sensor_from_dict(d["guard"]) if d.get("guard") else None,
                    profit=sensor_from_dict(d["profit"]) if d.get("profit") else None,
-                   loss=sensor_from_dict(d["loss"]) if d.get("loss") else None)
+                   loss=sensor_from_dict(d["loss"]) if d.get("loss") else None,
+                   atr0=float(d.get("atr0") if d.get("atr0") is not None else float("nan")))
 
 
 @dataclass

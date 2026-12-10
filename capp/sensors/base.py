@@ -17,9 +17,9 @@ sensor_from_dict() persist the state (e.g. strategy_state.json).
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Callable, Dict
+from typing import Any, Callable, Dict, Sequence, Tuple
 
 from capp.physics.candle_prob import CandleInput
 
@@ -47,6 +47,10 @@ class EntryContext:
     pip: float
     atr_pips: float = _NAN        # ATR of the first in-trade candle
     v_ref: float = _NAN           # mean tick volume before it
+    # closed bars before the first in-trade candle, oldest → newest, as
+    # (close pips, ATR pips): primes market-trend sensors (TASK 95). Not
+    # persisted (to_dict drops it; the sensors save their primed state).
+    history: Sequence[Tuple[float, float]] = field(default_factory=tuple)
 
 
 class Sensor(ABC):
@@ -98,7 +102,7 @@ class Sensor(ABC):
              "value": self.reading.value, "verdict": self.reading.verdict.value,
              "params": self.params(), "state": self._state()}
         if self.ctx is not None:
-            d["ctx"] = dict(self.ctx.__dict__)
+            d["ctx"] = {k: v for k, v in self.ctx.__dict__.items() if k != "history"}
         return d
 
     def params(self) -> Dict[str, Any]:

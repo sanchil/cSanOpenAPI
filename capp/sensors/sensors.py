@@ -19,6 +19,10 @@ is listed on each class (`cost`) and in SENSORS; all are O(1) and cheap
   LossDeepeningSensor    closeOnLossPercentageSIG + LossTracker (V1-T69):
                 FAIL when the loss deepens past (1 + pct) × reference
                 (swing / step reference, arm floor). Loss sensor. (TASK 62)
+  ZigZagSensor / OracleTrendSensor  market trend (causal zigzag / forward
+                oracle, k × ATR), primed from ctx.history: PASS once the trend
+                side equals the trade side; FAIL only through a GuardWindow.
+                (TASK 95, V1-T107)
   AnyOf / AllOf combine sensors (PASS on any / all; FAIL on all / any).
   GuardWindow   sensor + window: FAIL when the window ends (n candles)
                 without a PASS. The Strategy_1 touch guard is
@@ -34,6 +38,8 @@ from capp.physics.candle_bayes import _logit, _sigmoid, bayes_step, decay_for_wi
 from capp.physics.candle_prob import DEFAULT_CANDLE_PROB, CandleInput, candle_prob_side
 from capp.signals.signals import (COLP_ARM_PIPS, COLP_PERCENTAGE, COPP_ARM_FACTOR,
                                   COPP_CLOSE_PIPS, COPP_PERCENTAGE, LossTracker, SanSignals)
+from capp.signals.oracle_trend import OracleTrendSig
+from capp.signals.zig_zag import ZigZagSig
 from csys.ctypes import SIG
 from capp.sensors.base import (SENSORS, EntryContext, Sensor, SensorReading, Verdict,
                                register_sensor)
@@ -280,6 +286,71 @@ class LossDeepeningSensor(Sensor):
         t.loss, t.max_loss = float(s.get("loss", 0.0)), float(s.get("max_loss", 0.0))
         t.ref_loss, t.bars = float(s.get("ref_loss", 0.0)), int(s.get("tbars", 0))
         self.ref = float(s.get("ref", 0.0))
+
+
+class _TrendSensor(Sensor):
+    """Market-trend sensor (TASK 95): wraps a causal trend signal (oracle /
+    zigzag, capp.signals), primes it at start() from ctx.history (closed bars
+    before the trade) and feeds it every in-trade candle (close; ATR from the
+    candle, else the entry ATR). PASS once the trend side equals the trade
+    side; never FAILs by itself (a GuardWindow gives the FAIL: no agreement
+    within n candles). value = +1 trend with the trade, −1 against, 0 none.
+    Without history it starts blind and passes only after a pivot forms in
+    the trade."""
+
+    cost = "O(1) per candle (+ O(history) once at start)"
+
+    def __init__(self, k: float = 2.0) -> None:
+        super().__init__()
+        self.k = float(k)
+        self.sig = self._make()
+
+    def _make(self):
+        raise NotImplementedError
+
+    def _start(self) -> None:
+        self.sig = self._make()
+        for c, a in self.ctx.history:
+            self.sig.update(c, a)
+
+    def _update(self, ci: CandleInput) -> SensorReading:
+        ci = _with_ctx(ci, self.ctx)
+        side = self.sig.update(ci.c / ci.pip, ci.atr_pips).side
+        want = SIG.BUY if self.side > 0 else SIG.SELL
+        if side == want:
+            return SensorReading(1.0, Verdict.PASS)
+        return SensorReading(0.0 if side == SIG.NOSIG else -1.0, Verdict.HOLD)
+
+    def params(self) -> Dict[str, Any]:
+        return {"k": self.k}
+
+    def _state(self) -> Dict[str, Any]:
+        return {k: (v.name if isinstance(v, SIG) else v) for k, v in self.sig.__dict__.items()}
+
+    def _load(self, s: Dict[str, Any]) -> None:
+        self.sig = self._make()
+        for k, v in s.items():
+            setattr(self.sig, k, SIG[v] if k == "side" else v)
+
+
+@register_sensor
+class ZigZagSensor(_TrendSensor):
+    """Trend = ZigZagSig(k) side (causal zigzag, k × ATR; TASK 94 / 95)."""
+
+    kind = "zigzag"
+
+    def _make(self):
+        return ZigZagSig(self.k)
+
+
+@register_sensor
+class OracleTrendSensor(_TrendSensor):
+    """Trend = OracleTrendSig(k) side (forward oracle programme; TASK 93 / 95)."""
+
+    kind = "oracle_trend"
+
+    def _make(self):
+        return OracleTrendSig(self.k)
 
 
 class _Combo(Sensor):

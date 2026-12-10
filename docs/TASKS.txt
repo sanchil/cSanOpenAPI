@@ -1718,4 +1718,82 @@ BUY when the price the lowest and just about to revert and SELL when the price i
 Store the and record the readings so that we have an additional metric on efficiency measure for a bot.
 Make corrections and adjustments as appropriate.
 
+TASK 93:
 
+The peak_trough is a variation of oracle_max_profit and zigzag_profit.
+The idea behind peak_trough_sig_v2 was to identify lows and BUY and 
+likewise identify highs in the range and sell
+
+Reasoning:
+The current trade setup of touch, touch_bayes, touch_logit was mainly a compromise of sorts to get 
+to a positive trade matrix as quickly as possible. I was tired of seeing only negative values.
+The no loss cover trade on M1 is probably a default approach for trading on noisy M1 time frames.
+However the way it gets +ve trades is to wait out for a -ve trade to turn +ve and often this 
+can take hours and even days. On M1 time frame this is notoriously inefficient. Manually, I would rathercut a 
+lossy or -ve trade and trade in the direction of trade or keep myself as close and as true to trend as possible. 
+Hug the trend tightly. That keeps the losses low and avoid stuck trades. Ofcourse the math of 
+spread, commission and swap needs to be accounted for as in shorted time frames this becomes a huge cost.
+
+Hence more trades is more profit and keep hugging the trend tightly. This is true on every time frame.
+Ideally the another best way to trade and a point o remember is hold a trade for a range (time or bars). 
+This is true for all time frames but more so for short noiser ones. 
+
+Hugging and riding a trend becomes more and more sensible for larger time frames. 
+Learning to take your profits every few bars or time periods and run is more sensible for shorter and noiser time frames.
+Hugging  trend becomes less important for noiser time frames ... still has some relevance. 
+
+Now coming back to furthering these thoughts and reasoning. Let explore further.
+
+Explore the possibility of converting the following into signal. 
+Do this in two stages.
+First discuss the points and highlight the plan and thoughts and then proceed to write into signal layer.
+
+oracle_max_profit:
+
+First column, the absolute ceiling (oracle). This is the most money anyone could have made with perfect hindsight 
+under our rules:
+- one 10k position at a time, long or short;
+- trading at bar closes;
+- paying the real cost of 1.41 pips per round trip.
+
+It takes every move that's bigger than the cost, however small. 
+On M1 that means 66,806 trades a year, many of them only a few pips. 
+Nobody can trade like that, so it's just the theoretical maximum, not a target.
+
+Question: Humans may not be able to trade like that but a bot can come as close as possible even if not exact.
+
+
+TASK 94:
+
+Using the reasonging portion of TASK 93 and the logic behind peak_trough_sig_v2.
+
+Explore the possibility of converting the following into signal. 
+Do this in two stages.
+First discuss the points and highlight the plan and thoughts and then proceed to write into signal layer.
+
+Create a signal zig_zag_sig using the logic as below. Same as we test the metric.
+Calculate or estimate the prominent inflection points and trade on those.
+
+zigzag_profit: 
+- buy at every prominent low and sell at every prominent high. 
+- "Prominent" means the price turned by at least k × that timeframe's ATR; I used k = 1, 2 and 4.
+
+TASK 95:
+
+Let's move Oracle and ZigZag to sensor layer as sensors.
+Test them as sensors individually and with with OR'ing them with touch and touch_logit.
+TASK 96: Wire the zigzag guard window and the split exit
+Wire ZigZagSensor (k = 2) into Strategy_1 as the only sensor of the guard window, and the H4 / D1 split exit (TASK 89 / 90: while the trade is in a loss, peak_trough closes it), as opt-in profiles. Run them on M5–D1 (no M1).
+
+TASK 96:
+
+Create new profiles:
+
+zigzag sensor at k2 appears to be potent and worth have a profile of its own and tough_zigzag(k=2) and zigzag(k=2)_logit? 
+
+If the results look promising create two 3 new profiles for zigzag
+
+zigzag(k=2)
+touch_zigzag(k=2)
+zigzag(k=2)_logit
+Can you run all three on M1-D1 ?
