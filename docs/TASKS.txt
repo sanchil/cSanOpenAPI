@@ -1698,3 +1698,24 @@ In TASK 89 the peak_trough cut of a losing trade fired on cost-sized noise on M5
 1. H (CLOSE / SIDEWAYS / opposite) and Ho (opposite only) with the threshold, without cooling and with the best TASK 89 coolings (12 h / 1 day, then re-entry only on a trend in the trade's direction).
 2. M5 (one year, built from M1 bars; no M1 test), M15 / M30 (2018–26), H1 (2011–26), and H4 / D1 to check the threshold does not spoil them; profile guard; net USD, trades per year, cuts, early / late years, drawdown.
 Replay only, no code changes. Swap is not modelled. It is a loss close (no-SL policy): opt-in at most. Record the results in the specs (docs/design_v1.txt).
+
+TASK 91: H4 / D1 split exit with swap
+The split exit (profit retention while in profit, peak_trough cut while in a loss; TASK 89 / 90) is the best H4 / D1 result so far, but swap was never modelled, and H4 / D1 trades are held for days to years.
+1. Add a swap cost to the H4 (2007–26) and D1 (1989–2026) replays: per calendar day held, 10k USD notional × (US − Japan short rate ± broker markup) / 365; long earns the differential minus the markup, short pays the differential plus the markup. Yearly average rates (US fed funds, BoJ call rate); markup 0 / 1 / 2 % a year.
+2. Compare base guard, candle, the split exit (H / Ho, any loss and 1 / 2 ATR thresholds) and the exhale pruners, with and without swap: net USD, early / late years, and how much of the result is swap.
+Replay only, no code changes. It is a loss close (no-SL policy): opt-in at most. Record the results in the specs (docs/design_v1.txt).
+
+
+TASK 92:
+
+A metric:
+
+For every time frame from M1 to D1, what is the max profit possible by trading on prominent trade points of 
+inflection in the trade curves. This can be used a a scale and a measure of how close or how good a bot or 
+a strategy is. 
+BUY when the price the lowest and just about to revert and SELL when the price is the highest and trend is about to revert.
+
+Store the and record the readings so that we have an additional metric on efficiency measure for a bot.
+Make corrections and adjustments as appropriate.
+
+

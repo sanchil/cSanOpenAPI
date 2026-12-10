@@ -1562,3 +1562,98 @@ kineticProbAlignment = kinetic_prob_alignment
 isSqueezeReversal = is_squeeze_reversal
 # V1-T58 aliases (MQ4 names)
 scatterPlot = scatter_plot   # TASK 77: the MQ4 name maps to the faithful port (was linreg_fit)
+
+
+# --------------------------------------------------------------------------
+# TASK 92 / V1-T104: hindsight profit ceilings (bot efficiency scale)
+# --------------------------------------------------------------------------
+@dataclass(frozen=True)
+class OracleProfit:
+    """Best possible net result of one position at a time (long, short or
+    flat) on a close series, in pips after ``cost_pips`` per trade."""
+    pips: float
+    trades: int
+    bars: int
+
+
+def oracle_max_profit(closes_pips: ArrayLike, cost_pips: float) -> OracleProfit:
+    """Hindsight maximum profit on closes (TASK 92): trade at close t, one
+    position at a time, any side, ``cost_pips`` per trade (round turn,
+    charged at each entry; a reversal = close + new entry). Exact dynamic programme over
+    the states flat / long / short; ties prefer fewer trades. Closes in pips,
+    oldest → newest. An open position at the end is marked to the last close.
+    This is the cost-aware ceiling: it takes every swing larger than the
+    cost, so it rises steeply on fast timeframes."""
+    p = np.asarray(closes_pips, dtype=float)
+    n = len(p)
+    if n < 2:
+        return OracleProfit(0.0, 0, n)
+    c = float(cost_pips)
+    fv, fn = 0.0, 0                      # flat: value, trades
+    lv, ln = -c, 1                       # long opened at p[0]
+    sv, sn = -c, 1                       # short opened at p[0]
+    for t in range(1, n):
+        d = p[t] - p[t - 1]
+        lv += d
+        sv -= d
+        # close (or stay flat) at close t
+        best, bn = fv, fn
+        if lv > best or (lv == best and ln < bn):
+            best, bn = lv, ln
+        if sv > best or (sv == best and sn < bn):
+            best, bn = sv, sn
+        fv, fn = best, bn
+        # open (or keep) at close t
+        if fv - c > lv:
+            lv, ln = fv - c, fn + 1
+        if fv - c > sv:
+            sv, sn = fv - c, fn + 1
+    return OracleProfit(float(fv), int(fn), n)
+
+
+@dataclass(frozen=True)
+class ZigzagProfit:
+    """Net result of trading every prominent swing (TASK 92): legs between
+    zigzag pivots whose reversal is >= k × ATR, each traded once."""
+    pips: float
+    legs: int
+    mean_leg_pips: float
+    k: float
+
+
+def zigzag_profit(closes_pips: ArrayLike, atr_pips: ArrayLike, k: float,
+                  cost_pips: float) -> ZigzagProfit:
+    """Hindsight profit of BUY at each prominent trough and SELL at each
+    prominent peak (TASK 92). A pivot is confirmed once price reverses
+    from the running extreme by >= k × ATR (ATR in pips at the extreme's
+    bar); every leg between two confirmed pivots is one trade worth
+    |leg| − ``cost_pips``. The partial first leg (before the first pivot)
+    and the unconfirmed last leg are left out. Closes and
+    ATR in pips, oldest → newest, same length. k sets "prominent": k = 1 is
+    every visible swing, larger k only the main turns."""
+    p = np.asarray(closes_pips, dtype=float)
+    a = np.asarray(atr_pips, dtype=float)
+    n = len(p)
+    if n < 2:
+        return ZigzagProfit(0.0, 0, 0.0, float(k))
+    piv: list = []                       # confirmed pivots (prices in pips)
+    hi = lo = p[0]
+    hi_i = lo_i = 0
+    up: Optional[bool] = None            # direction of the leg in progress
+    for t in range(1, n):
+        x = p[t]
+        if x > hi:
+            hi, hi_i = x, t
+        if x < lo:
+            lo, lo_i = x, t
+        if up is not False and hi - x >= k * a[hi_i]:      # peak confirmed
+            piv.append(hi)
+            up, lo, lo_i = False, x, t
+        elif up is not True and x - lo >= k * a[lo_i]:     # trough confirmed
+            piv.append(lo)
+            up, hi, hi_i = True, x, t
+    legs = np.abs(np.diff(piv))
+    if legs.size == 0:
+        return ZigzagProfit(0.0, 0, 0.0, float(k))
+    return ZigzagProfit(float(np.sum(legs - cost_pips)), int(legs.size),
+                        float(np.mean(legs)), float(k))

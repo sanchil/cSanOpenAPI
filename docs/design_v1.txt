@@ -781,6 +781,8 @@ Out of scope (unless a task explicitly reopens them):
   V1-T100 DONE       TASK 88: cut at L × D1 ATR loss (L 1 / 1.5 / 2 / 3) on native M15 / H1 / H4 multi-year: ends the multi-year stuck trade (H1 −5306 → −3489..+1391, M15 −2807 → −1340..+1213, H4 +1354 → +6496..+14739) but fires 5–54 times a year, most cut trades recover, no robust setting on M15 / H1 (2026-12-10)
   V1-T101 DONE       TASK 89: profit retention while in profit, peak_trough cut while in a loss (H / Ho), M5–D1; plus cooling 4 h / 12 h / 1 day + trend re-entry on M5–H1: H4 +1354 → +16216, D1 +9674 → +37151; M5–H1 all variants lose, cooling reduces trades not the per-trade loss (2026-12-10)
   V1-T102 DONE       TASK 90: V1-T101 split exit with a loss threshold (L 0.5 / 1 / 2 ATR) ± cooling, M5–D1: M5–H1 every variant loses (best M30 −369), H4 / D1 keep +14053..+36256 with steadier later years; on M5–H1 the base earns only by holding losers (2026-12-10)
+  V1-T103 DONE       TASK 91: swap (US − JP rate ± 0 / 1 / 2 % markup, per day held) on H4 / D1 split exit, pruners, base, candle: split exits and pruners lose 2–5 % (short holds), base loses most (D1 +9674 → +1447 at 1 %); steadiest late years: D1 Ho L1 / P0f, H4 P1f / Ho L2 (2026-12-10)
+  V1-T104 BUILT      TASK 92: bot efficiency scale: oracle_max_profit (exact DP ceiling) + zigzag_profit (prominent turns, k × ATR) in capp/physics/metrics.py, tools/oracle_eval.py → docs/oracle_readings.csv (M1–D1, one year + every full year); intraday bots 1–5 % of zz4, H4 split 15 %, D1 split 52 % (2026-12-10)
   V1-T77..T83 PLANNED  architecture refactor roadmap (TASK 68): BarContext + metrics consolidation, incremental indicators, shared engine + Broker, StateStore keyed by position_id, Signal contract + SignalSet, profiles as data, legacy quarantine; review docs/task68_architecture_review.md (2026-12-08)
   V1-T76 PLANNED     sensor parameters per timeframe (TASK 65 / 66): tunable list + armed-flip experiments E1–E4 (docs/algo.txt §14.10–14.11); notes only, no code (2026-12-07)
   V1-T75 BUILT       logit pass in the touch window (TASK 63 + w follow-up): LogitSensor OR-ed with touch, w = min(1, 30 / TF minutes) (logit_w_for_tf); opt-in profile s10_touch_logit (2026-12-07)
@@ -5232,9 +5234,113 @@ Verdict: the threshold does not rescue M5–H1. For H4 / D1, H / Ho with a 1–2
   not built).
 Harness: scratchpad t107.py.
 
+TASK V1-T103:  [DONE 2026-12-10; replay + post-hoc swap, no code changes]  H4 / D1 split exit with swap (TASKS.txt TASK 91)
+
+Swap model: per calendar day held, 10k USD notional × (US − Japan short rate) / 365;
+  long earns it, short pays it; broker markup m = 0 / 1 / 2 % a year charged on both
+  sides. Rates: approximate yearly averages (US effective fed funds, BoJ call rate),
+  e.g. differential 1990 +0.9, 2000 +6.1, 2010 +0.1, 2024 +5.05, 2026 +2.85 % (1990–91
+  JP higher). No triple-Wednesday rollover. Applied post hoc to the V1-T96 / T99 /
+  T101 / T102 trade dumps (exact: swap does not change any decision). Open trades
+  marked to the last bar.
+Results, USD, no swap → markup 0 / 1 / 2 %; swap at 1 % markup and early / late years
+  with it (H4 split 2017, D1 split 2008); average days held:
+  H4 2007–26
+    guard base     +1354 → +269 / −1662 / −3593   swap −3016   +1956 / −3618   62.0 d
+    candle         +10141 → +10441 / +9408 / +8375   −733      +9969 / −561     0.9 d
+    split H        +16216 → +16444 / +15688 / +14933  −528     +14674 / +1015   0.3 d
+    split Ho L2    +14053 → +14316 / +13277 / +12237  −776     +11939 / +1338   1.0 d
+    split H L1     +15074 → +14495 (1 %)              −579     +14116 / +379
+    pruner P1f     +16026 → +17279 / +15721 / +14164  −305     +13324 / +2397   4.3 d
+  D1 1989–2026
+    guard base     +9674 → +4820 / +1447 / −1926   swap −8227   +1042 / +405    83.1 d
+    candle         +23574 → +24405 / +22555 / +20705  −1020    +23020 / −465     7.2 d
+    split H        +37151 → +37695 / +36339 / +34983  −812     +36187 / +152     4.0 d
+    split Ho L1    +34236 → +34908 / +33104 / +31301  −1132    +30395 / +2709    6.3 d
+    split Ho L2    +30981 → +29659 (1 %)              −1323    +27461 / +2198
+    pruner P0f     +32927 → +33525 / +31655 / +29786  −1272    +28859 / +2796    6.8 d
+Findings:
+  - Swap costs the split exits and pruners only 2–5 % (−300..−1300 USD over 20–37
+    years): they hold for hours to days (H4 0.3–1 d, D1 4–7 d). With a 0 % markup
+    swap is a small gain (the carry favours USD longs most of the time).
+  - Swap hits the base hard: it holds stuck trades for months (H4 62 d, D1 83 d
+    average). D1 base +9674 → +1447 at 1 % and −1926 at 2 %; H4 base → −1662 / −3593.
+    So the gap between the split exit and the base widens with swap.
+  - Later years with swap (1 %): H4 pruner P1f +2397 and split Ho L2 +1338 best; D1
+    split Ho L1 +2709 and pruner P0f +2796 best; split H fades to +152 (D1) / +1015
+    (H4); candle turns negative late on both (−561 / −465).
+Verdict: swap does not change the ranking; it strengthens the case for cutting losers
+  on H4 / D1. Steadiest forms with swap: D1 split Ho with a 1 ATR threshold (or the
+  P0f pruner), H4 split Ho with a 2 ATR threshold (or the P1f pruner). Rates are
+  approximate yearly averages and the markup is assumed: check the broker's real swap
+  table before relying on the late-year numbers. Opt-in loss close, not built.
+Harness: scratchpad t108.py.
+
+TASK V1-T104:  [BUILT 2026-12-10; metric + tool, not wired]  Hindsight profit ceilings: a bot efficiency scale (TASKS.txt TASK 92)
+
+Question (user): for every timeframe M1–D1, the maximum profit possible by trading the
+  prominent turning points (BUY at the low about to revert, SELL at the high), stored
+  as a scale for how good a bot or strategy is.
+Built:
+  - capp/physics/metrics.py (L2, pure, pips; exported from capp.physics):
+    oracle_max_profit(closes_pips, cost_pips) → OracleProfit(pips, trades, bars):
+      exact dynamic programme over flat / long / short, one position at a time,
+      cost per entry, ties → fewer trades; the absolute ceiling (takes every swing
+      larger than the cost). Checked against brute force on 300 random series:
+      0 mismatches.
+    zigzag_profit(closes_pips, atr_pips, k, cost_pips) → ZigzagProfit(pips, legs,
+      mean_leg_pips, k): BUY each prominent trough, SELL each prominent peak; a
+      pivot is confirmed when price reverses >= k × ATR (ATR at the extreme's bar);
+      every leg between confirmed pivots is one trade (|leg| − cost); partial
+      first and unconfirmed last legs are dropped. k = "prominence".
+  - tools/oracle_eval.py: runs both on every timeframe → docs/oracle_readings.csv
+    (tracked; one row per timeframe × period: bars, median ATR, cost / ATR,
+    oracle USD / trades, zz1 / zz2 / zz4 USD / legs / mean leg). Periods: the
+    common one-year window of the M1 file ("1y") and every full calendar year of
+    the native multi-year files. ~5 s.
+Corrections / choices (task: "make corrections and adjustments as appropriate"):
+  - Costs included (0.3 p + 0.70 USD ≈ 1.41 p per round turn); without them the
+    ceiling is infinite in practice on M1 (every tick-size wiggle).
+  - Bar closes, not highs / lows: a bot acts on closed bars; high / low extremes
+    would raise the ceiling further and are not reachable.
+  - One 10k position at a time, either side, 0.633 USD / pip fixed, no swap.
+  - "Prominent" = reversal >= k × ATR21 of that timeframe (k = 1 / 2 / 4), so the
+    scale is comparable across timeframes. The oracle (no prominence) is kept as
+    the absolute ceiling, but it is not a reachable target (M1: 66,806 trades a
+    year). Recommended scale: zz4 (main turns), zz2 for an active swing trader.
+Readings, one-year window 2025-12-03..2026-12-04, USD on 10k after costs:
+         ATR p  cost/ATR   oracle (trades)     zz1 (legs)       zz2 (legs)      zz4 (legs)
+  M1     1.7    0.83       168,966 (66,806)    155,985 (54,971) 128,541 (23,939) 87,820 (8,285)
+  M5     4.3    0.33       96,945 (22,725)     81,791 (10,010)  61,585 (4,273)   39,622 (1,417)
+  M15    8.2    0.17       62,702 (9,446)      49,802 (3,252)   36,709 (1,350)   22,422 (440)
+  M30    12.1   0.12       45,705 (5,200)      35,258 (1,550)   25,845 (651)     16,113 (208)
+  H1     17.6   0.08       33,722 (2,753)      25,387 (762)     18,365 (309)     11,266 (101)
+  H4     37.8   0.04       17,933 (737)        13,444 (192)     9,836 (82)       5,668 (24)
+  D1     106.8  0.01       8,280 (126)         6,120 (34)       3,905 (13)       2,631 (6)
+  Full calendar years, mean (min..max) per year: zz4 M15 23,108 (11,822..31,739),
+  M30 16,396, H1 11,060 (6,385..16,401), H4 5,556 (3,081..9,018), D1 1,763 (0..4,664).
+  Ceilings fall with the timeframe (fewer, larger swings, but cost matters less).
+Bot efficiency = bot net / ceiling, same timeframe and period:
+  One year (V1-T87 results), guard / touch_logit, % of zz4:
+    M1 1.0 / 1.0, M5 1.7 / 2.5, M15 0.7 / −0.2, M30 −2.5 / 5.0, H1 2.6 / 2.6,
+    H4 −9.0 / 7.2 (of the oracle: 0.5–2.3 %).
+  Multi-year, % of zz4 (per-year mean × years):
+    M15 2018–26 guard −1.5, candle −8.2; H1 2011–26 guard −3.1, candle −3.1;
+    H4 2007–26 guard 1.2, candle 9.1, split H (V1-T101) 14.6, pruner P1f 14.4;
+    D1 1989–2026 guard 14.6, candle 35.7, split Ho L1 (V1-T102) 51.8, pruner P0f 49.8.
+Reading: intraday bots capture 1–5 % of the main turns; the H4 / D1 split exits
+  capture 15 % / 52 %. The scale confirms the V1-T99..T103 picture: the slower the
+  timeframe, the closer the bot gets to the ceiling.
+Use: python tools/oracle_eval.py (refresh after new bars); divide a replay's net USD
+  by the matching zz4 (or zz2) USD. Not wired into tools/replay.py yet.
+
 ================================================================================
 10. TASK STATUS BOARD (update as work lands)
 ================================================================================
+  V1-T104  M       BUILT       Hindsight profit ceilings (TASK 92): oracle_max_profit, zigzag_profit,
+                               tools/oracle_eval.py → docs/oracle_readings.csv; bots 1–5 % intraday, D1 split 52 % of zz4
+  V1-T103  R       DONE        H4 / D1 split exit with swap (TASK 91): swap costs it 2–5 %, base
+                               loses most of its gain (D1 +9674 → +1447); ranking unchanged; not built
   V1-T102  R       DONE        Peak_trough cut past 0.5 / 1 / 2 ATR loss (TASK 90): M5–H1 all lose;
                                H4 / D1 keep the gain, better later years; not built
   V1-T101  R       DONE        Retention + peak_trough cut in a loss (TASK 89): best exit on H4 / D1
