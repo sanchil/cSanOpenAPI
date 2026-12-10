@@ -771,6 +771,16 @@ Out of scope (unless a task explicitly reopens them):
   V1-T90 DONE        TASK 76: climax close (band edge then contraction, in profit) vs closeOnProfitPercentageSIG: replace / either / below-the-arm, M1–H4; 0–15 closes a year, not better; replay only, not built (2026-12-09)
   V1-T91 BUILT       TASK 77: scatter_plot (ScatterFit) in capp/physics/metrics.py, MQ4 Stats::scatterPlot: least-squares slope / intercept / r² / end of any series over start / length (−1 = all), pips via pip_size; MQ4 intercept was right, 5 other defects fixed; linreg_fit rebuilt on it, results unchanged; not wired (2026-12-09)
   V1-T92 DONE        TASK 78: StdDev cycle (climax → cooling → expansion onset) as entry timing, M1–H4 one year + D1 / W1 / MN 35–38 years (part 4): cycle regular, new expansion opposite the old trend ≈ 50 %; onset entries and the breathing window (candle vote only within W bars of an onset) not consistently better than the candle vote; part 4 inhale gate / exhale reversal exits on H1–MN: no consistent recent gain (D1 exhale exit gain is the 1990s); oracle bound for a wrong-side sensor recorded; replay only (2026-12-09)
+  V1-T93 DONE        TASK 79: wrong-side failure sensor (std climax against the trade / 21-bar scatter_plot trend against it, loss >= 1 ATR), whole-trade window, M1–H4 one year: churns and loses on M1–M30 (60–80 % of closed trades would have won), ≈ level on H1, H4 S2m20 catches the stuck SELL (2 closes / year, lead only); replay only (2026-12-09)
+  V1-T94 DONE        TASK 80: DOWN window size for bottom sensors (10–80 candles, M5–H4): longer = more closes of recovering trades, no stable size; large stuck trades never go their way and 7 / 8 enter on an exhale (ds5 −0.12..−0.73); early-catch rule (exhale entry + < 0.3 ATR progress in 3 candles) helps M15-tl / M30 / H1 / H4, loses M5; in-sample lead; analysis only (2026-12-09)
+  V1-T95 DONE        TASK 82: TASK 80 early-catch rule (exhale entry + no 0.3 ATR progress in k candles) and an exhale entry filter on D1 1989–2026: all variants below base (guard +9674 → +5381..+8611, touch_logit +10427 → +3275..+8863); stuck D1 trades never move their way but enter on an exhale only at the base rate; replay only (2026-12-09)
+  V1-T96 DONE        TASK 83: bottom guard window: close a losing trade at the end of an exhale that began in a loss (P0 / P0.5 / P1 ATR, first / every): trades still in a loss there recover 50–80 % on M5–H1, no spike / drift difference; replay loses on M5–H4, D1 37 y P0f +9674 → +32927 (guard), ≥ base by decade except 2010s ≈ equal; lead only (2026-12-09)
+  V1-T97 DONE        TASK 85: exhale shape does not separate stuck trades, drift against during the first exhale does; drift pruner replay mixed; D1 works because a cut costs 0.01 ATR (M5 0.32), not because losers recover less (≈ 2 / 3 on every TF; returns ≈ random walk); early stuck bet at candle 3–10: AUC ≈ open P/L alone (0.6–0.8), top-10 % precision 0–40 %; analysis only (2026-12-09)
+  V1-T98 DONE        TASK 86: ATR-aware bottom-exhale pruner (P0 / P0.5 / P1, cost / ATR gate 0.05 / 0.02), M15–H4 1 y, D1 from 1989 / 2000 / 2010 / 2018, W1 from 1991 / 2005 / 2012: D1 beats base from every start year (P0f +9674 → +32927, dd −2949 → −1318), W1 better, gate g05 silences it intraday (1–8 closes); lead only (2026-12-09)
+  V1-T99 DONE        TASK 87: ATR pruner tuned per timeframe (loss 0–3 ATR × gate 0.03–0.10) on H4 2007–26, H1 2011–26, M15 2018–26 (native bars, no M1): H4 P1f +1354 → +16026, best-on-2007–16 also wins 2017–26; H1 / M15 runs stuck in one trade for years, gate blocks the cut, no robust setting (2026-12-10)
+  V1-T100 DONE       TASK 88: cut at L × D1 ATR loss (L 1 / 1.5 / 2 / 3) on native M15 / H1 / H4 multi-year: ends the multi-year stuck trade (H1 −5306 → −3489..+1391, M15 −2807 → −1340..+1213, H4 +1354 → +6496..+14739) but fires 5–54 times a year, most cut trades recover, no robust setting on M15 / H1 (2026-12-10)
+  V1-T101 DONE       TASK 89: profit retention while in profit, peak_trough cut while in a loss (H / Ho), M5–D1; plus cooling 4 h / 12 h / 1 day + trend re-entry on M5–H1: H4 +1354 → +16216, D1 +9674 → +37151; M5–H1 all variants lose, cooling reduces trades not the per-trade loss (2026-12-10)
+  V1-T102 DONE       TASK 90: V1-T101 split exit with a loss threshold (L 0.5 / 1 / 2 ATR) ± cooling, M5–D1: M5–H1 every variant loses (best M30 −369), H4 / D1 keep +14053..+36256 with steadier later years; on M5–H1 the base earns only by holding losers (2026-12-10)
   V1-T77..T83 PLANNED  architecture refactor roadmap (TASK 68): BarContext + metrics consolidation, incremental indicators, shared engine + Broker, StateStore keyed by position_id, Signal contract + SignalSet, profiles as data, legacy quarantine; review docs/task68_architecture_review.md (2026-12-08)
   V1-T76 PLANNED     sensor parameters per timeframe (TASK 65 / 66): tunable list + armed-flip experiments E1–E4 (docs/algo.txt §14.10–14.11); notes only, no code (2026-12-07)
   V1-T75 BUILT       logit pass in the touch window (TASK 63 + w follow-up): LogitSensor OR-ed with touch, w = min(1, 30 / TF minutes) (logit_w_for_tf); opt-in profile s10_touch_logit (2026-12-07)
@@ -4768,9 +4778,483 @@ Follow-up (user): use the cycle on the wrong side of the trade as a
 Harness: scratchpad t79.py (phases), t80.py (onset), t81.py (breathing
   window), t82–t84 (oracle, wide stop), t85–t87 (part 4), fetch_htf.py.
 
+TASK V1-T93:  [DONE 2026-12-09; replay only, no code changes]  Wrong-side (bottom end) failure sensor (TASKS.txt TASK 79)
+
+Idea: after the touch window passes nothing guards a losing trade. A slow
+  sensor reading market state (not drawdown), running for the whole trade
+  in its own window, whose FAIL closes the trade. Fires only while the
+  open loss is >= 1 ATR (pips, last closed bar). Closed bars, N = 21.
+  S1     price at its band edge against the trade (b <= −2) while the std
+         expands (std_t > std_t−5); S1x3 = 3 bars in a row; S1b25 = b <= −2.5;
+         S1a20 = S1 only from trade age 20 (after the touch window)
+  S2m10 / S2m20  scatter_plot (V1-T91) slope of the last 21 closes against
+         the trade, r² >= 0.5, |slope| · 20 >= 1 ATR, for 10 / 20 bars in a row
+  Checked after the guard's own exits. One year, M1–H4, costs as usual.
+Results, mtm USD per year (guard / touch_logit):
+                 M1            M5            M15          M30          H1           H4
+  base           +893 / +894   +657 / +986   +161 / −38   −399 / +804  +296 / +296  −509 / +406
+  S1             −13908/−14456 −4864/−4980   −1319/−1322  −82 / −49    −156 / −110  −36 / −36
+  best S1 var.   −9185 (x3)    −3239 (a20)   −417 (b25)   +68 (a20)    +182 (b25)   +90 (x3)
+  S2m10          −10839/−10858 −3387/−3830   −1185/−1029  −167 / −110  −62 / +22    +456 / +397
+  S2m20          −5126 / −5372 −2097/−2850   −612 / −535  −1367 / −828 +268 / +341  +415 / +676
+  Sensor closes per year (S2m20): M1 868–936, M5 164, M15 46–53, M30 23–27,
+  H1 10–12, H4 2. On M1 every close leads to a new entry: trades go from
+  ≈ 470–575 to 5900–15000 (churn). Sensor-closed trades that could be
+  matched to the same entry in the base run ended as winners there in
+  60–80 % of cases on M1–H1 (would-win / matched, e.g. M1 S2m20 42 / 54,
+  M5 13 / 21, M15 9 / 11). Matching is partial: after the first close the
+  runs drift apart.
+  H4 only: S2m20 fires twice a year and catches the stuck February SELL
+  (closed −348 USD instead of −509 open), guard −509 → +415, touch_logit
+  +406 → +676, drawdown −279 vs −515. Two events in one year.
+Verdict: fails on M1–M30 (losing trades in this system mostly recover;
+  a 1 ATR loss is noise there), ≈ level on H1, works on H4 only (2 events,
+  not proof). Not built. Matches the oracle (V1-T92): a wrong-side close
+  can pay only where the stuck trade dominates and the sensor fires rarely.
+  Lead: S2m20 (trend against the trade for 20 bars) on H4, to test on more
+  history (D1 / W1 files from TASK 78, or a longer H4 / M1 fetch).
+Harness: scratchpad t88.py.
+
+TASK V1-T94:  [DONE 2026-12-09; analysis + replay only, no code changes]  Guard window UP / DOWN, breathing of stuck trades (TASKS.txt TASK 80)
+
+Terms (user): guard window UP = the touch window (touch / touch_logit:
+  GuardWindow(Touch [OR Logit], 20 candles); its FAIL at expiry closes the
+  trade, verdict touch_fail, not only retention: confirmed, as built since
+  V1-T70). Guard window DOWN = a window for bottom (loss) sensors. M5–H4,
+  one year, guard / touch_logit; M1 left out (user).
+1. DOWN window size (bottom sensor active only for the first W candles,
+  W = 10 / 20 / 40 / 80 = ½ … 4 × the UP window; loss >= 1 ATR): S1x3 (std
+  climax against the trade 3 bars in a row) and S2m5 (scatter_plot trend
+  against the trade 5 bars in a row). mtm USD, guard / touch_logit:
+                 M5           M15          M30          H1           H4
+    base         +657 / +986  +161 / −38   −399 / +804  +296 / +296  −509 / +406
+    S1x3 w10     +585 / +878  +161 / −38   +263 / +921  +157 / +157  −509 / +282
+    S1x3 w40     +170 / +313  +27 / −165   −259 / +107  +414 / +430  +368 / +285
+    S2m5 w10     +649 / +982  +67 / +327   +259 / +917  +215 / +215  −509 / +406
+    S2m5 w20     +45 / +10    +678 / +134  +367 / +1145 −465 / −424  −509 / +363
+    S2m5 w80     −3045/−3334  −933/−1140   +287 / +232  −519 / −487  −41 / −73
+  Larger W → more closes (S2m5 M5: 4 → 730), mostly of trades that recover.
+  A 2 × UP window (40) is worse than 10–20 on M5–M30. Results jump with
+  single closes (path effects: one close changes later entries, including
+  whether the stuck trade is entered), so no W is stable across TFs.
+  Why H4 looks better: few trades and one stuck trade that dominates the
+  year, and 1 ATR is a real move on H4 (≈ 36 p) but noise on M5 (≈ 4 p).
+  It is not the window size.
+3. Breathing at peak / inflection (trade dumps from the TASK 78 oracle;
+  z = std21 / ATR21, ds5 = ln(std / std 5 bars back), b along the trade):
+  - Clean winners: peak within 1–3 bars at z ≈ 1.0–1.4, ds +0.1..+0.2.
+  - Recovered (MAE >= 3 ATR, net >= 0): entry like the winners; the peak
+    comes late (77–158 bars) at an inhale climax (ds +0.3..+0.85, std
+    1.1–2.0 × the entry std); the trough has b ≈ −2 with the std still
+    expanding (ds > 0). So a std climax against the trade is common in
+    trades that recover (why TASK 79 S1 fails).
+  - Large stuck trades (−250..−510 USD; M5 10-23, M15 09-09 / 09-14,
+    M30 02-15 / 10-26, H1 09-09, H4 02-15, M5-tl 12-02): never went their
+    way (MFE <= 0.3 ATR, peak at bar 0, below 0 from the first bars). 7 of 8
+    were entered on an exhale: ds5 at entry −0.12 .. −0.73 (z 0.7–1.2); the
+    exception (M5 10-23) entered at z 2.1. No climax, no inflection: the
+    failure is at entry.
+  - "Stuck" by depth only (MAE >= 8 ATR but closed near 0) behave like the
+    recovered trades: late peak at an inhale climax.
+  Early-catch rule (static counterfactual on the base trades, no path
+  effects): entered on an exhale (ds5 <= −0.2; 22–30 % of entries) and not
+  0.3 ATR its way within k = 3 candles → close at candle k:
+                 M5           M15          M30          H1           H4
+    base         +657 / +985  +161 / −38   −399 / +804  +295 / +295  −509 / +406
+    rule k=3     +381 / +767  −116 / +246  +34 / +938   +546 / +546  −48 / +476
+  Flags 8–48 trades a year, about half eventual winners; pays where it
+  catches the one large stuck trade (M15-tl, M30, H1, H4), loses on M5 (no
+  large stuck trade) and M15 guard (its stuck SELL entered at ds −0.12).
+  With ds5 <= −0.1 it catches that one too (+161 → +306) but costs more on M5.
+  Caveat: thresholds chosen after looking at the stuck trades, one large
+  stuck trade per timeframe per year: in-sample, not proof.
+Verdict: bottom sensors should look at the first candles, not wait for a
+  deep loss: the large stuck trades fail at entry and on an exhale. A longer
+  or 2 × DOWN window adds closes of recovering trades. Lead: exhale entry +
+  no progress in 3 candles, H1+ (or as an entry filter, cf. V1-T92 part 4
+  H1 inhale gate). Needs out-of-sample checks (D1 37 years, more history).
+Harness: scratchpad t89.py (DOWN window), t90.py (breathing at points),
+  t91.py (early-catch rule).
+
+TASK V1-T95:  [DONE 2026-12-09; replay only, no code changes]  Early-catch rule out of sample on D1 (TASKS.txt TASK 82)
+
+Data: logs/bars/4_D1_1989-05-27_2026-12-07.csv (37 years, warm 300 bars).
+  Rule (V1-T94, thresholds frozen): entered with ds5 <= T (std falling at
+  entry) and not 0.3 entry-ATR its way on any close in the first k candles
+  → CLOSE at candle k. Variants T −0.2 / −0.1, k 3 / 5; alternative entry
+  filter skip-T (no entry when ds5 <= T). Real replay (closes change later
+  entries). Costs as usual, 0.633 USD / pip fixed, swap not modelled.
+  Decades by entry year (an open trade counts at the last close).
+1. Signature: "never goes its way" holds, "entered on an exhale" does not.
+  Losers with MAE >= 3 ATR: guard 6 (−1455 USD), touch_logit 8 (−2609).
+  Never 0.3 ATR its way: 5 / 6 and 7 / 8 (others 27 / 142, 37 / 182, ≈ 20 %).
+  Entered with ds5 <= −0.2: 2 / 6 and 2 / 8 (others 17–19 %: base rate).
+  The largest (2023-07-27 SELL, open, −1351 USD, MAE 18 ATR) entered at
+  ds5 −0.07.
+2. Replay, mtm USD (37 y) and by decade:
+                       mtm      dd     1990s  2000s  2010s  2020–26  closes (won / matched)
+    guard base         +9674   −2949   +6947  +1013  +1750  −36
+    guard R−0.2 k3     +7516   −2503   +5897  +860   +1344  −585     9 (4 / 5)
+    guard R−0.1 k3     +7300   −3742   +6727  +1721  0      −1148    13 (4 / 6)
+    guard R−0.2 k5     +8611   −2503   +5879  +1935  +1344  −547     13 (4 / 6)
+    guard skip−0.2     +7159   −2503   +5748  +1024  +1051  −664
+    guard skip−0.1     +5381   −3742   +5589  +1426  0      −1634
+    tl base            +10427  −2949   +8355  +1013  +1528  −468
+    tl R−0.2 k3        +3275   −5706   +7437  +1066  −5229  0        15 (8 / 8)
+    tl R−0.1 k3        +8863   −3742   +8290  +1721  0      −1148    16 (7 / 9)
+    tl R−0.2 k5        +8248   −3331   +7302  +1794  +2193  −3040    21 (6 / 7)
+    tl skip−0.2        +8615   −2503   +6739  +716   +1375  −215
+    tl skip−0.1        +5992   −3742   +6200  +1426  0      −1148
+  Every variant is below base over 37 years; no decade is better
+  consistently; closes cut trades that would have won in most matched
+  cases (4 / 5 … 8 / 8). "0" in the 2010s = the run was stuck in one trade
+  (a skipped or closed trade led to a different, stuck entry).
+Verdict: the TASK 80 rule does not hold out of sample. The exhale-entry
+  part of the stuck-trade signature was a one-year coincidence (2 of 6–8
+  on D1, at the base rate). What holds on every timeframe tested: a large
+  stuck trade never goes 0.3 ATR its way, but ≈ 20 % of all other trades
+  do the same, so "no progress" alone is not a sensor either. Not built.
+Harness: scratchpad t92.py.
+
+TASK V1-T96:  [DONE 2026-12-09; replay only, no code changes]  Bottom guard window: prune a losing trade at the end of its exhale (TASKS.txt TASK 83)
+
+Rule (user): exhales of a winning trade are ignored (profit retention).
+  An exhale (ds5 = ln(std21 / std21 5 bars back) < 0) that begins while
+  the trade is in a loss opens the bottom window; it ends when the std
+  turns back up from its minimum (first bar with ds5 >= 0). At that point,
+  if the trade is still in a loss (P0 any loss, P0.5 >= 0.5 ATR, P1 >= 1
+  ATR at entry), CLOSE. f = first bottom exhale of a trade only, e = every
+  one. M5–H4 one year, D1 1989–2026 (37 y); costs as usual, 0.633 USD/pip
+  fixed, swap not modelled.
+1. Measurement (base trades, first bottom exhale, still in a loss at its
+  end): trades recover (end net >= 0) in 68–86 % of cases on M5, 25–79 %
+  on M15, 33–100 % on M30, 33–60 % on H1, D1 55–100 % (lowest at >= 2 ATR:
+  55 % guard, 33 % touch_logit, where most of D1's big losers sit). Spike
+  (worst point in an inhale) vs drift (worst point in an exhale): no
+  consistent difference (M5 spikes recover more, M15 / D1 drifts do).
+2. Replay, mtm USD (closes, would-win / matched):
+                 M5             M15           M30           H1            H4           D1 37 y
+    guard base   +657           +161          −399          +295          −509         +9674
+    P0f          −3889 (1150)   −1351 (347)   −522 (212)    −27 (90)      −420 (20)    +32927 (142, 17/23)
+    P1f          −1023 (374)    −775 (133)    +372 (113)    −162 (3)      −509 (0)     +11870 (33)
+    P1e          −4745 (1235)   −1194 (378)   −454 (171)    −57 (73)      −357 (15)    +31445 (107)
+    tl base      +985           −38           +804          +295          +406         +10427
+    P0f          −3936 (1139)   −1200 (339)   −521 (210)    −77 (90)      −439 (19)    +33131 (141, 19/29)
+    P1f          −1366 (392)    −634 (127)    +373 (111)    −162 (3)      −305 (12)    +11948 (32)
+  D1 by decade (1990s / 2000s / 2010s / 2020–26), guard: base +6947 /
+  +1013 / +1750 / −36; P0f +22356 / +7764 / +1690 / +1117; P1f +8787 / +3 /
+  +1318 / +1762. touch_logit: base +8355 / +1013 / +1528 / −468; P0f
+  +22560 / +7764 / +1690 / +1117.
+  Intraday (M5–H4): loses everywhere but M30 P1f; hundreds of closes on
+  M5 / M15 (each re-entry has its own "first" exhale), 60–80 % of matched
+  closes would have won.
+  D1: P0f / P0e (any loss at the end of a bottom exhale) gain +23 000 over
+  37 years and are >= base in every decade except 2010s (≈ equal, −60):
+  the first out-of-sample-looking result of the std-breath line (V1-T92 Xm
+  failed in the 2010s). ≈ 4 closes a year; of matched closes 17 / 23
+  would have won in the base, so the gain is from cutting the few deep
+  losers (and freeing the book for new entries), not from accuracy.
+Verdict: a bottom-exhale pruner is not a sensor for M1–H4 (losses at the
+  end of an exhale are noise there and mostly recover). On D1 it is the
+  best result so far for any loss close (+9674 → +32927 guard; better or
+  equal by decade). Caveats: one symbol, swap not modelled (shorter holds
+  would change it), fixed USD / pip, 1990s still the largest share. Lead:
+  D1 P0f, to check on other symbols / with swap before any build; not
+  wired (no-SL policy).
+Harness: scratchpad t94.py (replay), t95.py (measurement). Note: the host
+  rebooted on 2026-12-09 and cleared the scratchpad; harnesses t79–t92 are
+  gone (their results are recorded above).
+
+TASK V1-T97:  [DONE 2026-12-09; replay + analysis only, no code changes]  Why the pruner works on D1 only; an early bet on a stuck trade (TASKS.txt TASK 85)
+
+Exhale nature (measured first, base trades guard + touch_logit, first full
+  exhale after entry): length (quick <= median ≈ 9 bars on every TF, slow
+  > 2 × median), steadiness (std falls on >= 80 % of its bars) and depth
+  do not separate stuck trades (stuck = net < 0 with MAE >= 3 ATR, or open
+  in a loss). Price drift against the trade during that exhale does:
+  stuck rate at >= 1 / 2 / 3 ATR against: M5 17 / 20 / 22 % (base 14 %),
+  M15 34 / 46 % / 3 of 3 (19 %), M30 43 / 46 % / 2 of 2 (22 %), H1 43 / 50 %
+  (18 %), D1 40 / 73 % / 6 of 6 (11 %). Drift its way >= 1 ATR: 0–14 %.
+1. Drift pruner replay (close when the drift against during the first
+  exhale reaches 2 / 3 ATR, at the exhale's end or at once), mtm USD,
+  guard / touch_logit (base M5 +657 / +985, M15 +161 / −38, M30 −399 /
+  +804, H1 +295, H4 −509 / +406, D1 +9674 / +10427):
+    D3now  M5 +498 / +468, M15 +5 / +364, M30 −399 / +348, H1 +274,
+           H4 unchanged, D1 +8503 / +9689 (2 closes in 37 y)
+    D2end  M5 +127 / +8, M15 −114 / +593, M30 +148 / +131, H1 +267,
+           D1 +2074 / +3482 (one prune led into a stuck 2010s trade)
+  Mixed: better only on M15 touch_logit and M30 guard; worse elsewhere.
+2. Why D1 and not the others:
+    TF     ATR p   cost/ATR  lag-1 ac  VR5   VR20  P(recover) after the loss first reaches 1/2/3/5 ATR
+    M5     4.3     0.32      −0.014    0.97  0.95  71 / 69 / 66 / 71 %
+    M15    8.2     0.17      −0.011    0.98  0.99  62 / 60 / 66 / 65 %
+    M30    12.1    0.12      +0.007    1.01  1.11  54 / 56 / 55 / 42 %
+    H1     17.6    0.08      −0.007    1.01  1.07  46 / 43 / 50 / 55 %
+    H4     36.1    0.04      +0.017    1.04  1.13  (5–9 trades)
+    D1     118.8   0.01      0.000     0.99  0.98  70 / 63 / 63 / 69 %
+  Not market structure: returns are near random walk on every TF (ac ≈ 0,
+  VR ≈ 1), and a losing D1 trade recovers as often as an M5 one (≈ 2 / 3).
+  The difference is the cost of being wrong vs the cost of a stuck trade:
+  (a) a prune + re-entry costs 1.4 p = 0.32 ATR on M5, 0.01 ATR on D1, so
+  on D1 cutting a trade that would have recovered is nearly free; (b) the
+  pip-fixed exits (retention 2.2 p, arm 2.78 p, guard 5 p) are a large
+  share of the ATR intraday and a tiny one on D1, so intraday winners are
+  small and many while a stuck trade is huge; on D1 the trades that do not
+  recover run for months or years (−1351 USD open since 2023). The pruner
+  pays where one cut is cheap relative to the move, not where it is more
+  accurate.
+3. Early bet (logistic regression at candle k = 3 / 5 / 10: open P/L, best
+  / worst so far in entry ATR, ds5 now and at entry, std / ATR, share of
+  exhale candles; train first half of trades, test second half):
+    test AUC  M5 0.55 / 0.72 / 0.62, M15 0.72 / 0.74 / 0.73, M30 0.74 / 0.57
+    / 0.59, H1 0.56 / 0.62 / 0.39; open P/L alone 0.81 / 0.74 / 0.68 (M5),
+    0.76 / 0.72 / 0.73 (M15), 0.79 / 0.73 / 0.67 (M30), 0.66 / 0.64 / 0.59
+    (H1). Top 10 % riskiest test trades are stuck in 0–40 % of cases (base
+    10–38 %). H4 and D1: too few stuck trades to fit (2 and 7).
+  The best early sign is simply how far the trade already is against you
+  in ATR; breathing and std / ATR add nothing out of sample. With 7–36
+  stuck trades per TF, the odds of a stuck trade at candle 3–10 are only
+  modestly above the base rate: no prudent early pruner from these inputs.
+Verdict: nothing to build. What is missing: (1) a cost-aware pruner
+  (only cut where cost / ATR is small, i.e. slow TFs); (2) enough stuck
+  trades to learn from (years of M15–H1 history); (3) inputs other than
+  the trade's own price and breath, e.g. the higher-timeframe trend (a
+  stuck trade may be one entered against the H4 / D1 trend). Next
+  candidate: entry vs higher-TF trend as a stuck-trade predictor.
+Harness: scratchpad t96.py, t97.py (exhale nature), t98.py (replay),
+  t99.py (why / early bet).
+
+TASK V1-T98:  [DONE 2026-12-09; replay only, no code changes]  ATR-aware pruner for H4 and slower (TASKS.txt TASK 86)
+
+Rule: V1-T96 pruner (CLOSE at the end of the first exhale that began in
+  a loss, if still in a loss: P0 any loss, P0.5 >= 0.5 ATR, P1 >= 1 ATR,
+  ATR at entry) with a cost gate: it may cut only if round-trip cost /
+  entry ATR <= 0.05 (g05) or <= 0.02 (g02), 1.4 p cost. Median cost / ATR:
+  M15 0.17, M30 0.12, H1 0.08, H4 0.04, D1 0.01, W1 < 0.01, so the gate
+  switches the pruner off intraday except in high-ATR moments. M15–H4 one
+  year; D1 from 1989 / 2000 / 2010 / 2018; W1 from 1991 / 2005 / 2012.
+  Costs as usual, 0.633 USD / pip fixed, swap not modelled.
+Results, mtm USD (pruner closes), guard / touch_logit:
+                 M15         M30         H1          H4           D1 89–        D1 00–        D1 10–       D1 18–        W1 91–      W1 05–        W1 12–
+  base           +161/−38    −399/+804   +295/+295   −509/+406    +9674/+10427  +2917/−605    +1780/+1275  −2565/−2565   −258/−334   −1904/−1980   −5325/−2221
+  P0f            −1351/−1200 −522/−521   −27/−77     −420/−439    +32927/+33131 +10571        +2960        +1617         −120/−196   +663/+587     +644/+568
+  P0.5f          −1220/−1066 −326/−324   −150/−150   −267/−286    +14573/+14777 +9872         +3237        +2170         −185/−261   +598/+522     +579/+503
+  P1f            −775/−634   +372/+373   −162/−162   −509/−305    +11870/+11948 +4992         +3344        +2370         +196/+120   +613/+537     +594/+518
+  P0f g05        +341/+261   −404/+798   +644/+979   −70/−100     = P0f         = P0f         = P0f        = P0f         = P0f       = P0f         = P0f
+                 (1 close)   (1)         (4)         (8)
+  P0f g02        = base      = base      = base      −506 (1)     +30019 (81)   +7663 (46)    −5705 (6)    +2031 (13)    = P0f       = P0f         = P0f
+  (D1 / W1 values are guard; touch_logit within ±100 where not shown.)
+  D1 by decade (guard; 1990s / 2000s / 2010s / 2020–26): base +6947 /
+  +1013 / +1750 / −36; P0f +22356 / +7764 / +1690 / +1117 (dd −1318 vs
+  −2949); P1f +8787 / +3 / +1318 / +1762. W1 by decade: base +740 / +1679
+  / −2677 / 0 (one trade stuck since the 2010s); P0f −473 / +9 / +796 / −451
+  (dd −2084 vs −4037).
+Findings:
+  - D1: the pruner beats base from every start year (1989, 2000, 2010,
+    2018), all three loss levels; P0f is best over the full span, P0.5f /
+    P1f from 2010 / 2018. Drawdown halves with P0f. Most stable result of
+    the breath / loss-close line so far.
+  - W1: better than base from every start year (+600 vs −1900..−5300 from
+    2005 / 2012) because the base holds a stuck trade; 8–20 closes in 14–35
+    years, so few events.
+  - Gate g05 works as a switch: it removes the intraday damage (M15–M30
+    ungated −320..−1350) and lets a few high-ATR cuts through (H1 4 closes:
+    +644 / +979 vs +295; M15 1 close: +341 / +261 vs +161 / −38). H4 mixed
+    (guard −70 vs −509, touch_logit −100 vs +406). One year, 1–8 closes:
+    not evidence for M15–H4.
+  - g02 is too tight on D1: it skips most cuts in the low-volatility 2010s
+    and the run ends up in a stuck trade (−5705 from 2010).
+Verdict: ATR-aware pruner = P0f with a cost / ATR <= 0.05 gate. Holds on
+  D1 (37 y and every later start year) and W1; inactive (harmless) on
+  M15–M30; H1 / H4 too few events. Lead for D1 / W1 trading; not built
+  (no-SL policy; swap and other symbols unchecked).
+Harness: scratchpad t100.py (+ start-year slices D1_from*.csv, W1_from*.csv).
+
+TASK V1-T99:  [DONE 2026-12-10; replay only, no code changes]  Timeframe-tuned ATR pruner on several years of M15 / H1 / H4 (TASKS.txt TASK 87)
+
+Data (read-only fetch 2026-12-10, native cTrader bars, no M1 used):
+  logs/bars/4_H4_2007-01-02_2026-12-09.csv (31,158 bars), 4_H1_2011-07-06_2026-12-10.csv
+  (95,859), 4_M15_2018-11-12_2026-12-10.csv (200,626). Warm-up H4 300, H1 / M15 520.
+Rule: V1-T96 / V1-T98 pruner, first bottom exhale only: CLOSE at its end if the loss
+  >= L × entry ATR (L = 0 any loss, 0.5, 1, 2, 3), optionally gated by cost / entry ATR
+  <= 0.03 / 0.05 / 0.07 / 0.10. Walk forward: best setting on the early years (H4
+  < 2017, H1 < 2019, M15 < 2023), checked on the later years.
+Main finding: over many years the base strategy gets stuck in one losing trade for
+  years (no loss close), and that trade decides the whole run:
+  - H1: SELL @ 75.69 on 2011-10-28 still open (−5,402 USD); all 23 trades in 2011.
+  - M15: SELL @ 113.12 on 2021-12-06 still open (−3,033); trades only in 2018 / 2021.
+  - H4: trades in 5 of 20 years; SELL @ 126.68 open since 2022-05 (−2,172).
+  On H1 / M15 the cost gate never lets these cuts through (ATR too small: cost / ATR >
+  0.10), so every gated setting = base and the walk-forward has nothing to test.
+Results, mtm USD (cuts), guard; touch_logit within ±350 unless noted:
+  H4 2007–26     base +1354 (dd −2509; 2007–16 +2748, 2017–26 −1394)
+                 P1f ungated / g05 / g07 / g10   +16026 (130) / +15574 / +16099 / +16026,
+                     2017–26 +2128..+2200, dd −1798, no trade left stuck
+                 P0f +11401 (470), trades every year; P0.5f +9735 (stuck 2022);
+                 P2f +8968; P3f +1569 (= base, stuck); g03 +703..+3042 (too tight)
+                 Best on 2007–16: P1f g07 → 2017–26 +2200 vs base −1394. Passes.
+  H1 2011–26     base −5306; P0f −778 (1512 cuts, frees the run; 2011–18 +513,
+                 2019–26 −1292); P0.5f..P3f −4578..−4788 (stuck again 2012–13);
+                 all gated settings ≈ base.
+  M15 2018–26    base −2807; P1f −236 guard but −3073 touch_logit; P2f −851 guard but
+                 +1972 touch_logit; P0f −4968; P3f ≈ base. Which setting wins flips
+                 between near-identical profiles: path luck (which trade gets stuck).
+Verdict:
+  - H4: the 1-ATR pruner (P1f, gate 0.05–0.10 or none) holds walk-forward and in both
+    profiles; joins D1 / W1 (V1-T98) as a lead for H4 and slower.
+  - H1 / M15: no robust setting. Results are decided by one multi-year stuck trade, the
+    cost gate blocks the cut that would free it, and ungated cuts lose (H1) or flip
+    sign between profiles (M15). Not tradeable without a loss close of another kind.
+  - The real intraday problem is the trade held for years, not the cut size. Not built
+    (no-SL policy); swap, which matters for multi-year holds, is not modelled.
+Harness: scratchpad t101.py (gate sweep), t102.py (ungated, L up to 3 ATR).
+
+TASK V1-T100:  [DONE 2026-12-10; replay only, no code changes]  Rare deep cut scaled by D1 ATR for M15 / H1 / H4 (TASKS.txt TASK 88)
+
+Rule: CLOSE a trade on any closed bar once its loss (close-based, pips) >= L × D1 ATR at
+  entry (ATR21 of the native daily bars, last completed day; 60–110 p over 2008–2024),
+  L = 1 / 1.5 / 2 / 3. Native multi-year bars (V1-T99): H4 2007–26, H1 2011–26, M15
+  2018–26; no M1. Costs as usual, swap not modelled. "Back to entry" = price later
+  touches the entry price again (within 3 months / ever).
+Results, guard (touch_logit in brackets where it differs in sign or by > 1000):
+  mtm USD | cuts per year | cut trades back to entry 3 mo / ever | early / late years
+  H4  base  +1354           (stuck 2016–22, open SELL 2022 −2172)   +2748 / −1394
+      D1    +14524 (+14739)   18/yr   80 % / 93 %                  +14034 / +490   dd −1282
+      D1.5  +11742            13/yr   73 % / 91 %                  +11164 / +578
+      D2    +9076             9/yr    68 % / 89 %                  +10012 / −936
+      D3    +7539 (+6496)     5/yr    55 % / 82 %                  +7170 / +369 (−1337)
+  H1  base  −5306           (SELL 2011-10-28 open, −5402; all trades in 2011)
+      D1    −2851 (−2215)     33–36/yr 83 % / 93 %
+      D1.5  −2469 (−3489)     19–21/yr
+      D2    +1391 (−456)      12/yr   66 % / 84 %                  +1459 / −68 (−91 / −365)
+      D3    −163 (−2273)      7/yr    53 % / 78 %
+  M15 base  −2807           (SELL 2021-12-06 open, −3033)
+      D1    −469 (−1288)      49–54/yr 83 % / 91 %
+      D1.5  +343 (−9)         26–29/yr                             +49 / +294
+      D2    −592 (−1340)      18–19/yr                             +141 / −733 (+78 / −1418)
+      D3    +1047 (+1213)     8–9/yr  60 % / 80 %                  +829 / +218 (+1721 / −508)
+Findings:
+  - The cut is not rare. Once it frees the run from the multi-year stuck trade, the
+    strategy trades every year and deep losses are common: even 3 D1 ATR (~200–330 p)
+    fires 5–9 times a year, 1 D1 ATR 18–54 times. The "3–9 stuck trades" of the base
+    (V1-T99) were few only because one stuck trade blocked all later trading.
+  - Most cut trades come back: 78–93 % touch the entry price again later, 53–83 % within
+    3 months. The cut is a loss close of trades that mostly recover, like every pruner
+    before it.
+  - It removes the disaster: every L beats the stuck base, drawdown −5601 → −1950..−3996
+    on H1, −3223 → −1558..−2514 on M15. H4 D1 also passes walk-forward (best on
+    2007–16, +490 / +532 on 2017–26 vs base −1394) but is below the V1-T99 exhale
+    pruner (P1f +16026, late +2128).
+  - H1 / M15: once freed, the strategy is near break-even. Totals −3489..+1391 (H1) and
+    −1340..+1213 (M15); the best L flips between guard and touch_logit and between early
+    and late years (M15 D3 touch_logit +1721 → −508). No robust setting.
+Verdict: a D1-ATR cut works as a disaster brake (ends the multi-year stuck trade, halves
+  drawdown) but does not make M15 / H1 profitable; their edge after costs is too thin
+  once they trade every year. On H4 the exhale pruner (V1-T99) is better. Not built
+  (no-SL policy).
+Harness: scratchpad t104.py (D1 ATR map from 4_D1_1989-05-27_2026-12-07.csv).
+
+TASK V1-T101:  [DONE 2026-12-10; replay only, no code changes]  Retention on the winning side, peak_trough cut on the losing side, cooling on M5–H1 (TASKS.txt TASK 89)
+
+Rule: entries as guard (candle vote, 0.6 gate). While open P/L (last close) >= 0 the
+  guard exits apply (profit retention; peak_trough exits after +5 p). While in a loss:
+  H = CLOSE on peak_trough CLOSE / SIDEWAYS / opposite; Ho = CLOSE on the opposite
+  signal only. Part 2 (M5–H1): after each such cut, no entry for 4 h / 12 h / 1 day of
+  clock time (M5 48 / 144 / 288 bars ... H1 4 / 12 / 24); the first entry after the
+  cooling needs a trend: none / any (|EMA50 move over 10 bars| >= 0.5 ATR) / with
+  (that move in the trade's direction). Bars: M5 one year built from M1 (no M1 test),
+  M15 2018–26 and H1 2011–26 native, M30 built from native M15, H4 2007–26, D1
+  1989–2026 native. Costs as usual, swap not modelled.
+Part 1, mtm USD, guard (touch_logit within ±350; identical under H):
+                candle     guard base       H          Ho
+  M5 (1 y)      −7450      +657             −7914      −6678
+  M15 18–26     −15305     −2807 (stuck)    −18527     −11603
+  M30 18–26     −6973      −2309 (stuck)    −8778      −3511
+  H1 11–26      −5199      −5306 (stuck)    −6580      −3637
+  H4 07–26      +10141     +1354 (stuck)    +16216     +15108
+  D1 89–26      +23574     +9674            +37151     +33901
+  H4 H: 2007–16 +15063 / 2017–26 +1153, dd −1335, trades every year, avg win +28 /
+  avg loss −18. D1 H: 1989–2007 +36537 / 2008–26 +615; Ho +30638 / +3263, dd −1213.
+  M5–H1: almost every trade is in a loss after entry (costs ≈ 0.3 ATR on M5), so H
+  closes most trades on their first noisy signal: 7900 trades / yr on M5 vs 282.
+Part 2, cooling on M5–H1, mtm USD (best variants; all 18 per timeframe lose):
+                no cooling (H / Ho)   best with cooling              guard base
+  M5 (1 y)      −7914 / −6678         H 1 day + trend with   −128     +657
+  M15 18–26     −18527 / −11603       H 1 day + with        −1908     −2807 (stuck)
+                                      Ho 1 day + any        −1907
+  M30 18–26     −8778 / −3511         Ho 12 h + with         −572     −2309 (stuck)
+                                      (2018–22 −941, 2023–26 +369)
+  H1 11–26      −6580 / −3637         Ho 4 h + with         −2274     −5306 (stuck)
+  Longer cooling and a trend condition always reduce the loss, mostly by cutting the
+  trade count (M15: 2726 → 405 trades / yr); the loss per trade stays negative
+  (−0.3 .. −0.8 USD). Trend "with" ≈ "any" (gain from the cooling, not the side).
+Findings:
+  - H4 / D1: the split exit is the best exit tested so far (H4 above the V1-T99
+    exhale pruner, D1 above V1-T96 P0f); losers are cut before they get stuck.
+  - M5–H1: the peak_trough cut is not a judge of a losing trade there; it fires on
+    cost-sized noise. Cooling limits the damage but does not create an edge: every
+    variant loses; cooled variants beat the stuck base on M15–H1 only because the
+    base is stuck, and stay below the M5 base.
+Verdict: H / Ho is a lead for H4 and D1 (opt-in, loss close, not built). For M5–H1 a
+  cut needs a threshold above the cost noise before peak_trough may close (open).
+Harness: scratchpad t105.py (part 1), t106.py (part 2).
+
+TASK V1-T102:  [DONE 2026-12-10; replay only, no code changes]  Peak_trough cut only past a loss threshold, with cooling (TASKS.txt TASK 90)
+
+Rule: as V1-T101 H / Ho, but the peak_trough exit may close a losing trade only when
+  the loss >= L × ATR of the trade's own timeframe at entry, L = 0.5 / 1 / 2; without
+  cooling and with the best V1-T101 coolings (12 h / 1 day, then re-entry only on a
+  trend in the trade's direction). Profile guard. Same bars as V1-T101 (M5 one year
+  built from M1, no M1 test; M15 / M30 2018–26; H1 2011–26; H4 2007–26; D1 1989–2026).
+Results, mtm USD (best variant per timeframe in brackets):
+                base             no threshold (V1-T101)   L1 H / Ho             best with threshold
+  M5 (1 y)      +657             H −7914 / cooled −128    −7081 / −6487         H L0.5 1 day −453
+  M15 18–26     −2807 (stuck)    H −18527 / cooled −1907  −14682 / −11083       Ho L1 1 day −1658
+  M30 18–26     −2309 (stuck)    Ho −3511 / cooled −572   −7287 / −3506         Ho L2 1 day −369 (2023–26 +177)
+  H1 11–26      −5306 (stuck)    Ho −3637 / cooled −2274  −4137 / −3734         Ho L2 12 h −2253
+  H4 07–26      +1354 (stuck)    H +16216                 +15074 / +14663       H L0.5 +15897; L2 better late:
+                                                                                Ho L2 12 h 2017–26 +1901 (vs +1153)
+  D1 89–26      +9674            H +37151                 +35449 / +34236       Ho L1 2008–26 +3366 (vs H +615)
+Findings:
+  - M5–H1: every one of the 18 variants per timeframe loses. The threshold cuts fewer
+    trades and lifts the win rate (M15 H 38 % → 47 % at L1, 55 % at L2) but the loss
+    stays: a cut at >= 1 ATR is larger than the small retention wins (+3..+6 USD), so
+    the extra winners do not pay for it. With cooling the results equal V1-T101.
+  - So on M5–H1 the guard base earns only by holding losers until they recover; any
+    cut removes the recovery the profit depends on, and holding leads to the multi-year
+    stuck trade (V1-T99). The candle entry has no edge there after costs once trades
+    are cut. M5 one year is the exception where the plain base is positive (+657).
+  - H4 / D1: the threshold does not spoil the split exit (H4 +14053..+15897, D1
+    +30692..+36256) and improves the later years (H4 L2 2017–26 +1529..+2226 vs +1153;
+    D1 Ho L1 2008–26 +3366 vs +615). Cooling costs 3000–10000 there: not needed.
+Verdict: the threshold does not rescue M5–H1. For H4 / D1, H / Ho with a 1–2 ATR
+  threshold and no cooling is the steadier form of the V1-T101 lead (opt-in, loss close,
+  not built).
+Harness: scratchpad t107.py.
+
 ================================================================================
 10. TASK STATUS BOARD (update as work lands)
 ================================================================================
+  V1-T102  R       DONE        Peak_trough cut past 0.5 / 1 / 2 ATR loss (TASK 90): M5–H1 all lose;
+                               H4 / D1 keep the gain, better later years; not built
+  V1-T101  R       DONE        Retention + peak_trough cut in a loss (TASK 89): best exit on H4 / D1
+                               (+16216 / +37151); M5–H1 lose, cooling only shrinks the loss; not built
+  V1-T100  R       DONE        D1-ATR deep cut (TASK 88): disaster brake on M15 / H1 / H4, not rare
+                               (5–54 cuts / yr), 78–93 % of cuts recover; M15 / H1 still ≈ break-even; not built
+  V1-T99   R       DONE        Tuned ATR pruner, multi-year M15 / H1 / H4 (TASK 87): H4 P1f passes
+                               walk-forward; H1 / M15 stuck in one trade for years, no robust setting
+  V1-T98   R       DONE        ATR-aware pruner (TASK 86): P0f + cost/ATR <= 0.05; D1 beats base
+                               from every start year, W1 too; off intraday; not built
+  V1-T97   R       DONE        Why D1 only, early stuck bet (TASK 85): cost / ATR, not
+                               predictability; early bet ≈ open P/L only, weak; not built
+  V1-T96   R       DONE        Bottom exhale pruner (TASK 83): loses on M5–H4; D1 lead
+                               (+9674 → +32927, ≥ base by decade but 2010s ≈ equal); not built
+  V1-T95   R       DONE        Early-catch rule on D1, 37 years (TASK 82): fails out of sample;
+                               exhale-entry signature was a coincidence; not built
+  V1-T94   R       DONE        Guard window UP / DOWN, stuck-trade breathing (TASK 80): large stuck
+                               trades fail at entry on an exhale; early-catch rule a lead, in-sample
+  V1-T93   R       DONE        Wrong-side failure sensor (TASK 79): std climax / trend against
+                               the trade; loses on M1–M30, level H1, H4 lead (2 events); not built
   V1-T92   R       DONE        StdDev cycle as timing (TASK 78): cycle real (15–22 bars),
                                no direction; onset / breathing-window entries not better; not built
   V1-T91   B       BUILT       ScatterPlot metric scatter_plot (TASK 77):

@@ -1603,3 +1603,98 @@ Replay only, one year, M1 / M5 / M15 / M30 / H1 / H4:
 3. Breathing window (user, after part 1 / 2): the expansion after a contraction is not a reversal; it means the market opens up for new trades (a reversal can happen but often does not). So use the cycle as timing only: the candle vote may enter only within the first W bars after an expansion onset (W = 5 / 10 / 20), blocked at all other times; direction from the candle vote, exits as built. Also compare the candle entries inside vs outside the window.
 4. Breathing on H1 and above (user, after part 3: breathing appears to help from H1 onwards): check H1, H4, 1 day, 1 week and 1 month. Allow entries only while breathing in (expansion from the minimum); on the exhale (contraction) be ready to exit, but only if a trend reversal is sensed, because the market often keeps its trend on the second breath and the exhale only consolidates. D1 / W1 / MN bars fetched read-only from cTrader (several years).
 No code changes. Record the results in the specs (docs/design_v1.txt).
+
+TASK 79: Wrong-side (bottom end) failure sensor
+After the touch window passes, nothing guards the wrong side of a trade: only profit retention watches it, and it does nothing while the trade is in a loss. A perfect sensor would gain little on M1 / M5 (losers are already small) but much on M15–H1, where one stuck trade a year (the February / September SELL) costs 250–510 USD (TASK 78 oracle). It must be rare and accurate: at most ≈ 0.4–1 wrongly closed winner per loser caught. A plain stop at 3–20 ATR fails (it cuts more winners than losers), so the sensor must read market state, not the drawdown.
+Build it as a slow sensor in its own window, running in parallel for the whole trade, whose FAIL closes the trade (inside AnyOf it could only add passes, never closes). Profit retention stays the exit on the right side.
+1. Std climax against the trade: in a loss of at least 1 ATR, price at its band edge against the trade (b <= −2 or −2.5) while the std expands; once, or for 3 bars in a row; also only after the touch window (20 candles).
+2. Trend against the trade: the 21-bar least-squares slope of closes (scatter_plot, TASK 77) against the trade with r² >= 0.5 and a move of at least 1 ATR over the window, for 10 or 20 bars in a row, while the loss is at least 1 ATR.
+Profiles guard and touch_logit, M1–H4, one year. Report the closes, how many closed trades would have ended as winners, which stuck trades were caught and when, and net USD against the base.
+Replay only, no code changes. It is a loss close (no-SL policy): opt-in at most. Record the results in the specs (docs/design_v1.txt).
+
+TASK 80:
+
+Analysis
+
+TWo Guard Windows: Guard Window UP and Guard Window DOWN. 
+
+On M1 let's just say the basic guard and touch_logit may be better. 
+Clarification: I was certain that when the gurad window UP expires and the
+sensor fails to validate ta trade then it closes the trade, and it is not just Profit Retention which closes the trade. 
+
+Let's forget about M1 for some time. I believe it is good with Guard Window DOWN and bottom sensors.
+Replays takes a long time for M1 and lets stick with M5 onwards only for a quick verification of the 
+nature of the sensors.
+
+Two lessons we learn:
+
+- Bottom sensors need to be exist but be very prudent in identifying and cutting loss trades.
+They need to predict, identify and catch them at the earliest. 
+No point in staring at a huge loss to decide to cut it.
+
+- Does the Guard Window size need to be variable for the std sensor to be more effective. Why is large time frame slightly better? Does if have to do with guard window size. What if we say the guard window DOWN be twice that of guard window UP and also variable, vary with time frame.
+
+
+Breathing patterns of stuck trades at inflection points:
+What was the breathing like in trades that reversed and ecaped being caught ending up as stick patterns.
+In other words what was the distribution of std values at peak and inflection points of a trade curve.
+What was the breath9ing pattern at peak and inflection points of a trade curve.
+
+
+
+TASK 82: Out-of-sample check of the early-catch rule on D1 (37 years)
+TASK 80 found that the large stuck trades never go their way and that 7 of 8 were entered on an exhale (the std falling: ds5 = ln(std / std 5 bars back) at entry −0.12 .. −0.73). Its early-catch rule (entered on an exhale, ds5 <= −0.2, and not 0.3 ATR its way within 3 candles → close at candle 3) helped M15 to H4 and lost on M5, but its thresholds were chosen after looking at the stuck trades (in-sample, one stuck trade per timeframe).
+Check it on the D1 bars (logs/bars/4_D1_1989-05-27_2026-12-07.csv), which hold many more stuck trades:
+1. Does the signature hold: are D1's large stuck trades also entered on an exhale and never go their way?
+2. The rule with the TASK 80 thresholds frozen (ds5 <= −0.2, k = 3), plus ds5 <= −0.1 and k = 5, as a real replay (closes change later entries); and, as an alternative, an entry filter that skips entries on an exhale.
+3. Profiles guard and touch_logit; totals, by decade, closes and how many closed trades would have won.
+Replay only, no code changes. Swap is not modelled. Record the results in the specs (docs/design_v1.txt).
+
+TASK 83: Bottom guard window: prune a losing trade at the end of its exhale
+User's rule: enter while breathing in (the std expanding up from a minimum); the candle vote gives the side, touch / logit validate the trade early (guard window UP). Exhales of a winning trade are ignored: profit retention handles that side. When an exhale begins while the trade is in a loss (guard window BOTTOM), hold the trade through the exhale until the std reaches its minimum; at that minimum, if the trade is still in a loss and not going its way, cut it; if it has recovered, the window closes and the trade lives on. The pruner must be very prudent: it should cut only trades that are failing.\
+
+TASK 80 hinted that recovering losers hit their worst point in a spike during an inhale, while large stuck trades drift against the trade during a quiet contraction.
+1. Measure (base trades, M5–H4 one year and D1 37 years): at the end of every exhale that began while the trade was in a loss, the loss depth (ATR) and whether the trade later recovered; split spike-shaped losses (worst point reached during an inhale) from drift-shaped ones.
+2. Replay the pruner: close at the end of a bottom exhale if still in a loss (any loss / >= 0.5 ATR / >= 1 ATR), on the first bottom exhale only or on every one; profiles guard and touch_logit.
+3. Report the closes, how many would have won, whether the stuck trades are caught, and net USD against the base (D1 by decade).
+Replay only, no code changes. It is a loss close (no-SL policy): opt-in at most. Record the results in the specs (docs/design_v1.txt).
+
+TASK 85: Why the pruner works on D1 but not on other timeframes; an early bet on a stuck trade
+The bottom-exhale pruner (TASK 83) works on D1 but not on M5–H4. The nature of the exhale (quick / slow, steady, deep) does not separate stuck trades; price drifting against the trade during the first exhale does (2 ATR: stuck about half the time on M15–H1, 73 % on D1).
+1. Replay a drift-during-exhale pruner: close when price has drifted >= 2 or >= 3 ATR against the trade during its first exhale after entry (at the end of that exhale, and an early version as soon as the drift is reached), M5–H4 one year and D1 37 years, guard and touch_logit.
+2. Why D1 and not the others: compare the timeframes on costs vs ATR, trend persistence vs mean reversion of returns (autocorrelation, variance ratio), and how often a trade at a given loss depth (in ATR) still recovers.
+3. The early bet: I must prune stuck trades as early as possible, not wait for a large loss to know it was stuck. At candle k = 3 / 5 / 10 after entry, how probable is it that the trade will end up stuck, from what is known by then (loss or gain so far in ATR, best move its way, breathing, std vs ATR)? Fit on the first half of the data, test on the second half, per timeframe.
+Replay and analysis only, no code changes. It is a loss close (no-SL policy): opt-in at most. Record the results in the specs (docs/design_v1.txt).
+
+TASK 86: ATR-aware pruner for H4 and slower timeframes
+The bottom-exhale pruner pays on D1 because cutting a trade costs almost nothing there (round-trip cost 1.4 p ≈ 0.01 ATR, vs 0.32 ATR on M5), not because D1 losers are easier to spot: a losing trade recovers about 2 times in 3 on every timeframe. So make the pruner ATR-aware: it may cut a trade only where the cost of a cut is small against the ATR (cost / ATR at entry <= 0.05 or <= 0.02), so it switches itself on for slow timeframes and off for fast ones.
+1. Replay the pruner (close at the end of the first exhale that began in a loss, if still in a loss: any loss / >= 0.5 ATR / >= 1 ATR) with and without the cost / ATR gate, on M15–H4 (one year), D1 (37 years) and W1 (35 years), guard and touch_logit.
+2. Check its stability on D1 and W1: by decade and from different start years.
+Replay only, no code changes. Swap is not modelled. It is a loss close (no-SL policy): opt-in at most. Record the results in the specs (docs/design_v1.txt).
+
+TASK 87: Timeframe-tuned ATR pruner with a cost gate, on several years of M15 / H1 / H4
+With the cost / ATR gate the pruner did no harm on M15–H4 and seemed to help, but only through 1–8 cuts in one year: too few to tell a good pruner from a lucky one. The gate lets cuts through only in volatile spells, when a cut is cheap against the ATR, so a pruner tuned per timeframe may work there too.
+1. Fetch several years of USDJPY M15, H1 and H4 bars read-only from cTrader (no M1).
+2. Per timeframe, sweep the gate (cost / ATR at entry <= 0.03 / 0.05 / 0.07 / 0.10) and the loss level at the end of the first bottom exhale (any loss / >= 0.5 ATR / >= 1 ATR); profiles guard and touch_logit.
+3. Walk forward: pick the best setting on the earlier years, check it on the later years; also report results by year.
+Do not run any tests on M1. Replay only, no code changes. Swap is not modelled. It is a loss close (no-SL policy): opt-in at most. Record the results in the specs (docs/design_v1.txt).
+
+TASK 88: Rare deep cut scaled by D1 ATR for M15 / H1 / H4
+On M15 and H1 a few stuck trades drift against the trade for months or years (−1,000 to −1,350 USD each) and block all trading while open; the ATR-scaled pruner of the trade's own timeframe either misses them or cuts hundreds of trades that would recover. Try a rare deep cut measured on a slower scale: close a trade once its loss reaches L × D1 ATR (ATR21 of the daily bars at entry), L = 1 / 1.5 / 2 / 3, so it fires only a few times a year and ignores normal intraday swings.
+1. Replay on the multi-year native bars (M15 2018–26, H1 2011–26, H4 2007–26; no M1), profiles guard and touch_logit.
+2. Report net USD, cuts per year, how many cut trades would have recovered, worst drawdown, and walk forward: pick L on the earlier years, check it on the later years.
+Replay only, no code changes. Swap is not modelled. It is a loss close (no-SL policy): opt-in at most. Record the results in the specs (docs/design_v1.txt).
+
+TASK 89: Profit retention on the winning side, peak_trough cut on the losing side, with a cooling period on M5–H1
+A trade picked by the candle vote (peak_trough): while it is in profit, profit retention manages it; while it is in a loss, peak_trough's exit signal closes it (H: CLOSE / SIDEWAYS / opposite; Ho: the opposite signal only). Replay from M5 up to D1.
+Holding a trade for a very long time in the hope that it reverses is a bad idea. Fast timeframes churn by nature and need short, quick trades: pick the profit and leave (profit retention does this). If a trade goes wrong, the signal failed to read the market, or the market structure was not ready, so cut it and do not re-enter until the market shows a proper trend.
+1. Replay H and Ho on M5 (one year, built from M1 bars; no M1 test), M15 / M30 (2018–26), H1 (2011–26), H4 (2007–26) and D1 (1989–2026), guard and touch_logit, against the base and candle.
+2. On M5–H1 add a cooling period proportional to the timeframe after each cut: no new entry for 4 h / 12 h / 1 day of clock time (more bars on faster timeframes); after the cooling, re-enter only on a clear trend (50-bar EMA moved >= 0.5 ATR in 10 bars): no condition / trend either side / trend in the trade's direction.
+3. Report net USD, trades per year, cuts, win rate, early / late years and drawdown.
+Replay only, no code changes. Swap is not modelled. It is a loss close (no-SL policy): opt-in at most. Record the results in the specs (docs/design_v1.txt).
+
+TASK 90: Peak_trough cut only past a loss threshold (1 ATR), with cooling
+In TASK 89 the peak_trough cut of a losing trade fired on cost-sized noise on M5–H1 (almost every trade is in a loss right after entry). Let peak_trough close a losing trade only once its loss is clearly larger than that noise: loss >= 1 ATR of the trade's own timeframe (ATR at entry); 0.5 and 2 ATR for comparison.
+1. H (CLOSE / SIDEWAYS / opposite) and Ho (opposite only) with the threshold, without cooling and with the best TASK 89 coolings (12 h / 1 day, then re-entry only on a trend in the trade's direction).
+2. M5 (one year, built from M1 bars; no M1 test), M15 / M30 (2018–26), H1 (2011–26), and H4 / D1 to check the threshold does not spoil them; profile guard; net USD, trades per year, cuts, early / late years, drawdown.
+Replay only, no code changes. Swap is not modelled. It is a loss close (no-SL policy): opt-in at most. Record the results in the specs (docs/design_v1.txt).
