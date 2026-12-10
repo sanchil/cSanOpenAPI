@@ -1797,3 +1797,5 @@ zigzag(k=2)
 touch_zigzag(k=2)
 zigzag(k=2)_logit
 Can you run all three on M1-D1 ?
+TASK 97: Make the timeframe configurable so H4 / D1 can run live
+The bot is hardcoded to M1. Add a timeframe setting (CLI + env) so profiles such as zigzag / zigzag_split can run live on H4 / D1.

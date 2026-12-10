@@ -788,6 +788,7 @@ Out of scope (unless a task explicitly reopens them):
   V1-T107 BUILT      TASK 95: capp/sensors ZigZagSensor / OracleTrendSensor (primed from new EntryContext.history), tested alone and OR-ed with touch / touch_logit in the guard window: OR changes nothing (touch passes first); alone D1 +14840 vs +10427, H4 +2482..+3602 vs +1462, M5 ≈ touch; not wired (2026-12-10)
   V1-T108 BUILT      TASK 96: Strategy_1 zigzag guard window (zigzag_k, EntryContext.history) + split exit (split_exit off|any|opp, split_atr, _GuardPosition.atr0); opt-in profiles zigzag / zigzag_split; reproduces the replay harness; H4 +14669, D1 +34557, zigzag alone D1 +14840 (2026-12-10)
   V1-T109 BUILT      TASK 96 part 2: zigzag_join or|and; profiles touch_zigzag, zigzag_logit; M1–D1 replay: zigzag_logit M1 +942 / M5 +1137, = zigzag on H4 / D1; touch_zigzag = guard (2026-12-10)
+  V1-T110 BUILT      TASK 97: CTraderApp(timeframe=…), main.py --timeframe / CTRADER_TIMEFRAME (M1..D1), chunked history seed (HISTORY_CHUNK_DAYS); default M1 unchanged (2026-12-10)
   V1-T77..T83 PLANNED  architecture refactor roadmap (TASK 68): BarContext + metrics consolidation, incremental indicators, shared engine + Broker, StateStore keyed by position_id, Signal contract + SignalSet, profiles as data, legacy quarantine; review docs/task68_architecture_review.md (2026-12-08)
   V1-T76 PLANNED     sensor parameters per timeframe (TASK 65 / 66): tunable list + armed-flip experiments E1–E4 (docs/algo.txt §14.10–14.11); notes only, no code (2026-12-07)
   V1-T75 BUILT       logit pass in the touch window (TASK 63 + w follow-up): LogitSensor OR-ed with touch, w = min(1, 30 / TF minutes) (logit_w_for_tf); opt-in profile s10_touch_logit (2026-12-07)
@@ -5585,9 +5586,33 @@ Verdict: zigzag_logit is the candidate for M1 / M5 (a loss close via the window,
   V1-T108). touch_zigzag can be dropped.
 Harness: scratchpad t115.py.
 
+TASK V1-T110:  [BUILT 2026-12-10; default M1 unchanged]  Configurable bar timeframe (TASKS.txt TASK 97; part of V1-T01)
+
+Built:
+  - CTraderApp(timeframe="M1"): one of TIMEFRAMES = M1, M5, M15, M30, H1, H4, D1;
+    sets bar_period (history seed, resync, live trendbar subscribe, TodRVOL seed)
+    and bar_interval = period_seconds (IndData.period, synthetic bars, gap step).
+  - History seed / resync (_get_history): M1 keeps its single request (unchanged);
+    slower timeframes walk back in HISTORY_CHUNK_DAYS windows (M5 3, M15 30, M30 60,
+    H1 150, H4 360, D1 360 days) until bar_count (2000) bars, de-duplicated by bar
+    minute and sorted (D1: 8 requests ≈ 8 years; H4: 2 requests).
+  - main.py --timeframe {M1..D1} / env CTRADER_TIMEFRAME (flag > env > M1); the
+    console prints "Timeframe: <tf>" and warns when a split-exit profile runs below H4.
+  - Unchanged by design: gap detection already steps by bar_interval (Monday opens on
+    H4 / D1 trigger the V1-T39 history reload, as M1 does after a weekend); Strategy_1
+    sensors read the timeframe from IndData.period (logit w); the trade label stays
+    cSanOpenAPI, so a bot restarted on another timeframe adopts an open position.
+Verified: smoke test (M1 default: cSanOpenAPI 2000 [4] 2 candle, period 60 s); H4 →
+  14400 s, D1 → 86400 s; W1 rejected; fake-API seed from the stored D1 / H4 files
+  returns exactly the last 2000 bars, sorted, unique (D1 8 requests, H4 2). Not yet
+  run against the server (needs a dry run: one connection per token).
+Run: python main.py --dry-run --timeframe H4 --profile zigzag_split (first), then live.
+
 ================================================================================
 10. TASK STATUS BOARD (update as work lands)
 ================================================================================
+  V1-T110  S       BUILT       Configurable timeframe (TASK 97): --timeframe / CTRADER_TIMEFRAME M1..D1, chunked
+                               history seed for M5+; default M1 unchanged; server dry run pending
   V1-T109  S       BUILT       Zigzag OR touch / logit (TASK 96 part 2): profiles touch_zigzag, zigzag_logit;
                                zigzag_logit best on M1 (+942) / M5 (+1137); touch_zigzag = guard; opt-in
   V1-T108  S       BUILT       Zigzag window + split exit wired (TASK 96): profiles zigzag, zigzag_split;

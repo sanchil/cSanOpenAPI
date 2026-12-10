@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from pathlib import Path
 from typing import Dict, List, Optional, Union
 import json
@@ -40,6 +41,11 @@ from capp.utils import PositionPnL, SanUtils
 
 RECONCILE_ATTEMPTS = 3      # reconcile tries per session before reconnecting
 TOD_SEED_DAYS = 7           # V1-T56: calendar days of M1 history to seed TodRVOL
+# V1-T110 (TASK 97): bar timeframes the bot can run on, and the calendar-day span of
+# one history request per timeframe (kept under the Open API window limits; the
+# seed walks back in chunks until it has bar_count bars). M1 keeps its single request.
+TIMEFRAMES = ("M1", "M5", "M15", "M30", "H1", "H4", "D1")
+HISTORY_CHUNK_DAYS = {"M5": 3, "M15": 30, "M30": 60, "H1": 150, "H4": 360, "D1": 360}
 RECONCILE_RETRY_S = 5.0
 
 
@@ -83,6 +89,7 @@ class CTraderApp:
         firewall_volume_policy: Optional[str] = None,
         profile: Union[str, StrategyProfile, None] = None,
         dataset: Optional[DatasetConfig] = None,
+        timeframe: str = "M1",
     ):
         self.api = CTraderOpenAPI(config)
         self.api.on_ready = self.on_init
@@ -114,8 +121,12 @@ class CTraderApp:
         # V1-T56: time-of-day RVOL lives in SanSignals (fed in init_sig);
         # symbols whose TodRVOL got the TOD_SEED_DAYS history seed
         self._tod_seeded: set = set()
-        self.bar_interval = 60  # seconds between synthetic bars (M1)
-        self.bar_period = "M1"
+        # V1-T110 (TASK 97): bar timeframe (M1 default; H4 / D1 for zigzag_split)
+        tf = str(timeframe).upper()
+        if tf not in TIMEFRAMES:
+            raise ValueError(f"timeframe must be one of {TIMEFRAMES}, got {timeframe!r}")
+        self.bar_period = tf
+        self.bar_interval = period_seconds(tf)  # seconds per bar (synthetic clock too)
         # Long window so SMMA ima240/ima500 converge (MQ4 MAs see full history)
         self.bar_count = DEFAULT_HISTORY_BARS
         self.last_bar_time: Optional[float] = None
@@ -358,14 +369,39 @@ class CTraderApp:
                 f"period={data.period}s"
             )
 
-            d = self.api.get_trendbars(
-                symbol_id=symbol_id,
-                period=self.bar_period,
-                count=self.bar_count,
-                client_msg_id=f"hist_{symbol_id}",
-            )
+            d = self._get_history(symbol_id, f"hist_{symbol_id}")
             d.addCallback(self.on_historical_bars_received, symbol_id, gen)
             d.addErrback(self.on_historical_error, symbol_id, gen)
+
+    # ------------------------------------------- history fetch (V1-T110, TASK 97)
+    def _get_history(self, symbol_id: int, msg_id: str):
+        """Deferred → object with ``.trendbar`` (the last bar_count bars).
+        M1: one request (as before). Slower timeframes: walk back in
+        HISTORY_CHUNK_DAYS windows until bar_count bars or the span runs out."""
+        if self.bar_period not in HISTORY_CHUNK_DAYS:
+            return self.api.get_trendbars(symbol_id=symbol_id, period=self.bar_period,
+                                          count=self.bar_count, client_msg_id=msg_id)
+        return self._get_history_chunked(symbol_id, msg_id)
+
+    @defer.inlineCallbacks
+    def _get_history_chunked(self, symbol_id: int, msg_id: str):
+        chunk = timedelta(days=HISTORY_CHUNK_DAYS[self.bar_period])
+        bar_min = self.bar_interval // 60
+        end = datetime.now(timezone.utc)
+        # bar_count bars plus weekends / holidays, with slack
+        start = end - timedelta(minutes=int(self.bar_count * bar_min * 1.6) + 14 * 1440)
+        bars, to, i = {}, end, 0
+        while to > start and len(bars) < self.bar_count:
+            frm = max(to - chunk, start)
+            resp = yield self.api.get_trendbars(
+                symbol_id=symbol_id, period=self.bar_period, count=self.bar_count,
+                from_timestamp=int(frm.timestamp() * 1000), to_timestamp=int(to.timestamp() * 1000),
+                client_msg_id=f"{msg_id}_{i}")
+            for b in getattr(resp, "trendbar", []) or []:
+                bars[int(b.utcTimestampInMinutes)] = b
+            to, i = frm, i + 1
+        keep = [bars[k] for k in sorted(bars)][-self.bar_count:]
+        return SimpleNamespace(trendbar=keep)
 
     def on_historical_bars_received(self, response, symbol_id: int, gen: int = 0):
         if self._stale(gen):
@@ -661,12 +697,7 @@ class CTraderApp:
         name = self.symbol_map.get(symbol_id, f"ID_{symbol_id}")
         self._note(f"⚠️  [{name}] bar gap {gap_min} min (host sleep / feed stall) — reloading history")
         self._resyncing.add(symbol_id)
-        d = self.api.get_trendbars(
-            symbol_id=symbol_id,
-            period=self.bar_period,
-            count=self.bar_count,
-            client_msg_id=f"resync_{symbol_id}",
-        )
+        d = self._get_history(symbol_id, f"resync_{symbol_id}")
         d.addCallback(self._on_resync_bars, symbol_id, decoded)
         d.addErrback(self._on_resync_error, symbol_id, decoded)
 

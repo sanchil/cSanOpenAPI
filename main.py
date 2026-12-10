@@ -66,6 +66,13 @@ if __name__ == "__main__":
         metavar="NAME",
         help=f"strategy profile (V1-T57; default {DEFAULT_PROFILE}; env CTRADER_PROFILE; see --list-profiles)",
     )
+    parser.add_argument(
+        "--timeframe",
+        type=str.upper,
+        choices=("M1", "M5", "M15", "M30", "H1", "H4", "D1"),
+        default=None,
+        help="bar timeframe (V1-T110; default M1; env CTRADER_TIMEFRAME). H4 / D1 for zigzag / zigzag_split",
+    )
     parser.add_argument("--list-profiles", action="store_true", help="print the strategy profiles and exit")
     parser.add_argument(
         "--pt-mode",
@@ -153,6 +160,12 @@ if __name__ == "__main__":
     print(f"   Profile: {profile.name}{' (with overrides)' if overridden else ''} — {profile.description}")
     print(f"   {profile.summary()}")
 
+    timeframe = (args.timeframe or _env("CTRADER_TIMEFRAME") or "M1").upper()
+    if timeframe not in ("M1", "M5", "M15", "M30", "H1", "H4", "D1"):
+        parser.error(f"CTRADER_TIMEFRAME must be one of M1, M5, M15, M30, H1, H4, D1, got {timeframe!r}")
+    print(f"   Timeframe: {timeframe}")
+    if profile.split_exit != "off" and timeframe not in ("H4", "D1"):
+        print(f"   ⚠️  {profile.name}: the split exit was only tested on H4 / D1 (it lost on M5–H1)")
     trade_log = TradeLogConfig(
         level=args.log_level,
         ml_capture=args.ml_capture or _env_flag("CTRADER_ML_CAPTURE"),
@@ -162,7 +175,7 @@ if __name__ == "__main__":
         parser.error(f"CTRADER_DATASET must be off or one of {sorted(DATASET_PRESETS)}")
     print(f"   Dataset: {ds}" + (" → logs/datasets/ (swing 10p, H=30)" if ds != "off" else ""))
     app = CTraderApp(config, dry_run=dry_run, trade_log=trade_log, profile=profile,
-                     dataset=DatasetConfig(preset=ds))
+                     dataset=DatasetConfig(preset=ds), timeframe=timeframe)
     app.run()
     # Non-zero on an unrecoverable session error so a supervisor
     # (deploy/ctrader-bot.service, Restart=always) restarts us (V1-T42)
