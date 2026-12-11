@@ -5974,16 +5974,16 @@ Profiles touch_logit, zigzag_logit, candle_split, zigzag_split (touch = live, gu
   2025-12-03 → 2026-12-04, net USD after costs (trades). M1–H1 from the one-year M1 file
   (resampled); H4 / D1 = change in mark-to-market equity over that year inside the long
   runs (H4 2007–26, D1 1989–2026), so positions carried into the year count. Optimal =
-  zz4 hindsight ceiling (V1-T104, docs/oracle_readings.csv, period 1y). Split depth: H4 3,
+  zz4 hindsight ceiling (V1-T104, docs/oracle_readings.csv, period 1y; legs = its trades). Split depth: H4 3,
   D1 1 ATR; M1–H1 use the untested 1 ATR fallback.
-       touch_logit    zigzag_logit   candle_split       zigzag_split       touch (live)  guard        zz4
-  M1   +894 (576)     +942 (517)     −19538 (21866)     −19580 (21923)     +826 (565)    +893 (469)   87820
-  M5   +985 (370)     +1137 (505)    −6455 (5497)       −6520 (5511)       +870 (354)    +657 (282)   39622
-  M15  −38 (130)      +394 (189)     −2156 (1963)       −2195 (1967)       −47 (132)     +161 (117)   22422
-  M30  +804 (158)     −314 (41)      −548 (1001)        −548 (1001)        −256 (42)     −399 (20)    16113
-  H1   +295 (100)     +270 (102)     −240 (498)         −240 (498)         +295 (100)    +295 (100)   11266
-  H4   −337 (0)       −337 (0)       +185 (118)         +367 (122)         −337 (0)      −337 (0)     5668
-  D1   −349 (0)       +218 (19)      −223 (24)          −223 (24)          −349 (0)      −349 (0)     2631
+       touch_logit    zigzag_logit   candle_split       zigzag_split       touch (live)  guard        zz4 (legs)
+  M1   +894 (576)     +942 (517)     −19538 (21866)     −19580 (21923)     +826 (565)    +893 (469)   87820 (8285)
+  M5   +985 (370)     +1137 (505)    −6455 (5497)       −6520 (5511)       +870 (354)    +657 (282)   39622 (1417)
+  M15  −38 (130)      +394 (189)     −2156 (1963)       −2195 (1967)       −47 (132)     +161 (117)   22422 (440)
+  M30  +804 (158)     −314 (41)      −548 (1001)        −548 (1001)        −256 (42)     −399 (20)    16113 (208)
+  H1   +295 (100)     +270 (102)     −240 (498)         −240 (498)         +295 (100)    +295 (100)   11266 (101)
+  H4   −337 (0)       −337 (0)       +185 (118)         +367 (122)         −337 (0)      −337 (0)     5668 (24)
+  D1   −349 (0)       +218 (19)      −223 (24)          −223 (24)          −349 (0)      −349 (0)     2631 (6)
 Long samples (net USD; zz4 summed over complete calendar years):
   M15 18–26  −2795 / −2713 / −11044 / −11130 / −2795 / −2807   zz4 161757
   M30 18–26  −2235 / −2316 / −3476 / −3455 / −2265 / −2309     zz4 114773
@@ -6002,6 +6002,9 @@ Findings:
     54 % (D1) over the long samples, but in the latest year H4 / D1 make little.
   - Latest year: best M1 / M5 = zigzag_logit (+942 / +1137), live touch close behind
     (+826 / +870); split profiles only for H4 / D1, and those were weak this year.
+  - The optimum earns from few long swings: 8285 legs on M1 (≈ 23 a day, ≈ 10.6 USD each)
+    down to 24 on H4 and 6 on D1; the bots trade far more on H4 / D1 (and the split
+    profiles on every timeframe) for much less per trade (zigzag_logit M1 ≈ 1.8 USD).
 
 ================================================================================
 10. TASK STATUS BOARD (update as work lands)
