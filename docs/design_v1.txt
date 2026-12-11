@@ -794,6 +794,7 @@ Out of scope (unless a task explicitly reopens them):
   V1-T113 DONE       TASK 99: CR + cooling (loses M5–H1), zigzag_split 3 / 5 ATR × 1 / 3 / 5-bar delay (M15–H1 near break-even, H4 L3 +15136); split_confirm opt-in (2026-12-10)
   V1-T114 DONE       TASK 100: split_atr by timeframe (M5 8, M15 7, M30 5, H1 5 + 5-bar delay; H4 3, D1 1): profitable M30 / H4 / D1, ≈ break-even M15 / H1, M5 loses (2026-12-10)
   V1-T115 DONE       TASK 101: CR1 / candle+split vs zigzag_split on H4 / D1: zigzag_split leads H4, ties D1; CR1 gains early only; profile candle_split (auto depth H4 3 / D1 1) (2026-12-11)
+  V1-T116 DONE       Profile comparison M1–D1 (latest year + long samples) vs the zz4 optimum (2026-12-11)
   V1-T77..T83 PLANNED  architecture refactor roadmap (TASK 68): BarContext + metrics consolidation, incremental indicators, shared engine + Broker, StateStore keyed by position_id, Signal contract + SignalSet, profiles as data, legacy quarantine; review docs/task68_architecture_review.md (2026-12-08)
   V1-T76 PLANNED     sensor parameters per timeframe (TASK 65 / 66): tunable list + armed-flip experiments E1–E4 (docs/algo.txt §14.10–14.11); notes only, no code (2026-12-07)
   V1-T75 BUILT       logit pass in the touch window (TASK 63 + w follow-up): LogitSensor OR-ed with touch, w = min(1, 30 / TF minutes) (logit_w_for_tf); opt-in profile s10_touch_logit (2026-12-07)
@@ -5966,9 +5967,47 @@ Built (user, 2026-12-11): opt-in profile candle_split = Strategy_1 (candle entry
     and the window ≈ none: touch_logit_split ≈ candle_split (H4 +11, D1 +322 from 3 trades
     the touch window cut). zigzag_split stays best on H4; touch_logit_split by a hair on D1.
 
+TASK V1-T116:  [REPLAY 2026-12-11; nothing built]  Profile comparison M1–D1, latest year, vs the hindsight optimum
+
+Profiles touch_logit, zigzag_logit, candle_split, zigzag_split (touch = live, guard as
+  references), real Strategy_1 (harness scratchpad t132 / t133 / t134.py). Latest year
+  2025-12-03 → 2026-12-04, net USD after costs (trades). M1–H1 from the one-year M1 file
+  (resampled); H4 / D1 = change in mark-to-market equity over that year inside the long
+  runs (H4 2007–26, D1 1989–2026), so positions carried into the year count. Optimal =
+  zz4 hindsight ceiling (V1-T104, docs/oracle_readings.csv, period 1y). Split depth: H4 3,
+  D1 1 ATR; M1–H1 use the untested 1 ATR fallback.
+       touch_logit    zigzag_logit   candle_split       zigzag_split       touch (live)  guard        zz4
+  M1   +894 (576)     +942 (517)     −19538 (21866)     −19580 (21923)     +826 (565)    +893 (469)   87820
+  M5   +985 (370)     +1137 (505)    −6455 (5497)       −6520 (5511)       +870 (354)    +657 (282)   39622
+  M15  −38 (130)      +394 (189)     −2156 (1963)       −2195 (1967)       −47 (132)     +161 (117)   22422
+  M30  +804 (158)     −314 (41)      −548 (1001)        −548 (1001)        −256 (42)     −399 (20)    16113
+  H1   +295 (100)     +270 (102)     −240 (498)         −240 (498)         +295 (100)    +295 (100)   11266
+  H4   −337 (0)       −337 (0)       +185 (118)         +367 (122)         −337 (0)      −337 (0)     5668
+  D1   −349 (0)       +218 (19)      −223 (24)          −223 (24)          −349 (0)      −349 (0)     2631
+Long samples (net USD; zz4 summed over complete calendar years):
+  M15 18–26  −2795 / −2713 / −11044 / −11130 / −2795 / −2807   zz4 161757
+  M30 18–26  −2235 / −2316 / −3476 / −3455 / −2265 / −2309     zz4 114773
+  H1 11–26   −5306 / −5306 / −3796 / −3782 / −5306 / −5306     zz4 154835
+  H4 07–26   +1462 / +2482 / +14157 / +15136 / +1462 / +1354   zz4 105569
+  D1 89–26   +10427 / +14840 / +34557 / +34557 / +10427 / +9674  zz4 63478
+Findings:
+  - The window profiles close nearly every trade by retention; their losses on M15–H1
+    long samples are one stuck trade each that passed the window early and was never
+    closed (M15 −3033, M30 −2861 … −3676, H1 −5402 open since 2011). On H4 / D1 they hold
+    a stuck trade through the whole latest year (H4 −2172 since 2022-05, D1 −1351 since
+    2023-07) and open no new trade.
+  - The split profiles never get stuck, but at the 1 ATR fallback the cut fires on noise
+    below H4 (thousands of trades losing about the cost each). Only H4 / D1 are tuned.
+  - Bots capture 1–5 % of zz4 on M1–H1 (entry gross edge ≈ 0, V1-T112); 14 % (H4) and
+    54 % (D1) over the long samples, but in the latest year H4 / D1 make little.
+  - Latest year: best M1 / M5 = zigzag_logit (+942 / +1137), live touch close behind
+    (+826 / +870); split profiles only for H4 / D1, and those were weak this year.
+
 ================================================================================
 10. TASK STATUS BOARD (update as work lands)
 ================================================================================
+  V1-T116  R       DONE        Profile comparison M1–D1, latest year vs zz4 optimum: zigzag_logit best M1 / M5,
+                               split profiles H4 / D1 only (weak this year), 1–5 % of optimum below H4
   V1-T115  R+B     DONE        CR1 entry + ATR split vs zigzag_split (TASK 101): zigzag_split best on H4 (+15136,
                                2017–26 +3114); D1 equal to candle+retention+split; CR1 early-years only;
                                opt-in profile candle_split; candle_split and zigzag_split take the split depth
