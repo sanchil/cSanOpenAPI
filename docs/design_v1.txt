@@ -5954,6 +5954,17 @@ Built (user, 2026-12-11): opt-in profile candle_split = Strategy_1 (candle entry
     Replay of the profile: H4 2007–26 +15136 (was +14669 at 1 ATR; 2017–26 +3114 vs
     +1374), D1 1989–2026 +34557 (unchanged). Earlier zigzag_split tables (V1-T108 ..
     T113) were run at a fixed 1 ATR.
+  Opt-in profile touch_logit_split (user, 2026-12-11): touch_logit window (touch 0.1 ATR OR
+    logit, 20 candles) + split opp, depth by timeframe. Replay USD [later years] trades win dd:
+                      H4 2007–26                         D1 1989–2026
+    touch_logit_split +14168 [+2622] 2498 64 % −1380     +34879 [+3678] 1039 72 % −1176
+    touch_split (no logit, replay only) = touch_logit_split exactly on both
+    candle_split      +14157 [+2744] 2480 64 % −1497     +34557 [+3414] 1036 72 % −1176
+    zigzag_split      +15136 [+3114] 2505 64 % −1432     +34557 [+3414]
+    touch_logit       +1462 [−1394]  139               +10427 [+2072]  190 (no split: stuck trades)
+    On H4 / D1 the 0.1-ATR touch passes almost every trade at once, so the logit never acts
+    and the window ≈ none: touch_logit_split ≈ candle_split (H4 +11, D1 +322 from 3 trades
+    the touch window cut). zigzag_split stays best on H4; touch_logit_split by a hair on D1.
 
 ================================================================================
 10. TASK STATUS BOARD (update as work lands)

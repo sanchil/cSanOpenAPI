@@ -268,6 +268,10 @@ _ALL = [
        "while the loss is >= k entry ATR the opposite candle vote closes the trade; k by timeframe "
        "H4 3 / D1 1 (TASK 101; H4 / D1 only, a loss close)",
        strategy=STRAT_GUARD, split_exit="opp", split_atr=-1.0),
+    _p("touch_logit_split", "touch_logit + split exit: touch OR logit window (20 candles), and while "
+       "the loss is >= k entry ATR the opposite candle vote closes the trade; k by timeframe "
+       "H4 3 / D1 1 (H4 / D1 only, a loss close)",
+       strategy=STRAT_GUARD, touch_k=0.1, touch_n=20, logit_w=-1.0, split_exit="opp", split_atr=-1.0),
     _p("guard3", "guard with a 3-pip guard phase", strategy=STRAT_GUARD, guard_pips=3.0),
     _p("guard10", "guard with a 10-pip guard phase", strategy=STRAT_GUARD, guard_pips=10.0),
     _p("guard_fm", "guard + entry gate: BUY only if ima5 > ima14, SELL only if "
