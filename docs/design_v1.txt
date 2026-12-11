@@ -6005,6 +6005,27 @@ Findings:
   - The optimum earns from few long swings: 8285 legs on M1 (≈ 23 a day, ≈ 10.6 USD each)
     down to 24 on H4 and 6 on D1; the bots trade far more on H4 / D1 (and the split
     profiles on every timeframe) for much less per trade (zigzag_logit M1 ≈ 1.8 USD).
+Question (user, 2026-12-11): with 10000 USD and 0.1 lot (= the replay size, 10k units,
+  ≈ 0.63 USD / pip, cost ≈ 1.41 p per round turn), does the noisiest, busiest timeframe
+  give the best returns?
+  Potential, yes. zz4 latest year as % of 10000 USD: M1 878 %, M5 396 %, M15 224 %, M30
+    161 %, H1 113 %, H4 57 %, D1 26 %: price wiggles far more inside a day than it travels
+    over a day, so short bars hold ≈ 33 × the D1 opportunity.
+  Cost per trade is fixed and huge against short bars: 1.41 p = 83 % of the M1 ATR
+    (1.7 p), 33 % on M5 (4.3 p), 6 % on H1 (22 p), 1 % on D1 (126 p). Entry gross edge per
+    trade is ≈ 0 on M1–M30 and +4 … +47 p on H4 / D1 (V1-T112).
+  Realised returns on 10000 USD are similar everywhere, ≈ 5–11 % a year:
+    zigzag_logit M1 +942 (9.4 %, dd 4.5 %), M5 +1137 (11.4 %, dd 3.6 %) latest year;
+    zigzag_split H4 ≈ +760 / yr (7.6 %, 2007–26; latest +367), D1 ≈ +940 / yr (9.4 %,
+    1989–2026; latest −223). Efficiency: ≈ 1 % of zz4 on M1, ≈ 50 % on D1 (long run).
+  Answer: the busiest timeframe gives the best returns only with an entry edge per trade
+    above the cost, which is hardest there; without it more trades only pay the cost more
+    often (split profiles on M1: −19538 over 21866 trades). Today's M1 / M5 profits come
+    from exit asymmetry (holding losers until they recover) plus manual handling of stuck
+    trades, which is fragile (one stuck trade erases months, see the M15–H1 long samples).
+    The lever on short timeframes is the entry: 5 % of the M1 zz4 instead of 1 % would be
+    ≈ 4400 USD a year on this account. Matches the trade-count principle (more short
+    trades pay only while edge per trade > cost).
 
 ================================================================================
 10. TASK STATUS BOARD (update as work lands)
