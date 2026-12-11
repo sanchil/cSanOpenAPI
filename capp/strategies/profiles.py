@@ -117,7 +117,9 @@ class StrategyProfile:
     # route, "and" = required together with them (TASK 96b, V1-T109)
     zigzag_join: str = "or"
     split_exit: str = "off"
-    split_atr: float = 1.0
+    split_atr: float = 1.0          # -1 = auto by timeframe (H4 3, D1 1; TASK 101)
+    # TASK 99: closed bars in a row the split condition must hold before the cut (1 = at once)
+    split_confirm: int = 1
 
     def __post_init__(self) -> None:
         try:
@@ -145,8 +147,9 @@ class StrategyProfile:
             raise ValueError(f"profile {self.name}: bayes_hi needs the touch guard (touch_k > 0)")
         if self.zigzag_k < 0 or self.zigzag_join not in ("or", "and"):
             raise ValueError(f"profile {self.name}: zigzag_k >= 0, zigzag_join or | and")
-        if self.split_exit not in ("off", "any", "opp") or self.split_atr < 0:
-            raise ValueError(f"profile {self.name}: split_exit off | any | opp, split_atr >= 0")
+        if self.split_exit not in ("off", "any", "opp") or (self.split_atr < 0 and self.split_atr != -1.0) \
+                or int(self.split_confirm) < 1:
+            raise ValueError(f"profile {self.name}: split_exit off | any | opp, split_atr >= 0 or -1 (auto)")
         if (self.zigzag_k > 0 or self.split_exit != "off") and self.strategy != STRAT_GUARD:
             raise ValueError(f"profile {self.name}: zigzag_k / split_exit need Strategy_1 (guard)")
         if self.entry_ma_gate is not None:
@@ -197,7 +200,9 @@ class StrategyProfile:
                 j = ("&" if self.zigzag_join == "and" else "|") if (self.touch_k > 0 or self.logit_w or self.bayes_hi > 0) else ""
                 parts.append(f"{j}zigzag={self.zigzag_k:g}ATR/{self.touch_n}bars")
             if self.split_exit != "off":
-                parts.append(f"split={self.split_exit}>={self.split_atr:g}ATR")
+                depth = "auto(H4 3,D1 1)" if self.split_atr == -1.0 else f"{self.split_atr:g}"
+                parts.append(f"split={self.split_exit}>={depth}ATR"
+                             + (f"x{self.split_confirm}bars" if self.split_confirm > 1 else ""))
             if self.loss_pct > 0:
                 parts.append(f"loss={self.loss_mode}{self.loss_pct:.0%}(arm {self.loss_arm:g}p)")
         if self.entry_ma_gate:
@@ -255,9 +260,14 @@ _ALL = [
     _p("zigzag_logit", "zigzag OR logit: the trade passes when the k = 2 ATR zigzag trend agrees "
        "or sigmoid(Σ w · logit(candle P)) >= 0.7, w = min(1, 30 / TF min) (TASK 96b)",
        strategy=STRAT_GUARD, zigzag_k=2.0, touch_n=20, logit_w=-1.0),
-    _p("zigzag_split", "zigzag + split exit: while the loss is >= 1 entry ATR, the opposite "
-       "candle vote closes the trade (TASK 89 / 90 / 96; H4 / D1 only, a loss close)",
-       strategy=STRAT_GUARD, zigzag_k=2.0, touch_n=20, split_exit="opp", split_atr=1.0),
+    _p("zigzag_split", "zigzag + split exit: while the loss is >= k entry ATR, the opposite "
+       "candle vote closes the trade; k by timeframe H4 3 / D1 1 (TASK 89 / 90 / 96 / 101; "
+       "H4 / D1 only, a loss close)",
+       strategy=STRAT_GUARD, zigzag_k=2.0, touch_n=20, split_exit="opp", split_atr=-1.0),
+    _p("candle_split", "candle vote + split exit, no guard window: retention, the +5 p signal exit, and "
+       "while the loss is >= k entry ATR the opposite candle vote closes the trade; k by timeframe "
+       "H4 3 / D1 1 (TASK 101; H4 / D1 only, a loss close)",
+       strategy=STRAT_GUARD, split_exit="opp", split_atr=-1.0),
     _p("guard3", "guard with a 3-pip guard phase", strategy=STRAT_GUARD, guard_pips=3.0),
     _p("guard10", "guard with a 10-pip guard phase", strategy=STRAT_GUARD, guard_pips=10.0),
     _p("guard_fm", "guard + entry gate: BUY only if ima5 > ima14, SELL only if "

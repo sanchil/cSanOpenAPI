@@ -119,6 +119,16 @@ ZIGZAG_HISTORY = 400
 # split exit (TASK 89 / 90 / 96): in a loss >= split_atr × entry ATR, the peak_trough
 # exit closes the trade ("any" = CLOSE / SIDEWAYS / opposite, "opp" = opposite only)
 SPLIT_EXITS = ("off", "any", "opp")
+# split_atr = SPLIT_ATR_AUTO (-1): depth by timeframe (TASK 100 / 101, V1-T114 / T115):
+# H4 3, D1 1 ATR; untested timeframes fall back to SPLIT_ATR_AUTO_OTHER
+SPLIT_ATR_AUTO = -1.0
+SPLIT_ATR_BY_TF = {240: 3.0, 1440: 1.0}
+SPLIT_ATR_AUTO_OTHER = 1.0
+
+
+def split_atr_for_tf(tf_minutes: float) -> float:
+    """Split depth (× entry ATR) for a timeframe in minutes (auto mode)."""
+    return SPLIT_ATR_BY_TF.get(int(round(tf_minutes)), SPLIT_ATR_AUTO_OTHER)
 VREF_BARS = 60
 
 # ProfitTrail defaults (not MQ4; V1-T38). Checked on 2026-10-16 USDJPY M1
@@ -161,6 +171,7 @@ class CStrategies:
         zigzag_k: float = ZIGZAG_K,
         split_exit: str = "off",
         split_atr: float = 1.0,
+        split_confirm: int = 1,
         zigzag_join: str = "or",
     ) -> None:
         self.signals = signals or SanSignals()
@@ -218,6 +229,11 @@ class CStrategies:
         if split_exit not in SPLIT_EXITS:
             raise ValueError(f"split_exit must be one of {SPLIT_EXITS}")
         self.split_exit, self.split_atr = str(split_exit), float(split_atr)
+        if self.split_atr < 0 and self.split_atr != SPLIT_ATR_AUTO:
+            raise ValueError("split_atr must be >= 0, or -1 (auto by timeframe)")
+        self._split_k = self.split_atr if self.split_atr >= 0 else SPLIT_ATR_AUTO_OTHER
+        # TASK 99: the split condition must hold on this many closed bars in a row (1 = at once)
+        self.split_confirm = max(1, int(split_confirm))
         self._guard_pos: Dict[int, _GuardPosition] = {}
         self._guard_pending_entry: Dict[int, float] = {}
         self._guard_stash: Dict[int, _GuardPosition] = {}    # last state seen flat / loaded from file
@@ -250,6 +266,7 @@ class CStrategies:
                    loss_pct=profile.loss_pct, loss_arm=profile.loss_arm,
                    loss_mode=profile.loss_mode, zigzag_k=profile.zigzag_k,
                    split_exit=profile.split_exit, split_atr=profile.split_atr,
+                   split_confirm=profile.split_confirm,
                    zigzag_join=profile.zigzag_join, **kw)
 
     # ------------------------------------------------------------------ API
@@ -414,6 +431,7 @@ class CStrategies:
         """Create the position's sensors once: profit retention (always),
         loss deepening (if loss_pct > 0), guard window (if touch_k > 0).
         A state restored without a profit sensor (older file) seeds its peak."""
+        self._split_k = self.split_depth(ind)          # also for a state restored from file
         new = [x for x in ("profit", "loss", "guard") if getattr(st, x) is None]
         if not new:
             return
@@ -478,6 +496,16 @@ class CStrategies:
             parts.append(z)
         s = parts[0] if len(parts) == 1 else AnyOf(*parts)
         return GuardWindow(s, self.touch_n)
+
+    def split_depth(self, ind: Optional[IndData] = None) -> float:
+        """The split depth (× entry ATR): the profile's, or by timeframe for auto."""
+        if self.split_atr != SPLIT_ATR_AUTO:
+            return self.split_atr
+        try:
+            tf = int(getattr(ind, "period", 60) or 60) / 60.0
+        except (TypeError, ValueError):
+            tf = 1.0
+        return split_atr_for_tf(tf)
 
     def guard_logit_w(self, ind: Optional[IndData] = None) -> float:
         """The logit weight: the profile's, or min(1, 30 / TF minutes) for auto."""
@@ -799,11 +827,13 @@ class CStrategies:
         if st.peak >= self.guard_pips and pt in (SIG.CLOSE, SIG.SIDEWAYS, opposite):
             st.reason = f"signal {pt.name}"
             return SIG.CLOSE
-        if (self.split_exit != "off" and st.curr < 0.0 and st.atr0 == st.atr0
-                and -st.curr >= self.split_atr * st.atr0
-                and (pt == opposite or (self.split_exit == "any" and pt in (SIG.CLOSE, SIG.SIDEWAYS)))):
-            st.reason = f"split {pt.name}"         # peak_trough cuts a loser (V1-T108)
-            return SIG.CLOSE
+        if self.split_exit != "off":
+            hit = (st.curr < 0.0 and st.atr0 == st.atr0 and -st.curr >= self._split_k * st.atr0
+                   and (pt == opposite or (self.split_exit == "any" and pt in (SIG.CLOSE, SIG.SIDEWAYS))))
+            st.split_n = st.split_n + 1 if hit else 0    # consecutive bars (TASK 99 delay)
+            if st.split_n >= self.split_confirm:
+                st.reason = f"split {pt.name}"     # peak_trough cuts a loser (V1-T108)
+                return SIG.CLOSE
         if st.loss is not None and st.loss.verdict == Verdict.FAIL:
             st.reason = "loss"               # loss sensor (closeOnLossPercentageSIG)
             return SIG.CLOSE
@@ -872,6 +902,7 @@ class _GuardPosition:
     profit: Optional[Sensor] = None          # profit retention sensor (V1-T74)
     loss: Optional[Sensor] = None            # loss deepening sensor (V1-T74, opt-in)
     atr0: float = float("nan")               # ATR pips of the first in-trade candle (split exit)
+    split_n: int = 0                         # consecutive bars the split condition held (TASK 99)
 
     def sensors(self) -> List[Sensor]:
         return [s for s in (self.profit, self.loss, self.guard) if s is not None]
@@ -887,7 +918,7 @@ class _GuardPosition:
                 "guard": self.guard.to_dict() if self.guard is not None else None,
                 "profit": self.profit.to_dict() if self.profit is not None else None,
                 "loss": self.loss.to_dict() if self.loss is not None else None,
-                "atr0": self.atr0}
+                "atr0": self.atr0, "split_n": self.split_n}
 
     @classmethod
     def from_dict(cls, d: Dict[str, Any]) -> "_GuardPosition":
@@ -901,7 +932,8 @@ class _GuardPosition:
                    guard=sensor_from_dict(d["guard"]) if d.get("guard") else None,
                    profit=sensor_from_dict(d["profit"]) if d.get("profit") else None,
                    loss=sensor_from_dict(d["loss"]) if d.get("loss") else None,
-                   atr0=float(d.get("atr0") if d.get("atr0") is not None else float("nan")))
+                   atr0=float(d.get("atr0") if d.get("atr0") is not None else float("nan")),
+                   split_n=int(d.get("split_n", 0) or 0))
 
 
 @dataclass

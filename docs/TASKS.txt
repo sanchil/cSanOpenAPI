@@ -1799,3 +1799,91 @@ zigzag(k=2)_logit
 Can you run all three on M1-D1 ?
 TASK 97: Make the timeframe configurable so H4 / D1 can run live
 The bot is hardcoded to M1. Add a timeframe setting (CLI + env) so profiles such as zigzag / zigzag_split can run live on H4 / D1.
+
+
+TASK 97:
+
+Query:
+Now let's target the M5-H1 range and understand why signals and strategies work (albeit very inefficiently) 
+on all other time frames they lose out in mid frames. They do work on M1,M5 but suddenly fail in middle time frames.
+Logically they must fail either on noisy time frames or the larger ones ... but failing in middle is a bit odd.
+
+What tunable parameters are involved and where is it failing? Stuck trades?
+
+
+TASK 98:
+
+The current strategies are very inefficient as compared to optimal trades.
+
+Compared to optimal trades, all the frames do poorly for two reasons 
+-The bottom part of trade is unguarded and stuck trades eat up profits. 
+-Not enough trades. Trades should not last more that 10 candles on average. 
+ Which is what a guard window probably tries to do as a proxy. 
+
+Shorter trades and frequent reduces the chances of stuck trades. 
+So what strategy can be adopted realistically?
+
+With not guard window (UP or DOWN) and no sensors 
+ENTRY: Pure signals, say peak_trough_sig_v2 or kinetic v2 trade and hold bars for 5-10-15 bars.
+HOLD: Monitor a trade for upto 2-3 bars. If it recovers costs then hand it over to a profit pruner such as close on Profit percentage
+EXIT: 
+EXIT based on a profit pruner if on UP side. 
+IF trade on bottom side and does not cross or recover costs of trade (spread+commision+swaps) 
+within a specific time.bars (2 bars) THEN EXIT
+
+OR if there is a better way of doing this and increasing the number of trades then I am open to it.
+Sensors can also act and be individual signals in their own right.
+
+TASK 99:
+
+More trades is more profits .. but alos more losses.
+However the aim is for more trades and less losses.
+
+Wrt the following observation:
+
+The two failures differ slightly:
+- CR1: in the first bar the entry is a coin flip. About 70–80 % of trades fail the one-bar cost test, each loses about the cost, and the bot re-enters right away. More trades means a bigger loss.
+
+- Split exit: on M5–H1 the candle vote's "opposite" signal fires on ordinary noise. Even with a threshold of 0.5–2 ATR, it mostly cuts trades that would have recovered.
+  - A cooling period after each cut reduced the loss, but only by cutting the trade count (M15: from 2,726 to 405 trades a year).
+  - The loss per trade stayed negative in all 18 variants per timeframe.
+
+Test the following two changes one at a time:
+
+CR1:
+
+Try 1,2 or 3 bar test to pick up a trade.
+Close only when costs are covered.
+If costs are not covered wait and cool down for 6-10 bars 
+Cooling period 6-10 bars 
+pick up another trade post cooling period in hopes for a new trend
+
+ZIGZAG_SPLIT:
+
+In split cut after 3, 5 atr only. 
+Wait for a bit while longer. Do not cut right away on candle as Candle is noisy and hence we need some sort of a delay. 
+This increases the odds of the trade being a loss and worth cutting.  
+
+TASK 100: 
+
+It appears that as time frame size increases ATR should reduce, inversely portional.
+Before we procees with zigzag+split3 lets try a variable atr for split. mAY 7 ATR for M5, 6 for M15, 5 for M30, 4 for H1.
+
+Or anything on similar lines but a variable atr to fit the pattern. ATR 1 seems to fit D1 and ATR 3 H4. So using that as a scale ...
+
+Avoid M1 as it takes a lot of time and we can reasonably extrapolate.
+
+TASK 101:
+
+Run the following 
+
+For H4 and D1,
+
+CR1 entry and ATR split exit
+vs 
+ZigZAG_SPLIT
+
+I am leaning towards CR1 entry but having both in tool box for H4 and D1 may be a good thing.
+
+
+

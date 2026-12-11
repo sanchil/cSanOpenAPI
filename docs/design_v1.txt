@@ -789,6 +789,11 @@ Out of scope (unless a task explicitly reopens them):
   V1-T108 BUILT      TASK 96: Strategy_1 zigzag guard window (zigzag_k, EntryContext.history) + split exit (split_exit off|any|opp, split_atr, _GuardPosition.atr0); opt-in profiles zigzag / zigzag_split; reproduces the replay harness; H4 +14669, D1 +34557, zigzag alone D1 +14840 (2026-12-10)
   V1-T109 BUILT      TASK 96 part 2: zigzag_join or|and; profiles touch_zigzag, zigzag_logit; M1–D1 replay: zigzag_logit M1 +942 / M5 +1137, = zigzag on H4 / D1; touch_zigzag = guard (2026-12-10)
   V1-T110 BUILT      TASK 97: CTraderApp(timeframe=…), main.py --timeframe / CTRADER_TIMEFRAME (M1..D1), chunked history seed (HISTORY_CHUNK_DAYS); default M1 unchanged (2026-12-10)
+  V1-T111 DONE       TASK 97 query: mid-frame losses = one stuck trade per sample (passed touch, never reached the retention arm), not the signals; tunables listed (2026-12-10)
+  V1-T112 DONE       TASK 98: pure entry + cost-recovery window (1–3 bars) + retention / breakeven: H4 +14589, D1 +39092; M1–H1 lose; not built (2026-12-10)
+  V1-T113 DONE       TASK 99: CR + cooling (loses M5–H1), zigzag_split 3 / 5 ATR × 1 / 3 / 5-bar delay (M15–H1 near break-even, H4 L3 +15136); split_confirm opt-in (2026-12-10)
+  V1-T114 DONE       TASK 100: split_atr by timeframe (M5 8, M15 7, M30 5, H1 5 + 5-bar delay; H4 3, D1 1): profitable M30 / H4 / D1, ≈ break-even M15 / H1, M5 loses (2026-12-10)
+  V1-T115 DONE       TASK 101: CR1 / candle+split vs zigzag_split on H4 / D1: zigzag_split leads H4, ties D1; CR1 gains early only; profile candle_split (auto depth H4 3 / D1 1) (2026-12-11)
   V1-T77..T83 PLANNED  architecture refactor roadmap (TASK 68): BarContext + metrics consolidation, incremental indicators, shared engine + Broker, StateStore keyed by position_id, Signal contract + SignalSet, profiles as data, legacy quarantine; review docs/task68_architecture_review.md (2026-12-08)
   V1-T76 PLANNED     sensor parameters per timeframe (TASK 65 / 66): tunable list + armed-flip experiments E1–E4 (docs/algo.txt §14.10–14.11); notes only, no code (2026-12-07)
   V1-T75 BUILT       logit pass in the touch window (TASK 63 + w follow-up): LogitSensor OR-ed with touch, w = min(1, 30 / TF minutes) (logit_w_for_tf); opt-in profile s10_touch_logit (2026-12-07)
@@ -5608,9 +5613,363 @@ Verified: smoke test (M1 default: cSanOpenAPI 2000 [4] 2 candle, period 60 s); H
   run against the server (needs a dry run: one connection per token).
 Run: python main.py --dry-run --timeframe H4 --profile zigzag_split (first), then live.
 
+TASK V1-T111:  [ANALYSIS 2026-12-10; replay only, nothing built]  Why M15–H1 lose (TASKS.txt TASK 97 query)
+
+Question (user): signals work on M1 / M5 and H4 / D1 but lose on the middle
+  timeframes. Which tunables are involved, where does it fail, stuck trades?
+Answer: the middle does not fail on its signals. Every timeframe's closed trades make
+  money; one stuck trade per sample decides the total, and the multi-year mid-frame
+  samples were each caught by one early.
+  1. Closed trades (guard): M15 +226 USD (71 trades, 75 % win), M30 +551 (147,
+     77 %), H1 +96 (22, 64 %). Open (stuck) trade: M15 −3033 (2021, 5.0 y), M30
+     −2861 (2022, 4.8 y), H1 −5402 (2011, 15.1 y). One position per symbol, so the
+     stuck trade also blocks all trading: active years M15 3.0 / 8, H1 0.3 / 15.5.
+  2. Same year as M1 / M5 (2025-12 → 2026-12, resampled): guard M15 +161, M30 −399,
+     H1 +295, H4 −509 (one SELL stuck all year). M5 guard also holds a stuck SELL
+     (−422 p, 8661 bars). Every timeframe gets stuck; the damage depends on when.
+  3. Every stuck trade has the same shape: a SELL into a USDJPY up-trend whose
+     closing peak never reached the retention arm (peak −1.9 … −119 p): M15 / M30
+     SELL 2021-12-06 (−4789 p), H1 SELL 2011-10-28 (−8532 p), H4 SELL 2022-05-26
+     (−3429 p), D1 SELL 2023-07-27 (−2132 p). Exits are profit only, so nothing can
+     close it. The touch window PASSES them (high / low touched 0.1 ATR: 0.75–2 p on
+     M15–H1, below the 2.78 p arm), so the window ends PASS and the trade is left
+     with no guard at all: "passed but never armed".
+  4. Per trade the middle is better, not worse: cost / ATR M1 0.83, M5 0.33, M15
+     0.17, M30 0.12, H1 0.08, H4 0.04. Retention closes 97–100 % of trades on every
+     timeframe; wins ≈ 0.5–0.8 ATR, losses ≈ 0.1–0.35 ATR; median hold 4–12 bars
+     (mean 50–320: the tail). M1 (1 y): 468 closed, 84 % win, retention 100 %,
+     win 1.04 ATR / loss 0.45 ATR, median 15 bars but mean 1102: the same tail.
+  5. H4 / D1 survive their stuck trade because 15–37 years of large wins (70–142 p a
+     trade) come before it; the mid-frame samples start just before the big USDJPY
+     up-trends (2011–15, 2021–24).
+Tunables (where):
+  - Entry (bars, timeframe-free): entry_min_score 0.6; SanSignals pt2_trend_ma 14,
+    pt2_lookback 5, pt2_decay 0.75.
+  - Profit (fixed pips, set on M1): retention_close_pips 2.2 (arm ≈ 2.78 p),
+    retention_pct 5 %, guard_pips 5.
+  - Guard window: touch_k 0.1 ATR, touch_n 20, logit w = min(1, 30 / TF), zigzag_k 2,
+    split_exit / split_atr (H4 / D1).
+  - The gap: touch passes on high / low >= 0.1 ATR, retention arms on a close >= 2.78 p;
+    on M15–H1 a trade can pass one and never reach the other. Nothing then guards it.
+Leads (TASK 98): make the window's pass mean "armed" (a close past the arm, or an arm
+  in ATR), and guard the bottom (split exit / a candle cap) so a passed-but-unarmed
+  trade cannot hold the slot for years.
+Harness: scratchpad t115.py, t116.py (same-year runs), t117.py (exit reasons),
+  t118.py (state of the open trade).
+
+TASK V1-T112:  [REPLAY 2026-12-10; nothing built]  Pure-signal entries + cost-recovery window + profit pruner (TASKS.txt TASK 98)
+
+Idea (user): no guard window, no sensors. ENTRY on a pure signal (candle vote
+  peak_trough_sig_v2 with the 0.6 gate, or kinetic v2 base_slope_sig_v2, ima120);
+  HOLD: within N bars the trade must close >= its cost (1.41 p: spread + commission;
+  swap counted per night), else EXIT; once it recovers, hand it to the profit pruner
+  (closeOnProfitPercentageSIG: arm ≈ 2.78 p, 5 % pullback) plus a breakeven floor
+  (close if the recovered trade's close falls to <= 0). Compared with pure holds.
+Variants (same entries, one action per bar, re-entry the next bar):
+  RET retention only (unguarded bottom) | HOLD5 / 10 / 15 exit after H bars |
+  CR1 / CR2 / CR3 cost recovery within N bars | CR2cap10 CR2 + exit at 10 bars.
+Results, USD after costs + swap (1 % markup), candle entry [kinetic v2 in brackets]:
+                  RET       HOLD5     HOLD10    CR1        CR2        CR3        CR2cap10
+  M1 1 y          +596      −34733    −23551    −53517     −43033     −37885     −43455
+  M5 1 y          +405      −8441     −4858     −10330     −8955      −8424      −8911
+  M15 1 y         −14       −2659     −1644     −3721      −3276      −2964      −3284
+  M30 1 y         −768      −1832     −44       −1466      −1481      −1278      −1517   [kin2 HOLD5 +200, CR3 +1]
+  H1 1 y          +116      −370      −382      −851       −1053      −769       −1082   [kin2 HOLD10 +235]
+  M15 18–26       −5147     −16488    −10877    −24682     −20807     −19483     −20769
+  M30 18–26       −4619     −7473     −2873     −10472     −9030      −7967      −9088
+  H1 11–26        −9290     −6538     −2885     −11252     −9326      −7506      −9573   [kin2 HOLD10 +2197]
+  H4 07–26        +307      +5087     +971      +14589     +13996     +13587     +13870  [kin2 CR1 +2373]
+  D1 89–26        +1460     +12832    +7867     +39092     +34278     +32366     +34202  [kin2 CR1 +7240]
+  H4 CR1: 206 trades / y, 38 % win, avg 2.1 bars, max 17, worst −252 (RET: 9 / y,
+  worst −4389, one stuck). D1 CR1: 37 / y, 56 % win, avg 2.4 bars, max 20, worst
+  −244. Compare zigzag_split H4 +14669, D1 +34557; guard H4 +1354, D1 +9674.
+Findings:
+  - On H4 / D1 the cost-recovery window is the simplest and best bottom guard so
+    far: D1 CR1 +39092 is the best D1 result yet; H4 ≈ zigzag_split. No stuck trade,
+    hold ~2–3 bars, max ~20 (the TASK 98 "≤ 10 candles on average" holds).
+  - On M1–H1 every CR / HOLD variant loses heavily: with no guard and no
+    one-trade gate the vote re-enters nearly every bar (M1 CR1 60574 trades / y,
+    M5 11092, M15 3504), only 9–39 % recover the 1.41 p cost in 1–3 bars, so cost
+    dominates. Cost / ATR is 0.83 (M1) … 0.08 (H1); on H1 the first 1–3 bars still
+    carry no edge worth the cost. More trades pay only while edge per trade > cost.
+  - N = 1 is best on H4 / D1 (cut fast); on M5–H1 a longer N loses less (fewer
+    trades), never positive.
+  - Kinetic v2 entries trade less and lose less below H4, are weaker on H4 / D1.
+Verdict: a candidate exit for H4 / D1 (Strategy_1: replace the guard window and the
+  split exit by a cost-recovery window N = 1, then retention + breakeven floor). Not
+  for M1–H1 as is: they would need an entry filter first. Not built.
+Harness: scratchpad t119.py (+ t119_sum.py).
+Follow-up (user): longer holds on M1–H1. HOLDh = exit after h bars; RCAPh = retention
+  for winners + force-close at h bars (no stuck trade). USD total [candle entry]:
+                  RET     HOLD30   HOLD40   HOLD60   HOLD100  RCAP30   RCAP60   RCAP100
+  M1 1 y          +596    −10465   −9201    −6328    −5314    −14311   −10034   −6459
+  M5 1 y          +405    −2645    −2577    −921     −482     −3277    −2582    −3936
+  M15 1 y         −14     −8       −333     −88      −576     −1545    −1034    −717
+  M30 1 y         −768    −191     +240     −2146    −522     −818     −1448    −644
+  H1 1 y          +116    +270     +65      +1342    −174     −982     +1      +296
+  M15 18–26       −5147   −3953    −2798    −1650    −1597    −5666    −3651    −1933
+  M30 18–26       −4619   −2320    −859     −4476    −2837    −1889    −2623    −1557
+  H1 11–26        −9290   −267     +527     +1660    +15      −5396    −4077    −1177
+  kinetic v2: M30 18–26 HOLD30 +1009, HOLD40 +704; H1 11–26 HOLD30 +694, HOLD60 +757.
+  Gross per trade (before 1.41 p): M1 −0.9 … +0.2 p, M5 −1.0 … +0.6, M15 +0.5 … +1.5,
+  M30 +0.4 … +3.0, H1 +1.9 … +4.3 (HOLD60 25.9 p on the 1-year window).
+  Longer holds lose less (fewer trades), but the entry's gross edge stays at or below
+  the cost on M1–M30. Only H1 clears it: candle HOLD60 +1342 (1 y) and +1660 (15 y,
+  ≈ +110 / y, 97 trades / y), weak but positive in both samples. RCAP (retention +
+  cap) is worse than a pure hold: retention cuts the winners that pay for the holds.
+Follow-up 2 (user): close only after cost is covered, on every timeframe. CCn = no
+  exit before n bars; after that the candle exit (peak_trough CLOSE / opposite) or
+  retention may close the trade only while its close is >= cost (1.41 p); CC2r
+  retention only, CC2c candle only. No loss close at all. USD [candle entry]:
+                  RET      CC1      CC2      CC3      CC2r     CC2c
+  M1 1 y          +596     +466     +466     +616     +560     +976
+  M5 1 y          +405     +206     +206     +205     +206     −42
+  M15 1 y         −14      −202     −202     +105     −202     −354
+  M30 1 y         −768     +309     +309     +257     +298     −737
+  H1 1 y          +116     +226     +241     +11      +244     +241
+  M15 18–26       −5147    −5195    −5195    −5194    −5195    −3770
+  M30 18–26       −4619    −6173    −6173    −6139    −6167    −4630
+  H1 11–26        −9290    −8270    −8270    −8399    −8262    −7603
+  H4 07–26        +307     −1711    −1718    −1854    −1485    −2387   (CR1 +14589)
+  D1 89–26        +1460    −2858    −2858    −2840    +9218    −8480   (CR1 +39092)
+  Win rates rise to 85–99 %, but every sample ends with one trade stuck below cost
+  (M1 86182 bars ≈ 60 days, −40 … −87; multi-year −4000 … −9400 USD), and trades
+  per year fall (it waits for recovery). Never closing below cost IS the stuck-trade
+  rule: it turns small bounded losses into rare unbounded ones. On H4 / D1 it
+  destroys the CR1 gain (CR1 cuts the trade that fails to cover cost; CC waits).
+  Conclusion: a bounded loss exit is required; whether it pays depends on the entry's
+  edge (H4 / D1 yes, M1–H1 no, see above).
+Robustness (2026-12-10, user question "what works best on H4 / D1"): CR1's gain is
+  almost all early. H4 2007–16 +14426 / 2017–26 +164 (dd −1924, 9 / 20 losing years);
+  D1 1989–2007 +38887 / 2008–26 +205 (dd −1456). zigzag_split later years H4 +1374,
+  D1 +3414 (dd −1787 / −1176); split any H4 +1153, D1 +615; zigzag alone D1 +5240 (H4
+  −1394). The first bar's follow-through that CR1 bets on has faded since 2008 / 2017.
+  Recommendation for H4 / D1: zigzag_split (built, opt-in), not CR1.
+
+TASK V1-T113:  [REPLAY 2026-12-10; split_confirm built (opt-in, default 1)]  Cost recovery + cooling; deeper, delayed split cut (TASKS.txt TASK 99)
+
+Aim (user): more trades and fewer losses on M5–H1. Two changes, tested one at a time.
+Built: CStrategies / StrategyProfile split_confirm (int, default 1 = cut at once): the
+  split condition (loss >= split_atr × entry ATR and the opposite vote) must hold on
+  this many closed bars in a row; counter _GuardPosition.split_n, persisted. Existing
+  profiles unchanged (smoke test; H4 slice zigzag_split +3810 as before).
+Test 1, CR + cooling (harness t122.py): N-bar cost test (N 1 / 2 / 3); covered →
+  retention + floor at the cost line ("close only when costs are covered"); not covered
+  → cut, then no entry for C = 0 / 6 / 10 bars. Candle entry, USD:
+                  RET     CR1      CR1c6    CR1c10   CR2c10   CR3c10
+  M5 1 y          +405    −10330   −6558    −4858    −5127    −4919
+  M15 1 y         −14     −3721    −2580    −2045    −2113    −1949
+  M30 1 y         −768    −1466    −1031    −987     −742     −957
+  H1 1 y          +116    −851     −436     −293     −631     −386
+  M15 18–26       −5147   −24682   −16419   −13956   −13425   −12971
+  M30 18–26       −4619   −10472   −6880    −6340    −5954    −5136
+  H1 11–26        −9290   −11252   −7696    −7340    −7295    −5174
+  H4 07–26        +307    +14589   +14041   +12340   +11460   +11761
+  D1 89–26        +1460   +39092   +34692   +27640   +28278   +27505
+  Cooling cuts the trade count by up to half and the loss with it, but the gross per
+  trade stays ≈ 0 p (−0.9 … +0.4) on M5–H1: every variant loses. On H4 / D1 cooling
+  only costs profit. Floor at cost vs at 0: no difference. Kinetic v2: best +43 (M30 1 y).
+Test 2, zigzag_split with split_atr 3 / 5 and split_confirm 1 / 3 / 5 (t123.py, the
+  real Strategy_1). USD mtm [later years M15 / M30 2023–26, H1 2019–26, H4 2017–26,
+  D1 2008–26]:
+                  guard    zigzag   L1 d1 (now)  L3 d1    L3 d3    L5 d3    L5 d5
+  M5 1 y          +657     +903     −6520        −4646    −4542    −3236    −2453
+  M15 1 y         +161     +203     −2195        −1876    −1093    −434     −617
+  M30 1 y         −399     −314     −548         −335     +58      +226     +47
+  H1 1 y          +295     +270     −240         −96      −385     +96      +131
+  M15 18–26       −2807    −2713    −11130       −7368    −5179    −930     −257 [+363]
+  M30 18–26       −2309    −2288    −3455        −3154    −1438    −1437    +888 [+422]
+  H1 11–26        −5306    −5306    −3782        −3172    −4293    −2478    −1760 [−127]
+  H4 07–26        +1354    +2482    +14669 [+1374]  +15136 [+3114]  +10949  +10465  +8415
+  D1 89–26        +9674    +14840   +34557 [+3414]  +27634 [−453]   +24585  +24123  +20855 [+2267]
+Findings:
+  - Deeper + delayed cuts are the right direction on M15–H1: they shrink the
+    multi-year losses (M15 −2807 → −257, M30 −2309 → +888, H1 −5306 → −1760; later
+    years M15 +363, M30 +422) because they still cut the stuck trade but fewer noise
+    trades. Still ≈ 1000 trades / y on M15 with ≈ 0 edge, so it is break-even, not a
+    profit; on the one-year windows they stay below zigzag / guard (M5 −2453 vs +903).
+  - H4: L3 d1 is the best H4 result so far (+15136, later years +3114 vs +1374).
+  - D1: the 1-ATR cut stays best (+34557, later +3414).
+  - CR + cooling does not work below H4 (no entry edge); cooling ≠ edge.
+Verdict: no M5–H1 profile yet. Candidate profile for H4: zigzag_split with
+  split_atr 3 (not added). Keep zigzag_split (1 ATR) for D1.
+Harness: scratchpad t122.py, t123.py.
+
+TASK V1-T114:  [REPLAY 2026-12-10; nothing new built]  Split cut depth scaled by timeframe (TASKS.txt TASK 100)
+
+Idea (user): the split cut's ATR multiple should fall as the timeframe grows: M5 7,
+  M15 6, M30 5, H1 4, H4 3, D1 1 (≈ 9.2 − 0.8 × log2(TF minutes)). No M1.
+Test: zigzag_split (real Strategy_1, zigzag window k 2 / 20 candles, split opp) with
+  split_atr = schedule − 1 / schedule / schedule + 1 and split_confirm 1 / 3 / 5 per
+  timeframe (D1 0.5 / 1 / 2). USD mtm [later years: M15 / M30 2023–26, H1 2019–26,
+  H4 2017–26, D1 2008–26]; reference guard / zigzag:
+              ref (guard / zigzag)   schedule d1        schedule d5        best
+  M5 1 y      +657 / +903            7: −3082           7: −2673           8 d5 −2046
+  M15 1 y     +161 / +203            6: −614            6: −299            7 d5 −179
+  M30 1 y     −399 / −314            5: −168            5: +47             5 d3 +226
+  H1 1 y      +295 / +270            4: −261            4: −125            5 d5 +131
+  M15 18–26   −2807 / −2713          6: −1171 [+440]    6: −359 [+370]     5 d5 −257 [+363]; 6 d3 −391 [+453]
+  M30 18–26   −2309 / −2288          5: −2507 [−1103]   5: +888 [+422]     5 d5
+  H1 11–26    −5306 / −5306          4: −4559 [−2321]   4: −2586 [−245]    5 d5 −1760 [−127]
+  H4 07–26    +1354 / +2482          3: +15136 [+3114]  3: +10439 [−21]    3 d1
+  D1 89–26    +9674 / +14840         1: +34557 [+3414]  1: +26663 [+2597]  1 d1
+Findings:
+  - The user's scale holds at the top: H4 3 ATR and D1 1 ATR (no delay) are the
+    optima, the neighbours are worse. M30 5 ATR + 3–5 bar delay is the only M30
+    setting positive in both samples.
+  - H1 and M15 like about one ATR deeper (5, 7) with a 5-bar delay; both end near
+    break-even (M15 18–26 −257 … −444, later years +363 … +671; H1 −1760, later −127).
+  - M5 loses at every depth (−2046 … −3999): the cut still fires too often.
+  - Below H4 the delay helps (usually 5 bars); on H4 / D1 it costs.
+  Fitted schedule: M5 8, M15 7, M30 5, H1 5 with a 5-bar delay; H4 3, D1 1 with none.
+  Profitable on M30 / H4 / D1, ≈ break-even on M15 / H1, losing on M5.
+Verdict: a per-timeframe split schedule is sound; it is not a profile yet (profiles
+  carry one split_atr; a timeframe table would be needed). Harness: scratchpad t124.py.
+Follow-up (user): steeper schedule on M5–H1 only (H4 3 / D1 1 unchanged), delays 3 /
+  5 / 8 bars. USD mtm [later years M15 / M30 2023–26, H1 2019–26] (dd):
+  M5 1 y      9 d8 −1170, 10 d8 −932, 12 d8 −1065 (all d3 / d5 −1929 … −2615); prev best −2046
+  M15 1 y     8 d5 −251, 8 d8 −585, 9 d5 −380 (all negative); prev best −179
+  M30 1 y     6 d8 +28, 7 d3 +242, 7 d8 +75, 8 d8 +175; prev best +226
+  H1 1 y      6 d3 +179, 7 d8 +118, 8 d8 +111; prev best +131
+  M15 18–26   8 d5 +88 [+38] (−1821), 8 d8 +118 [+621] (−2303); the rest −378 … −1788
+  M30 18–26   6 d8 +3423 [+2611] (−937), 7 d8 +2640 [+1856], 8 d5 +1160, 7 d5 +1087
+  H1 11–26    8 d8 +888 [+1544] (−2252), 7 d8 +440 [+841]; d3 / d5 mostly −1000 … −3000
+  The 8-bar delay is the main lever: it turns M30 (best +3423, dd −937, both samples
+  positive) and H1 (+888, later +1544) positive over the long samples and lifts M15 to
+  break-even; M5 still loses (−932). One-year results stay within ±250 (noise level).
+  Fitted: M30 6 ATR × 8 bars, H1 8 ATR × 8 bars, M15 8 ATR × 8 bars (≈ 0), M5 10 × 8
+  (loses). Many variants were tried (selection risk); the d8 trend is consistent across
+  depths, so a longer delay (10–15 bars) is the next check. Harness: t125.py.
+Follow-up 2 (user): deeper still, delays 8 / 12 / 15. USD mtm [later years] (dd):
+  M5 1 y      d15: 12 +75, 14 +75, 16 +114; d8 / d12 −355 … −1082   (zigzag +903, guard +657)
+  M15 1 y     d12: 10 +316, 12 +311, 14 +554; d15 +174; d8 −697 … −1031
+  M30 1 y     8 d8 +175; the rest −52 … −500
+  H1 1 y      d15 +270, d8 +18 … +25, d12 −444
+  M15 18–26   14 d15 +1025 [+1675] (−2150); 10 / 12 d15 −368 / −422 [+1675]; d8 / d12 −1384 … −2498
+  M30 18–26   8 d8 +1190, 12 d8 +403; d12 −1145 … −1993; d15 −2900 (= no cut, stuck trade back)
+  H1 11–26    9 d8 +1392 [+2168] (−2505), 10 d8 +1108, 12 d8 +1342; d12 +228 … +359; d15 −3387
+  The peak is found. Too slow a cut stops firing at all (d15 gives the same result at
+  every depth on M30 / H1: the stuck trade returns). Best: M30 6 ATR × 8 (+3423,
+  previous run), H1 9 ATR × 8 (+1392, depths 8–12 all ≈ +900 … +1400), M15 fragile
+  (only 14 × 15 positive, neighbours negative) ≈ break-even, M5 ≈ 0 at best (below
+  zigzag / guard). Harness: t126.py.
+Curve of the best cut depth (user question, 2026-12-10). ATR medians 2019–26 (pips):
+  M5 4.3, M15 10.0, M30 14.8, H1 21.9, H4 46.9, D1 126.2: ATR ∝ TF^0.55–0.60 (a random
+  walk gives 0.5). Best cut in pips: M30 6 × 14.8 ≈ 89 p (0.7 D1 ATR; 8–12 ATR also
+  positive = 0.9–1.4), H1 9 × 21.9 ≈ 197 p (plateau 8–12 = 1.4–2.1), H4 3 × 46.9 ≈ 141 p
+  (1.1), D1 1 × 126 p (1.0), M15 14 × 10 ≈ 141 p (1.1). So k(TF) ≈ c × ATR_D1 / ATR_TF ≈
+  c × (1440 / TF minutes)^0.55–0.6 with c ≈ 1–1.5: a power law, a straight line in
+  log-log (the user's 7 / 6 / 5 / 4 / 3 / 1 was a log-linear approximation). The cut is
+  one rule in price: about one daily range (~130–200 p), whatever the chart. V1-T100
+  (TASK 88, cut at L × D1 ATR, no vote) agrees: H4 L1 +14524, H1 L2 +1391, M15 L3 +1047.
+  Delay in clock time: M30 8 bars = 4 h, H1 8 bars = 8 h, M15 15 bars = 3.8 h, H4 / D1 one
+  bar (4 h / 1 day): the opposite vote must last about a trading session.
+  Readings: (1) losses within a day's range mostly revert (V1-T100: 78–93 % come back),
+  beyond it they are trend moves that become stuck trades; (2) ranges grow a bit faster
+  than a random walk (exponent 0.55–0.6): mild persistence, which is what makes stuck
+  trades; (3) confirmation needs a session of sustained opposite pressure.
+  Prediction to test: M5 k ≈ 29 (≈ 126 p) with a 48–96 bar delay (4–8 h); M15 k ≈ 13–16
+  with 16–32 bars; or one rule for all timeframes: cut when loss >= c × D1 ATR and the
+  vote has been against the trade for ≈ 4–8 h.
+Daily-range rule tested (user, 2026-12-10; harness t127.py, zigzag profile + external
+  cut, validated = zigzag_split L3 on the H4 slice). Cut when loss >= c × D1 ATR(entry,
+  ATR21 of completed days) after h hours: "vote" = opposite vote on N bars in a row with
+  the loss past c (= split_confirm), "loss" = loss past c on N bars in a row and the vote
+  opposite on the cut bar; N = h × 60 / TF min. USD mtm [later years]; ref = best
+  per-timeframe setting (TF ATR):
+              best daily-range setting            ref (per-TF)          base zigzag
+  M5 1 y      none better (vote h4/h8 = no cut)   +250 (16 × 15)        +903
+  M15 1 y     c1.5 h8 loss +368, c1.5 h0 +273     +168                  +203
+  M30 1 y     c1.5 h8 loss +394, c1 h4 loss +327  +55                   −314
+  H1 1 y      c1 h8 vote +475                     +110                  +270
+  M15 18–26   c1.5 h0 +1806 [+2034]; c1 h0 +1355  +1019 [+1669]         −2713
+  M30 18–26   c1 h4 vote +1643 [+1078]            +3299 [+2528]         −2288
+  H1 11–26    c2 h8 vote +1888 [+1440]; c1.5 h8 +970   +1078 [+2168]    −5306
+  H4 07–26    c1 h0 +14781 [+1361]                +14765 [+2739]        +2482
+  D1 89–26    c1 / c1.5 any h +34300 [+3450]      +34236 [+3366]        +14840
+Findings:
+  - The price scale is confirmed: on every timeframe the best cut is 1–2 daily ranges
+    (M15 1.5, M30 1, H1 2, H4 1, D1 1–1.5), and the daily-range rule matches or beats the
+    per-TF table on M15, H1, H4 and D1 (M15 18–26 +1806 vs +1019; H1 +1888 vs +1078).
+    M30 prefers a shallower cut (0.7 D1 ATR = 6 TF ATR, +3299 vs +1643).
+  - No single (c, h, mode) wins everywhere: the delay cannot be one clock time. The vote
+    rarely stays opposite for hours on fast charts, so "vote" h4 / h8 on M5 / M15 never
+    cuts (= zigzag base, stuck trade back); "loss" works there but is weaker on H1.
+    What worked: about 8 bars on M30 / H1, none to 1 bar on M15 / H4 / D1.
+  - M5 still has no cut that beats the plain zigzag.
+Verdict: depth = c × D1 ATR (c ≈ 1–2) is a sound common scale and needs no per-TF ATR
+  table; the delay stays per timeframe. Not built.
+D1 shallow cut (user, 2026-12-10; t125.py, zigzag_split, no delay), 1989–2026 USD
+  [1989–2007 / 2008–26], ~1050 trades (28 / yr), win 71 %, 11 / 37 losing years for all:
+  0.25 ATR +33664 [+30401 / +3263] dd −1213; 0.5 +34005 [+30716 / +3289] dd −1213;
+  0.75 +34102 [+30812 / +3289] dd −1213; 1 +34557 [+31143 / +3414] dd −1176; 2 +31274.
+  Below 1 ATR the depth hardly matters (only ~17 trades differ): on D1 the cut is in
+  effect "opposite vote while in a loss". 1 ATR stays the best, by a small margin.
+
+TASK V1-T115:  [DONE 2026-12-11; profile candle_split built]  CR1 entry + ATR split exit vs zigzag_split on H4 / D1 (TASKS.txt TASK 101)
+
+Books (harness scratchpad t128.py, validated: zs3 = zigzag_split L3 on the H4 slice, +3551):
+  CR1     candle vote entry whenever flat; close if the 1.41 p cost is not recovered after
+          1 bar, then breakeven floor + retention (V1-T112)
+  CRsL    same entry; no 1-bar fail; split: loss >= L × entry ATR and the vote opposite;
+          breakeven floor once cost is covered; retention
+  RETsL   same entry; retention + split only
+  zsL     Strategy_1 zigzag_split (zigzag window k 2 / 20 candles, split L, no delay)
+  The entry is the same candle vote in all books (Strategy_1 uses it too); only the exits
+  differ. USD; swap model of V1-T103 (1 % markup).
+  H4 2007–26     no swap [2007–16 / 2017–26]   with swap [2017–26]   trades/yr  win   dd (swap)
+    CR1          +14968 [+14722 / +246]      +14589 [+164]          206      39 %  −1924
+    CRs3         +13659 [+11630 / +2029]     +12796 [+1716]         129      62 %  −1275
+    RETs2        +14223 [+12656 / +1567]     +13447 [+1295]         137      62 %  −1489
+    RETs3        +13708 [+11668 / +2040]     +12823 [+1708]         125      64 %  −1395
+    zs3          +15136 [+12022 / +3114]     +14240 [+2771]         127      64 %  −1666
+  D1 1989–2026   no swap [1989–2007 / 2008–26]  with swap [2008–26]
+    CR1          +39730 [+39175 / +556]      +39092 [+205]           37      55 %  −1456
+    CRs1         +34219 [+30931 / +3287]     +33050 [+2631]          28      71 %  −1145
+    RETs1        +34376 [+30965 / +3412]     +33209 [+2754]          28      72 %  −1145
+    zs1          +34557 [+31143 / +3414]     +33404 [+2757]          28      72 %  −1190
+  (CRs / RETs 2 and 4 on H4, 0.5 and 2 on D1: lower; full table in the harness output.)
+Findings:
+  - CR1 alone has the biggest totals but they come from the early years (H4 later +164,
+    D1 later +205 with swap): its 1-bar cut turns 40–50 % of trades into small losses.
+  - Adding the ATR split to the candle entry (dropping the 1-bar fail) gives nearly
+    zigzag_split: on D1 RETs1 = zs1 to within 200 USD (the zigzag window barely acts on
+    D1); on H4 zs3 is ahead by ~1500 in total and ~1100 in 2017–26.
+  - The breakeven floor adds nothing (CRs ≈ RETs, slightly worse on D1).
+Verdict: for H4 / D1 keep zigzag_split (H4 3 ATR, D1 1 ATR) as the main tool; "candle
+  entry + retention + split" (RETs) is a near-equal simpler variant (no zigzag window);
+  CR1 as built is an early-years result.
+Built (user, 2026-12-11): opt-in profile candle_split = Strategy_1 (candle entry, gate 0.6,
+  retention, +5 p signal exit) + split_exit "opp", no guard window, split_atr = -1 =
+  auto by timeframe (strategies.py SPLIT_ATR_BY_TF: H4 3, D1 1; other timeframes 1,
+  untested; main.py warns below H4). CStrategies.split_depth(ind) reads IndData.period;
+  set per position in _guard_start_sensors, also for a state restored from file.
+  Replay (real profile, t129.py) USD [later years], trades, dd:
+    H4 2007–26  candle_split +14157 [+2744] 2480 −1497 | zigzag_split @3 ATR +15136 [+3114]
+                zigzag_split (profile, 1 ATR) +14669 [+1374] and guard +1354: unchanged
+    D1 1989–26  candle_split +34557 [+3414] 1036 −1176 = zigzag_split exactly (the zigzag
+                window never acts on D1)
+  Run: python main.py --timeframe H4 --profile candle_split (or D1). Smoke test unchanged.
+  zigzag_split now also uses split_atr = -1 (user, 2026-12-11): H4 3 ATR, D1 1 ATR.
+    Replay of the profile: H4 2007–26 +15136 (was +14669 at 1 ATR; 2017–26 +3114 vs
+    +1374), D1 1989–2026 +34557 (unchanged). Earlier zigzag_split tables (V1-T108 ..
+    T113) were run at a fixed 1 ATR.
+
 ================================================================================
 10. TASK STATUS BOARD (update as work lands)
 ================================================================================
+  V1-T115  R+B     DONE        CR1 entry + ATR split vs zigzag_split (TASK 101): zigzag_split best on H4 (+15136,
+                               2017–26 +3114); D1 equal to candle+retention+split; CR1 early-years only;
+                               opt-in profile candle_split; candle_split and zigzag_split take the split depth
+                               from the timeframe (H4 3 / D1 1 ATR)
+  V1-T114  R       DONE        Split depth by TF (TASK 100): H4 3 / D1 1 ATR confirmed; M30 5 ATR + 5-bar delay
+                               +888 (18–26); M15 / H1 ≈ break-even; M5 loses
+  V1-T113  R       DONE        CR + cooling loses below H4; split 3–5 ATR + delay narrows M15–H1 losses
+                               (M30 18–26 +888), H4 split 3 ATR +15136 best H4; split_confirm opt-in
+  V1-T112  R       DONE        Cost-recovery window (TASK 98): H4 CR1 +14589, D1 +39092 (best D1); M1–H1 lose
+                               heavily (entries re-fire, cost dominates); not built
+  V1-T111  A       DONE        Why M15–H1 lose (TASK 97 query): closed trades win on every TF; one stuck SELL
+                               (passed touch, never armed retention) decides each mid-frame sample
   V1-T110  S       BUILT       Configurable timeframe (TASK 97): --timeframe / CTRADER_TIMEFRAME M1..D1, chunked
                                history seed for M5+; default M1 unchanged; server dry run pending
   V1-T109  S       BUILT       Zigzag OR touch / logit (TASK 96 part 2): profiles touch_zigzag, zigzag_logit;
