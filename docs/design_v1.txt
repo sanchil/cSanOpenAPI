@@ -795,6 +795,12 @@ Out of scope (unless a task explicitly reopens them):
   V1-T114 DONE       TASK 100: split_atr by timeframe (M5 8, M15 7, M30 5, H1 5 + 5-bar delay; H4 3, D1 1): profitable M30 / H4 / D1, ≈ break-even M15 / H1, M5 loses (2026-12-10)
   V1-T115 DONE       TASK 101: CR1 / candle+split vs zigzag_split on H4 / D1: zigzag_split leads H4, ties D1; CR1 gains early only; profile candle_split (auto depth H4 3 / D1 1) (2026-12-11)
   V1-T116 DONE       Profile comparison M1–D1 (latest year + long samples) vs the zz4 optimum (2026-12-11)
+  V1-T117 DONE       TASK 102: profiles by timeframe; noisy frames: long-held trades block trade count, costs 30–40 % of gross (2026-12-11)
+  V1-T118 DONE       TASK 103: time-only bottom window for stuck trades (N 16/8/4/2/1) loses on M1–H1; swap modelled (2026-12-11)
+  V1-T119 DONE       TASK 104: CR with a fixed USD take profit / stop loss loses on M1–D1 (latest year) (2026-12-11)
+  V1-T120 DONE       Persistent BOTTOM watch after a 20-candle gestation, k × ATR sweep on touch / zigzag_logit (2026-12-11)
+  V1-T121 DONE       TASK 105: guard + 3–6 bar loss cut on M15–H1 loses (2026-12-11)
+  V1-T122 DONE       TASK 106: RSI (21, weighted), Stochastic 5/3/3, OBV (tick volume) in IndData (2026-12-12)
   V1-T77..T83 PLANNED  architecture refactor roadmap (TASK 68): BarContext + metrics consolidation, incremental indicators, shared engine + Broker, StateStore keyed by position_id, Signal contract + SignalSet, profiles as data, legacy quarantine; review docs/task68_architecture_review.md (2026-12-08)
   V1-T76 PLANNED     sensor parameters per timeframe (TASK 65 / 66): tunable list + armed-flip experiments E1–E4 (docs/algo.txt §14.10–14.11); notes only, no code (2026-12-07)
   V1-T75 BUILT       logit pass in the touch window (TASK 63 + w follow-up): LogitSensor OR-ed with touch, w = min(1, 30 / TF minutes) (logit_w_for_tf); opt-in profile s10_touch_logit (2026-12-07)
@@ -6027,9 +6033,258 @@ Question (user, 2026-12-11): with 10000 USD and 0.1 lot (= the replay size, 10k 
     ≈ 4400 USD a year on this account. Matches the trade-count principle (more short
     trades pay only while edge per trade > cost).
 
+TASK V1-T117:  [DONE 2026-12-11; approach recorded + analysis; nothing built]  Profiles by timeframe and the noisy-frame levers (TASKS.txt TASK 102)
+
+Approach (user): M1–H1 → touch, zigzag_logit, touch_logit; H4 / D1 → zigzag_split,
+  candle_split. On the noisier frames focus on (1) more trades, (2) fewer losses:
+  stuck trades and costs (spread + commission + swap).
+Where the noisy-frame money goes (latest year 2025-12-03 → 2026-12-04, V1-T116 runs;
+  cost 0.89 USD per round turn = 0.3 p spread + 0.70 commission; swap not modelled;
+  "long" = held > 2 days or still open):
+                      net    trades  gross   cost  | long trades: n  net  | days held by long trades
+  M1  touch          +826     565   +1329    503   |  24   +53           | 335 of 366 (92 %)
+  M1  touch_logit    +894     576   +1407    513   |  24   +65           | 332 (91 %)
+  M1  zigzag_logit   +942     517   +1402    460   |  22   +78           | 337 (92 %)
+  M5  touch          +870     354   +1185    315   |  29  +259           | 322 (88 %)
+  M5  touch_logit    +985     370   +1315    329   |  29  +248           | 319 (87 %)
+  M5  zigzag_logit  +1137     505   +1587    449   |  37  +200           | 302 (82 %)
+  M15 touch           −47     132     +71    117   |  18  −342           | 334 (91 %)
+  M15 zigzag_logit   +394     189    +562    168   |  24  −106           | 319 (87 %)
+  M30 touch          −256      42    −218     37   |   5  −442           | 339 (93 %)
+  M30 touch_logit    +804     158    +944    141   |  22  −120           | 302 (83 %)
+  H1  touch / t_logit +295    100    +384     89   |  15   −71           | 262 (71 %)
+  H1  zigzag_logit   +270     102    +361     91   |  15   −77           | 259 (71 %)
+  Median hold: M1 13–15 min, M5 40, M15 105–120, M30 150–225, H1 300–330.
+Findings:
+  - Trade count is held down by the long trades: with one position at a time, 15–37
+    trades held > 2 days fill 70–93 % of the year; all the other trades (≈ 500 on M1)
+    fit into the remaining ≈ 25–30 days. The bot trades 2.0–2.2 times a day on M1 against
+    ≈ 23 zz4 swings a day.
+  - On M1 / M5 those long trades still end positive (+53 … +259: holding until they
+    recover works), but they cost the time. On M15 / M30 they are the loss (M15 touch
+    −342 of −47 net, M30 touch −442 of −256); without them every profile is positive.
+  - Costs take 30–40 % of the gross on M1 / M5 (M1 touch 503 of 1329) and more than the
+    whole gross on M15 touch. Swap is not in these figures; long holds also pay it
+    (USDJPY long earns, short pays; V1-T103 model), so short-side stuck trades cost more.
+Levers to test next (not built; replay first):
+  1. Release long-held trades sooner, to free the time for new trades: a deep, delayed
+     split per timeframe (V1-T114: M30 6 ATR × 8 bars, H1 9 ATR × 8 bars, M15 ≈ 14 × 15)
+     or the daily-range rule (1–2 D1 ATR, about a session of opposite vote); M1 / M5
+     have no tested depth yet (prediction: ≈ 1 D1 ATR, 4–8 h). Judge by net and by the
+     trade count gained; it gives up the +53 … +259 the long M1 / M5 trades recover.
+  2. Costs: fewer marginal entries (entry gate above 0.6), and avoiding wide-spread
+     hours (the firewall spread stage exists but is parked; its use is the user's call).
+  3. Swap: model it in the M1–H1 replays to see what the long trades really cost.
+  Not an option under the current policy: a second position (one position per symbol,
+  no pyramiding).
+
+TASK V1-T118:  [REPLAY 2026-12-11; nothing built]  Bottom guard window for stuck trades, N bars by timeframe (TASKS.txt TASK 103)
+
+Idea (user): a BOTTOM guard window only for stuck trades, N from the timeframe, halving per
+  step: M1 16 (≈ 20 min), M5 8, M15 4, M30 2, H1 1 bar; cut a trade that has not recovered.
+  Goal: more trades, no waiting for a single winner. Fit N on a curve later (log-log).
+Test (harness scratchpad t135.py; overlay on the real profile; swap added per trade, V1-T103
+  model): E = entry window, at the close of bar N after entry, open P/L < 0 → CLOSE (once);
+  R = rolling, open P/L < 0 on N consecutive closed bars, any time → CLOSE.
+  N grid: M1 8 / 16 / 20 / 32 / 60, M5 4 / 8 / 16 / 24, M15 2 / 4 / 8 / 16, M30 1 / 2 / 4 / 8,
+  H1 1 / 2 / 4 / 8. Profiles touch, touch_logit, zigzag_logit (with the cut on, all three
+  give nearly the same numbers; touch shown).
+Latest year 2025-12-03 → 2026-12-04, touch, net USD incl. swap (trades):
+         no cut          user N (E)          other E                                   R (any N)
+  M1     +629 (565)      16: −4663 (6030)    8 −3270, 20 −5261, 32 −8112, 60 −7433       −8848 … −19412
+  M5     +714 (354)      8: −3272 (3599)     4 −1836, 16 −4501, 24 −4238                 −4155 … −7175
+  M15    −192 (132)      4: −2173 (1948)     2 −1221, 8 −1871, 16 −1139                  −1343 … −3100
+  M30    −609 (42)       2: −835 (1167)      1 −75, 4 −645, 8 −515                       −544 … −1442
+  H1     +79 (100)       1: −42 (499)        2 −687, 4 −672, 8 −445                      −369 … −975
+  zigzag_logit M1: no cut +795, E16 −4611, R8 −19396.
+Long samples, net incl. swap: no cut / best cut
+  M15 2018–26  −5135 / R16 −8332 (E2 −5384)
+  M30 2018–26  −5119 / E2 −3324, R8 −4114
+  H1 2011–26   −9290 / zigzag_logit E1 −635 (2023-26 +505), R8 −3989
+Findings:
+  - The cut works mechanically: 5–20 × more trades (M1 565 → 6000–9000), far fewer days in
+    long trades. But every extra trade loses about its cost (≈ 0.9 USD): the re-entries
+    have no edge (entry gross edge ≈ 0 below H4, V1-T112). More trades pay only with an
+    entry edge above the cost.
+  - The shorter the window, the larger the loss; nothing within the proposed N turns
+    positive. E misses trades that pass bar N and sink later (long-sample stuck trades
+    stay: M15 −3033, H1 −5402); R also cuts trades that would have recovered.
+  - Longer windows help only where stuck trades dominate (long M30 / H1 samples: R8 halves
+    the loss), still negative.
+  - Swap: 150–350 USD a year on the uncut profiles, 2300–4000 USD over the long samples,
+    almost all from the stuck trades.
+Verdict: a time-only bottom window fires on noise. The release that worked (V1-T114) needs
+  depth AND time: a loss of about one daily range plus about a session (4–8 h). For M1–H1
+  the next test is that rule (≈ 1 D1 ATR after 4–8 h), not a shorter N. Not built.
+Follow-up, depth + time release on M1 / M5 (user, 2026-12-11; harness t136.py): cut when
+  the loss has stayed >= c × D1 ATR (entry, pips) for h hours in a row; "pure" = depth +
+  time only, "opp" = the candle vote also against the trade on the cut bar. c 0.5 / 1 /
+  1.5, h 2 / 4 / 8. Latest year, net USD incl. swap (trades):
+                    no cut         c 0.5              c 1                c 1.5              best
+  M1 touch          +629 (565)     −1587 … −2353      −1380 … −2005      −765 … −1739       c1.5 h2 opp −765 (1637)
+  M1 zigzag_logit   +795 (517)     −1631 … −2525      −410 … −1213       −917 … −2138       c1 h4 opp −410 (1713)
+  M5 touch          +714 (354)     −2255 … −2722      −1121 … −1829      −813 … −1230       c1.5 h8 opp −813 (638)
+  M5 zigzag_logit   +952 (505)     −1802 … −2546      −784 … −1106       −155 … −564        c1.5 h8 opp −155 (717)
+  Only 14–130 trades a year are cut, each a large realised loss (up to ≈ −340 USD); the
+  freed time doubles to triples the trade count, and the new trades lose about the cost
+  each. No setting turns positive; deeper / slower loses less (M5), M1 has no clear
+  trend. On M1 / M5 the best stuck-trade rule so far is none: the profit comes from
+  holding losers until they recover. Releasing them needs an entry with edge above the
+  cost, or a human judging which stuck trade is broken (current live practice).
+
+TASK V1-T119:  [REPLAY 2026-12-11; nothing built]  CR with a fixed USD take profit / stop loss (TASKS.txt TASK 104)
+
+Rule (user): enter on the candle vote (peak_trough_sig_v2, gate 0.6) when flat; CLOSE when
+  the trade is +0.30 USD after costs (take profit) or −1.00 USD after costs (stop loss);
+  variant: 3–5 cooling bars after a loss. Cost 0.89 USD per round turn (0.3 p spread +
+  0.70 commission, 0.633 USD / pip) → TP at +1.88 p, SL at −0.17 p from the entry.
+  Also tested B: SL at a 1 USD market loss (−1.89 net, −1.58 p). Checked "close" (closed
+  bar, exit at the next open; what the live bot can do) and "touch" (intrabar high / low,
+  fill at the level, SL first if both in one bar). Swap per trade. Harness t137.py.
+Latest year 2025-12-03 → 2026-12-04, net USD incl. swap (trades), set A:
+           close c0           close c5           touch c0           touch c5          TP share close / touch
+  M1     −46682 (51903)     −33912 (37642)     −73706 (88728)     −34761 (41798)        29 % / 13 %
+  M5     −11365 (12159)     −8151 (8641)       −18078 (20597)     −7442 (8512)          35 % / 9 %
+  M15    −3990 (4166)       −3132 (3002)       −6278 (6811)       −2478 (2691)          40 % / 6 %
+  M30    −1837 (2076)       −1274 (1489)       −3143 (3338)       −1216 (1289)          42 % / 4 %
+  H1     −812 (1013)        −820 (726)         −1534 (1603)       −589 (616)            45 % / 3 %
+  H4     −134 (295)         −177 (223)         −448 (460)         −168 (174)            54 % / 2 %
+  D1     −205 (40)          −86 (26)           −55 (58)           −24 (24)              58 % / 3 %
+  Long runs (close): H4 2007–26 +8519, D1 1989–2026 +24785; touch negative (H4 −8572, D1 −2897).
+  Set B (SL −1.58 p): close ≈ set A (M1 −38014, H1 −808); touch worse (M1 −58740, M5 −20911,
+  H1 −2538; TP share 14–44 %).
+Findings:
+  - Intrabar, a stop 0.17 p from the entry is hit before +1.88 p in 87–98 % of trades: the
+    rule pays the cost over and over.
+  - On closed bars both levels are far inside one bar, so it is "close after one bar":
+    35–58 % winners, every trade loses about the cost below H4. On H4 / D1 one bar is a
+    big move, so it keeps the entry's edge (= CR1: long runs positive, mostly early
+    years, latest year ≈ 0 or negative).
+  - Cooling only cuts the trade count (up to −60 %); the loss per trade stays negative.
+  - A +0.30 / −1.00 bracket needs a win rate above 77 % (1.00 / 1.30); the entry wins
+    35–58 %. Same wall as V1-T112..T118: below H4 the entry's edge per trade is ≈ 0.
+Verdict: does not work on any timeframe in the latest year. Not built.
+Follow-up 1 (user): stop = 1 USD + costs (= set B, −1.89 net; break-even win rate 86 %),
+  entries filtered by Kaufman ER (capp.physics.metrics.efficiency_ratio) over 14 / 30 bars
+  >= 0.3 / 0.4 / 0.5, with or without the net move pointing the trade's way (t138.py).
+  Latest year, bar-close checks: no filter → best filter, net USD incl. swap (trades, win):
+    M1  −38014 (41247, 46 %) → ER30 >= 0.5 −2779 (2829, 42 %)
+    M5  −10949 (11320, 45 %) → ER30 >= 0.5 −717 (582, 43 %)
+    M15 −3908 (4019, 47 %)   → ER30 >= 0.5 −11 (217, 48 %)
+    M30 −1813 (2028, 47 %)   → ER30 >= 0.4 +173 (296, 58 %)
+    H1  −808 (1003, 48 %)    → ER30 >= 0.4 +70 (136, 56 %)
+    H4  −181 (295, 55 %)     → ER14 >= 0.3 +247 (177, 60 %); long run +8209 → +697 … +4837
+    D1  −241 (40, 57 %)      → ER30 >= 0.5 +1 (3 trades)
+  The filter does not raise the win rate (42–60 % against 86 % needed); losses shrink only
+  because trades disappear (≈ −1.2 USD per trade on M5 either way). The direction check
+  changes nothing (the vote already agrees with a clean trend). Intrabar 6–33 % winners.
+Follow-up 2 (user): the ER gate on the trend-riding profiles touch / zigzag_logit (flat
+  entries need ER(P) >= thr; exits unchanged; t139.py). Net USD incl. swap (trades):
+                 base touch / zz_logit   ER14>=0.3        ER14>=0.4        ER30>=0.4        ER30>=0.5
+  M1 1 y         +629 / +795             +607 / +1175     −125 / +320      +788 / +530      +292 / −749
+  M5 1 y         +714 / +952             +494 / +397      +674 / +524      −532 / −504      +243 / +330
+  M15 1 y        −192 / +268             −44 / +371       −96 / −289       +96 / +158       +588 / +624
+  M30 1 y        −609 / −650             +1040 / +503     +831 / +920      +748 / +832      +732 / +772
+  H1 1 y         +79 / +61               −543 / −543      +650 / +645      +186 / +186      −26 / −26
+  M15 2018–26    −5135 / −5054           −5223 / −5245    −5154 / −4831    −5758 / −5576    −4369 / −4547
+  M30 2018–26    −5119 / −4637           −4895 / −6333    −5265 / −5271    +141 / −5362     −5269 / −5214
+  H1 2011–26     −9290 / −9290           −9218 / −8456    −9338 / −9338    −4550 / −4148    +2807 / +3272
+  No gate wins consistently: neighbouring thresholds swing by ±1000 USD because the gate
+  mainly changes WHICH trade gets stuck (path dependence); the long samples stay dominated
+  by one stuck trade (−2300 … −5400) except H1 ER30 >= 0.5 (+2807 / +3272) and M30 touch
+  ER30 >= 0.4 (+141), whose neighbours lose. On M1 / M5 the gate mostly lowers profit.
+  Verdict: ER as an entry gate is not a reliable clean-trend filter for these profiles;
+  the stuck trade is decided after entry, not by the entry's trend quality. Not built.
+
+TASK V1-T120:  [REPLAY 2026-12-11; nothing built]  Split the guard window: gestation + a never-expiring BOTTOM watch
+
+Idea (user): the guard window does two jobs: (1) gestation, holding still while the candle
+  vote jumps after entry; (2) closing losers. Split (2) into its own BOTTOM window that
+  never expires and watches until the trade closes; trigger: loss >= k × ATR.
+Test (t140.py): touch / zigzag_logit unchanged for the first 20 candles (their own window
+  = gestation); from candle 21 a persistent watch closes the trade at any closed bar with
+  open loss >= k × entry ATR (pips). k 0.1 / 0.5 / 1 / 2 / 3 / 5 / 10. Swap per trade.
+Net USD incl. swap (trades), touch / zigzag_logit; [later years: M15 / M30 2023–26, H1 2019–26]:
+                 no watch               k 0.1               k 1                 k 3                 k 10
+  M1 1 y         +629 / +795            −16100 / −16281     −15664 / −15670     −13134 / −13375     −6512 / −5983 (≈ 7000)
+  M5 1 y         +714 / +952            −4707 / −4704       −4578 / −4550       −4362 / −4418       −2837 / −2467
+  M15 1 y        −192 / +268            −1162 / −1075       −1087 / −1143       −1040 / −1331       −948 / −984
+  M30 1 y        −609 / −650            −859 / −883         −839 / −833         −219 / −316         +321 / +84
+  H1 1 y         +79 / +61              −525 / −507         −392 / −362         −335 / −245         −435 / +12
+  M15 2018–26    −5135 / −5054          −5651 / −5919       −5355 / −5795       −5819 / −6428       −2493 [−667] / −1877 [+39]
+  M30 2018–26    −5119 / −4637          −3894 / −4074       −3188 / −3343       −2299 / −2146       +970 [+829] / −163 [+482]
+  H1 2011–26     −9290 / −9290          −5805 / −5301       −6021 / −5280       −5083 / −4488       −1637 [−805] / −940 [−1348]
+Findings:
+  - The watch removes the stuck trades (worst trade −223 … −455 instead of −2861 … −5402)
+    and cuts the long-sample losses, most at k 10 (H1 −9290 → −940 … −1637).
+  - But after the 20-candle gestation the open loss of most trades already exceeds a small
+    k: k 0.1 … 2 cut 30–50 % of all trades (M1 ≈ 6000 cuts) and trade counts rise 10–30 ×;
+    each new trade loses about the cost. Deeper is better throughout; only M30 k 10 is
+    positive in both samples (+321 / +970), neighbours lose.
+  - Same wall as V1-T118 / T119: on M1–H1 the released time is filled with trades that
+    have no edge, so a loss close only pays when it is very rare and very deep.
+Verdict: the split itself is sound (gestation + persistent bottom watch); as a k × ATR loss
+  close it does not pay on M1–M15 / H1. Candidate only at a deep, rare level (k ≈ 10 on
+  M30, ≈ 1 D1 ATR elsewhere) as a disaster brake. Not built.
+
+TASK V1-T121:  [REPLAY 2026-12-11; nothing built]  guard + cut after 4–5 bars in a loss on M15–H1 (TASKS.txt TASK 105)
+
+Rule (user): on the guard profile (no guard window) for M15..H1, cut any trade that stays in
+  a loss for 4–5 bars (M15 1–1.25 h, M30 2–2.5 h, H1 4–5 h). Tested N 3 / 4 / 5 / 6 as
+  E (in a loss at the close of bar N after entry, checked once) and R (in a loss on N
+  consecutive closed bars, any time). Harness t135.py / t141.py; swap per trade.
+Net USD incl. swap (trades); [later years: M15 / M30 2023–26, H1 2019–26]:
+                 guard            E4               E5               R4               R5
+  M15 1 y        +3 (117)         −2173 (1948)     −1852 (2077)     −2658 (2453)     −2248 (2332)
+  M30 1 y        −768 (20)        −645 (615)       −612 (1086)      −844 (1204)      −952 (1152)
+  H1 1 y         +79 (100)        −672 (620)       −390 (589)       −583 (608)       −349 (579)
+  M15 2018–26    −5147 (72)       −5737            −7566            −15779 [−8169]   −14676 [−7247]
+  M30 2018–26    −4621 (148)      −6028            −2113 [−1819]    −6351 [−2806]    −5976 [−2705]
+  H1 2011–26     −9290 (23)       −9714            −3683 [−769]     −5570 [−1794]    −4871 (R6) …
+  (N 3 / 6 no better: best long-sample cells M30 E5 −2113, H1 E5 −3683, both still losing.)
+Findings: same as V1-T118 (touch / zigzag_logit): R removes the stuck trades (worst trade
+  ≈ −150 … −280) but multiplies trades (M15 2018–26: 72 → 20000) that lose about the cost
+  each; E misses trades that pass bar N and sink later (stuck trades stay). No cell is
+  positive; the only gains over guard are on samples where guard itself holds a large
+  stuck trade (M30 / H1 long), and they remain losses.
+Verdict: a 4–5 bar loss cut on guard does not pay on M15–H1. Not built.
+
+TASK V1-T122:  [BUILT 2026-12-12]  RSI, Stochastic, OBV in IndData (TASKS.txt TASK 106)
+
+Built: csys/cindicators/rsi.py (rsi + applied_price), stochastic.py, obv.py; filled once per
+  bar by compute_indicators into IndData.rsi, IndData.stoch_k / stoch_d (new fields) and
+  IndData.obv (rsi / obv deques already existed but were never filled). Exported from
+  csys.cindicators. Pure Python, oldest → newest, NaN before the first full window.
+  - RSI: Wilder, period 21 on the weighted price (H + L + 2C) / 4 = MQ4 RefreshPhysicsData
+    iRSI(noOfCandles, PRICE_WEIGHTED). 0..100. (cBot used RSI(close, 14): pass rsi_price=
+    "close", rsi_period=14.)
+  - Stochastic: MT4 iStochastic 5 / 3 / 3, STO_LOWHIGH, MODE_SMA; slowing = Σ(C − LL) /
+    Σ(HH − LL) over 3 bars as in MT4; flat range → 50. MQ4 never called it; defaults MT4 /
+    cTrader.
+  - OBV: iOBV(PRICE_CLOSE) with the bar's tick volume; starts at 0 on the first bar of the
+    2000-bar window, so only its changes / slope are meaningful, never its level.
+  Parameters: compute_indicators(rsi_period=21, rsi_price="weighted", stoch=(5, 3, 3)).
+  All unitless or in ticks, so the pips rule does not apply.
+Verified: identical to pandas reference implementations on 3000 M1 bars (RSI / %K / OBV diff 0,
+  %D 3e-13); cost +1.3 ms per bar on 2000 bars (compute_indicators 6.1 → 7.4 ms); smoke test
+  prints cSanOpenAPI 2000 [4] 2 candle; replay of 4_M1_2026-10-05_2026-10-21.csv unchanged
+  (candle 1406 / −1145.36, swing 28 / +46.49). No signal, sensor or log reads them yet.
+
 ================================================================================
 10. TASK STATUS BOARD (update as work lands)
 ================================================================================
+  V1-T122  B       DONE        RSI / Stochastic / OBV filled in IndData (TASK 106); not read by any signal yet
+  V1-T121  R       DONE        guard + cut after 4–5 bars in a loss, M15–H1 (TASK 105): loses in every cell
+  V1-T120  R       DONE        Gestation + never-expiring BOTTOM watch (loss >= k × ATR, k 0.1–10): removes stuck
+                               trades but loses on M1–H1 except M30 k 10; deep and rare only
+  V1-T119  R       DONE        CR with fixed TP +0.30 / SL −1.00 USD (TASK 104): loses on every TF (M1 −46682);
+                               SL is 0.17 p from entry; needs > 77 % winners, entry has 35–58 %; ER filter
+                               (bracket and touch / zigzag_logit gate) not reliable
+  V1-T118  R       DONE        Bottom stuck-trade window N by TF (TASK 103): time-only cut loses on M1–H1 at every
+                               N (M1 N16 −4663 vs +629); 5–20 × trades, each loses the cost; depth + time release
+                               (c × D1 ATR, h hours) also loses on M1 / M5; best rule there is none
+  V1-T117  A       DONE        Profiles by timeframe (TASK 102) + noisy-frame analysis: long-held trades fill
+                               70–93 % of the year, costs 30–40 % of gross on M1 / M5; levers listed, not built
   V1-T116  R       DONE        Profile comparison M1–D1, latest year vs zz4 optimum: zigzag_logit best M1 / M5,
                                split profiles H4 / D1 only (weak this year), 1–5 % of optimum below H4
   V1-T115  R+B     DONE        CR1 entry + ATR split vs zigzag_split (TASK 101): zigzag_split best on H4 (+15136,

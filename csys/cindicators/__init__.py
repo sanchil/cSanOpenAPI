@@ -16,6 +16,9 @@ Modules
 * :mod:`atr`     — Average True Range (Wilder)
 * :mod:`adx`     — ADX, DI+, DI-
 * :mod:`stddev`  — rolling StdDev (prices or MA series)
+* :mod:`rsi`     — RSI (Wilder) + MT4 applied prices
+* :mod:`stochastic` — Stochastic %K / %D
+* :mod:`obv`     — On-Balance Volume (tick volume)
 * :mod:`snapshot`— once-per-cycle fill of IndData
 """
 
@@ -33,6 +36,9 @@ from .ma import (
     weighted_moving_average,
     wma,
 )
+from .obv import obv, on_balance_volume
+from .rsi import applied_price, relative_strength_index, rsi
+from .stochastic import stochastic, stochastic_oscillator
 from .snapshot import (
     DEFAULT_ADX_PERIOD,
     DEFAULT_ATR_PERIOD,
@@ -71,6 +77,14 @@ __all__ = [
     "rolling_std",
     "stddev_of_ma",
     "avg_std",
+    # RSI / Stochastic / OBV (TASK 106)
+    "rsi",
+    "relative_strength_index",
+    "applied_price",
+    "stochastic",
+    "stochastic_oscillator",
+    "obv",
+    "on_balance_volume",
     # Snapshot / IndData
     "compute_indicators",
     "compute_ma_series",

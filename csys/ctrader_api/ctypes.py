@@ -474,7 +474,9 @@ class IndData:
         self.std_open = deque(maxlen=capacity)
         self.mfi = deque(maxlen=capacity)
         self.obv = deque(maxlen=capacity)
-        self.rsi = deque(maxlen=capacity)
+        self.rsi = deque(maxlen=capacity)          # TASK 106: Wilder RSI 0..100 (21, weighted price)
+        self.stoch_k = deque(maxlen=capacity)      # TASK 106: Stochastic %K 0..100 (5 / 3 / 3)
+        self.stoch_d = deque(maxlen=capacity)      # TASK 106: Stochastic %D 0..100
         self.atr = deque(maxlen=capacity)
         self.adx = deque(maxlen=capacity)
         self.adx_plus = deque(maxlen=capacity)
@@ -632,6 +634,8 @@ class IndData:
             "mfi",
             "obv",
             "rsi",
+            "stoch_k",
+            "stoch_d",
             "atr",
             "adx",
             "adx_plus",
@@ -679,6 +683,8 @@ class IndData:
             "mfi",
             "obv",
             "rsi",
+            "stoch_k",
+            "stoch_d",
             "atr",
             "adx",
             "adx_plus",

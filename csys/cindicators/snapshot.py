@@ -13,6 +13,9 @@ from typing import TYPE_CHECKING, Optional, Sequence
 from .adx import adx
 from .atr import atr
 from .ma import ma
+from .obv import obv
+from .rsi import applied_price, rsi
+from .stochastic import stochastic
 from .stddev import avg_std, stddev, stddev_of_ma
 from ._utils import DEFAULT_SERIES_CAPACITY, write_series
 
@@ -32,6 +35,11 @@ DEFAULT_ATR_METHOD = "sma"
 DEFAULT_ADX_PERIOD = 21
 DEFAULT_STD_PERIOD = 21
 DEFAULT_STD_MA_METHOD = "ema"
+# TASK 106: RSI as MQ4 iRSI(noOfCandles = 21, PRICE_WEIGHTED); Stochastic MT4
+# defaults 5 / 3 / 3 (SMA, low/high); OBV on close with tick volume.
+DEFAULT_RSI_PERIOD = 21
+DEFAULT_RSI_PRICE = "weighted"
+DEFAULT_STOCH = (5, 3, 3)
 
 
 def compute_indicators(
@@ -45,6 +53,9 @@ def compute_indicators(
     std_period: int = DEFAULT_STD_PERIOD,
     std_ma_method: str = DEFAULT_STD_MA_METHOD,
     std_ddof: int = 0,
+    rsi_period: int = DEFAULT_RSI_PERIOD,
+    rsi_price: str = DEFAULT_RSI_PRICE,
+    stoch: tuple = DEFAULT_STOCH,
 ) -> "IndData":
     """
     Recompute all indicator series on `ind` from its OHLCV snapshot.
@@ -66,6 +77,10 @@ def compute_indicators(
         MA the StdDev deviations are measured from ('ema' = MQL4 MODE_EMA).
     std_ddof :
         0 = population std (Bollinger-style), 1 = sample std.
+    rsi_period / rsi_price :
+        RSI lookback and applied price (close | weighted | typical | median).
+    stoch :
+        Stochastic (k_period, d_period, slowing).
 
     Returns
     -------
@@ -123,6 +138,16 @@ def compute_indicators(
 
     # avg_std: mean of close/open stddev series
     write_series(ind.avg_std, avg_std(std_c, std_o, size=out_size))
+
+    # --- TASK 106: RSI / Stochastic / OBV ---
+    write_series(
+        ind.rsi,
+        rsi(applied_price(closes, highs, lows, opens, rsi_price), period=rsi_period, size=out_size),
+    )
+    k_s, d_s = stochastic(highs, lows, closes, *stoch, size=out_size)
+    write_series(ind.stoch_k, k_s)
+    write_series(ind.stoch_d, d_s)
+    write_series(ind.obv, obv(closes, list(ind.tick_volume), size=out_size))
 
     return ind
 
