@@ -801,6 +801,17 @@ Out of scope (unless a task explicitly reopens them):
   V1-T120 DONE       Persistent BOTTOM watch after a 20-candle gestation, k × ATR sweep on touch / zigzag_logit (2026-12-11)
   V1-T121 DONE       TASK 105: guard + 3–6 bar loss cut on M15–H1 loses (2026-12-11)
   V1-T122 DONE       TASK 106: RSI (21, weighted), Stochastic 5/3/3, OBV (tick volume) in IndData (2026-12-12)
+  V1-T123 DONE       TASK 107: review of four trade points for M1–H1 (2026-12-12)
+  V1-T124 DONE       TASK 108: market breathing and indicators, winners vs stuck vs zz4 turns (2026-12-12)
+  V1-T125 DONE       TASK 109: breath / RSI / %K swing lengths and turn ratios M1–D1, reference docs/breath_readings.csv (2026-12-12)
+  V1-T126 DONE       TASK 110: breath rate → length estimate, scatter-plot trend, reverse; replay M1–D1 (2026-12-12)
+  V1-T127 DONE       TASK 111: touch with a breath-timed bottom exit, M1–H1 replay (2026-12-12)
+  V1-T128 DONE       TASK 112: breath / zz4 leg lengths vs SD(CP) / SD(OP) slopes and SD of SD, M1–D1 (2026-12-12)
+  V1-T129 DONE       TASK 113: RSI, ATR, Stochastic through breath swings and zz4 legs, M1–D1 (2026-12-12)
+  V1-T130 DONE       TASK 114: heuristic for the candles a breath lasts, tested M1–D1 (2026-12-12)
+  V1-T131 DONE       TASK 115: price turns vs SD breath ends (offsets) and a causal turn-probability heuristic, M1–D1 (2026-12-12)
+  V1-T132 DONE       TASK 116: Bayesian trend continuation / turn from SD, RSI, ATR, %K, M1–D1 (2026-12-12)
+  V1-T133 DONE       TurnZoneSig built (not wired) + candle vote / turn zone replay M1–H1 (2026-12-13)
   V1-T77..T83 PLANNED  architecture refactor roadmap (TASK 68): BarContext + metrics consolidation, incremental indicators, shared engine + Broker, StateStore keyed by position_id, Signal contract + SignalSet, profiles as data, legacy quarantine; review docs/task68_architecture_review.md (2026-12-08)
   V1-T76 PLANNED     sensor parameters per timeframe (TASK 65 / 66): tunable list + armed-flip experiments E1–E4 (docs/algo.txt §14.10–14.11); notes only, no code (2026-12-07)
   V1-T75 BUILT       logit pass in the touch window (TASK 63 + w follow-up): LogitSensor OR-ed with touch, w = min(1, 30 / TF minutes) (logit_w_for_tf); opt-in profile s10_touch_logit (2026-12-07)
@@ -6270,9 +6281,663 @@ Verified: identical to pandas reference implementations on 3000 M1 bars (RSI / %
   prints cSanOpenAPI 2000 [4] 2 candle; replay of 4_M1_2026-10-05_2026-10-21.csv unchanged
   (candle 1406 / −1145.36, swing 28 / +46.49). No signal, sensor or log reads them yet.
 
+TASK V1-T123:  [AGREED 2026-12-12; recorded in CLAUDE.md Direction of effort; nothing built]  Trade points for M1–H1 (TASKS.txt TASK 107)
+
+Scope (user): M1..H1; profiles guard, touch, touch_logit, zigzag_logit. Review four points
+  against the replay record, correct where needed, then internalize. Evidence: V1-T111,
+  T116–T121, ml_exit_feasibility.md.
+P1 "More trades = more profit, trade more and frequently."  PARTLY TRUE, needs a condition.
+  profit ≈ trades × (gross edge per trade − cost). The count multiplies the edge, it does not
+  create it. Cost 1.41 p = 83 % of the M1 ATR, 33 % on M5. Every rule that only added trades
+  lost on M1–H1: split at 1 ATR on M1 21866 trades −19538 (T116); time cut M1 N16 −4663 vs
+  +629 (T118); bottom watch k 0.1 ≈ +6000 trades −16100 (T120); guard 4-bar cut M15 117 →
+  2453 trades, +3 → −2658 (T121). zz4 earns from more swings because each has a known
+  edge (≈ 10.6 USD a leg on M1). Corrected: "more trades pay only at the same edge per
+  trade; win more trades by freeing the time stuck trades hold (70–93 % of the year, T117)
+  or by a better entry, not by more exits."
+P2 "Noisy timeframes can do without a BOTTOM guard window, with minimal manual checks."
+  TRUE for M1 / M5, conditional for M15–H1.
+  Latest year guard vs touch: M1 +893 / +826, M5 +657 / +870, M15 +161 / −47, M30 −399 / −256,
+  H1 +295 / +295; long samples guard ≈ touch (M15 −2807 / −2795, M30 −2309 / −2265, H1 −5306
+  both). The touch window neither earns nor protects: it PASSES the stuck trades (T111). M1 /
+  M5 long trades end positive (+53 … +259, T117). On M15–H1 one stuck trade per sample
+  (−2861 … −5402, a SELL into a USDJPY up-trend that passed touch but never armed retention)
+  erases years, and the manual check is then the only guard. Corrected: "no automatic bottom
+  close on M1–H1; the manual check must be explicit: an alert, not a close."
+  Suggestion: a log / notify-only stuck-trade alert (e.g. open loss >= 1 D1 ATR held > a
+  session, or side against the D1 trend), no order; keeps the no-SL policy.
+P3 "Oracle and zigzag metrics as reference values."  AGREE, with two notes.
+  zz4 (T104, docs/oracle_readings.csv) is a hindsight ceiling: bots reach 1–5 % on M1–H1.
+  Use it for efficiency = net / zz4 and as labels (winner vs stuck, TASK 108), never as a
+  target. Suggestion: add an entry-conditioned reference: for each trade the bot took, the
+  best exit after costs (MFE before the next opposite vote). It separates entry quality
+  (bot entries vs zz4 turns) from exit quality (realised vs MFE).
+P4 "A guard window that hunts down stuck trades with a high degree of probability."
+  AGREE as the goal; not reached by anything tried so far.
+  Stuck trades are rare (≈ 1 per sample on M15–H1; 15–37 trades > 2 days a year on M1 / M5,
+  most of which recover), so the base rate is low and a cut must be very precise: every
+  false flag converts a recovering trade into a loss plus a new no-edge trade (T118–T121).
+  Loss depth / time / k × ATR do not separate them (only very deep, rare cuts approach
+  break-even: M30 k 10, ≈ 1 D1 ATR); the ML check put M1 at chance. Known shape of every
+  stuck trade: SELL into the long USDJPY trend, passed touch, never armed (T111).
+  Corrected: "a stuck-trade hunter must be judged as a classifier first (precision / recall
+  on labelled long samples, stuck = still open or MAE >= 1 D1 ATR), and close only where its
+  precision clears the break-even; until then it alerts." Features to try: TASK 108
+  (breathing SD / variance of CP OP, OBV, RSI, Stochastic, ATR, ADX ± at and after entry),
+  side vs the D1 / H4 trend, swap side.
+User decision (2026-12-12): corrected wording of P1–P4 agreed; recorded in CLAUDE.md
+  "Direction of effort". The stuck-trade alert (P2) is parked for a later review; the
+  entry-conditioned reference (P3) is a proposal, not built.
+P5 (added by the user, 2026-12-12): "If you trade at optimal levels and points you reduce the
+  chances of a stuck trade. A stuck trade still needs a guard, manual or automated; for now
+  manual."
+  Evidence (scratchpad t163.py): 2898 touch + guard trades on M1–H1 (latest year) and M15 / M30
+  2018–26, H1 2011–26; entry position in its hindsight zz4 leg (0 = at the turn) and its side
+  vs that leg. Overall stuck share 9.4 %.
+                    with the leg: n  stuck  mean net    against the leg: n  stuck  mean net
+    0.00–0.10            85    3.5 %   +6.8              317   33.8 %   −48.3
+    0.10–0.25           245    3.3 %   +1.9              147   32.0 %   −30.4
+    0.25–0.50           517    2.9 %   +3.6              118   20.3 %   −51.1
+    0.50–0.75           550    2.9 %   +3.9               91   13.2 %    −0.1
+    0.75–0.90           410    2.2 %   +4.8               35   14.3 %    +4.2
+    0.90–1.00           373    6.4 %   +3.2               10   30.0 %    −2.7
+  - Agreed in substance, but "optimal" is about the side more than the point: with the leg a
+    trade is stuck 2–6 % of the time wherever it enters; against it 13–34 %. Entries early with
+    the new leg were stuck 0–12 % on most samples (vs 5–41 % for the rest).
+  - The worst place is just after a turn on the old side: 464 entries (16 %) in the first
+    quarter of a leg against it, 33 % stuck, mean −40 USD. These are the momentum entries
+    (V1-T124: the candle vote follows the move that has just ended). Entering near a turn
+    lowers the stuck odds only if the side is the new leg's; near a turn the side is least
+    certain.
+  - "Optimal" is hindsight (zz4 legs are known after 4 ATR); a live bot needs causal proxies
+    (TurnZoneSig V1-T133, the zigzag side, the D1 / H4 trend) and is judged by its stuck share.
+  Suggested wording: "Trading at better points, above all on the side of the new leg soon
+  after a turn, lowers the chance of a stuck trade (with the leg 2–6 % stuck, against it
+  13–34 %; worst is the old side just after a turn, 33 %). It lowers the risk, it does not
+  remove it: a stuck trade still needs a guard, manual for now (P2)."
+  User decision (2026-12-12): P5 wording agreed; recorded in CLAUDE.md "Direction of effort"
+  (point 5) and memory.
+
+TASK V1-T124:  [ANALYSIS 2026-12-12; replay only, nothing built]  Market breathing and indicators at entry and after: winners vs stuck vs oracle turns (TASKS.txt TASK 108)
+
+Question (user): at each point where a trade was picked up, and at the oracle's inflection
+  points, how was the market breathing (SD / variance of CP and OP) and what did OBV, RSI,
+  ATR, Stochastic, ADX ± say; how did these progress after entry for winners and stuck trades?
+Data: real guard trades (harness scratchpad t142.py; touch gives the same trades on these
+  samples), M1 / M5 / M15 / M30 / H1 latest year (2025-12-03 → 2026-12-04) + M15 / M30
+  2018–26, H1 2011–26. Groups: W closed winner <= 2 days (838), L closed loser <= 2 days (265),
+  S stuck = held > 2 days or still open (128; user, 2026-12-12: a long turnaround is not a
+  winner even if it ends positive; S+ 91 ended positive, S− 37 did not), O = zz4 pivots
+  (hindsight inflections, BUY at troughs; 16906). Indicators as built in V1-T122 (RSI 21
+  weighted, Stochastic 5/3/3, OBV tick volume) + ATR 21, ADX / DI 21, StdDev 21 (EMA) of close
+  (CP) and open (OP). Read on the last closed bar before the fill, then h bars later.
+  Directional ones in the trade's favour: RSI / %K as 100 − x for SELL, DI = DI_with − DI_against,
+  OBV = 10-bar change / (10 × mean tick volume). Breath = 5-bar change of SD(CP).
+Pooled medians, h = bars after entry  (W / S / O):
+              h0                   h3                   h5                   h10                  h20
+  SD(CP)/ATR  1.22 / 1.16 / 1.39   1.31 / 1.07 / 1.32   1.29 / 1.04 / 1.24   1.24 / 1.03 / 1.18   1.09 / 1.22 / 1.31
+  CP/OP       1.02 / 1.00 / 1.08   1.00 / 0.98 / 0.99   0.99 / 0.99 / 0.98   0.99 / 1.00 / 0.99   0.99 / 0.98 / 0.98
+  breath      −1 % / −7 % / +20 %  +4 / −5 / +13 %      +1 / −8 / −3 %       −7 / −5 / −6 %       −9 / +5 / −1 %
+  ADX         23.5 / 22.4 / 20.7   23.9 / 22.3 / 21.2   23.8 / 21.8 / 20.8   24.2 / 20.6 / 19.6   22.8 / 18.7 / 18.3
+  DI          +12.2 / +10.5 / −15.4  +12.1 / +6.7 / −8.0   +11.0 / +3.8 / −4.9   +9.1 / +0.2 / −0.3   +5.8 / −4.0 / +3.0
+  RSI         63.3 / 62.1 / 33.8   63.6 / 57.1 / 42.4   62.4 / 53.9 / 45.6   60.5 / 49.9 / 50.1   57.3 / 45.0 / 53.2
+  %K          73.3 / 70.8 / 15.9   74.8 / 45.9 / 57.4   62.9 / 27.3 / 76.6   54.4 / 34.6 / 67.8   52.2 / 37.8 / 57.5
+  OBV         +.23 / +.23 / −.35   +.19 / +.05 / −.11   +.17 / −.02 / −.02   +.03 / −.28 / +.36   +.01 / −.13 / +.09
+  (S− alone is the same as S, a little stronger: breath −12 % at entry, −15 % at h3; SD/ATR 0.97 at h5.)
+Findings:
+  1. Bot entries are momentum entries; the oracle's turns are exhaustion points. At entry every
+     group of bot trades already has RSI ≈ 62–64, %K ≈ 71–73, DI +10…+12 and OBV +0.23 in its
+     favour; at the zz4 turns all of them point against the new side (RSI 34, %K 16, DI −15,
+     OBV −0.35) and cross over 5–10 bars later. The bot enters after the turn, late.
+  2. Breathing: at the oracle's turns SD(CP) is expanding (+20 % over 5 bars, SD/ATR 1.39,
+     CP/OP 1.08: closes spread more than opens = a climax, as V1-T89) and contracts after.
+     Bot entries come when SD is flat or falling (winners −1 %, stuck −7 %, S− −12 %).
+     After entry winners' SD expands (SD/ATR 1.22 → 1.31 at h3: the move continues);
+     stuck trades' SD contracts (1.16 → 1.04 at h5: the move dies, the market exhales).
+  3. At entry winners and stuck trades are alike: AUC S vs W 0.45–0.49 for every indicator
+     (0.5 = no separation); S− vs S+ also 0.38–0.49. Nothing seen at entry predicts a stuck
+     trade (matches ml_exit_feasibility.md, V1-T123 P4).
+  4. After entry they part within 2–5 bars: stuck trades lose the momentum (%K 71 → 46 at h3,
+     27 at h5; RSI 62 → 54; DI 10.5 → 3.8), cross against the trade by h10 (DI ≈ 0, RSI 50,
+     OBV −0.28) and stay against (h20–40: DI −4…−5, RSI 45, ADX falls to 17–19). Winners keep
+     it for 5–10 bars (DI +11, RSI 62, %K 63 at h5). Best single separation at h5: %K AUC
+     0.22, RSI 0.25, DI 0.29 (i.e. 0.71–0.78 read the other way).
+  5. As a stuck-trade flag (V1-T123 P4: judged as a classifier) it is not precise enough:
+     base rate 128 / 1231 = 10 %; at h5 RSI < 50 and DI < 0 flags 90 trades, 33 stuck
+     (precision 0.37, recall 0.26); %K < 30 at h5: precision 0.28, recall 0.55; at h10
+     RSI < 50: 0.34 / 0.49. A 3–4 × lift, but about two of three flagged trades still
+     recover within two days, the same wall as V1-T118..T121.
+Leads (not built): (a) the entry is late against the oracle: an exhaustion entry (RSI / %K
+  against + SD expanding, CP/OP > 1) is the opposite of today's momentum entry, worth a
+  replay as an entry signal; (b) post-entry momentum loss (%K, RSI, DI over 3–5 bars) plus
+  an SD contraction is the best stuck-trade evidence so far, for an alert (parked, V1-T123)
+  or as one input to a classifier, not as a close on its own.
+Follow-up 1 (user: Stochastic and SD(CP) 5-bar change look promising), scratchpad t144.py and
+  the t142 trades:
+  - As a stuck flag the SD change adds nothing to %K: at h5 %K < 30 precision 0.28 / recall
+    0.55; with breath < −10 % 0.27 / 0.27; %K < 20 and breath < −10 % 0.27 / 0.16. Flagged
+    winners outnumber flagged stuck trades about 2 : 1 in every rule.
+  - As an exhaustion entry (BUY at %K <= 20 with SD(CP) expanding, SELL mirrored; optional
+    %K / %D cross; fill next open; move after h bars minus 1.41 p): it finds the turns, 2–3 ×
+    more often than chance (within ±3 bars of a matching zz4 pivot: 0.22–0.27 vs 0.09–0.12
+    for all bars, 0.06–0.09 for momentum bars), but the move after it is still ≈ zero
+    gross: net ≈ −cost on M1 (−1.3 p at h20), M5 (−0.5 … −0.9), M15 (−0.6 … −3.1), M30
+    (−0.6 … −4.9), M15 2018–26 (−1.6 … −1.9), H1 2011–26 (−3.6 … −4.3). Only H1 latest year
+    is positive (+2.0 … +6.7 p at h20, n 125–775), not confirmed by H1 2011–26. About three of
+    four exhaustion bars are not turns: the trend carries on. Momentum bars (today's kind
+    of entry) are ≈ −cost too.
+  Verdict: Stochastic + SD expansion locate turns better than chance but carry no direction
+  edge after costs on M1–H1; neither an entry nor a precise stuck flag on its own. Not built.
+Follow-up 2 (user: a losing trade with a long turnaround is not a winner even if it recovers;
+  cut it and trade the current trend), scratchpad t143.py: overlay on the real guard / touch;
+  at a bar close, held >= T hours (4 / 8 / 24 / 48) and open P/L < 0 → CLOSE at the next open,
+  then on the next bar, if flat: none (back to the candle vote, as V1-T118), opp (open the side
+  price moved during the losing trade), ema (open the side of the IMA240 slope over 20 bars).
+  The forced trade is adopted by Strategy_1 (fresh state, same exits) and may be cut again.
+  Net USD incl. swap, guard (best T per mode; touch alike):
+                 no cut     cut + vote        cut + opposite    cut + IMA240
+  M1  1 y        +702       −1639 (48 h)      −1622 (48 h)      −1712 (48 h)
+  M5  1 y        +407       −828 (48 h)       −778 (48 h)       −836 (48 h)
+  M15 1 y        +3         −753 (48 h)       −588 (48 h)       −493 (24 h)
+  M30 1 y        −768       −609 (4 h)        −160 (8 h)        −454 (48 h)
+  H1  1 y        +79        −337 (24 h)       −91 (8 h)         −434 (24 h)
+  M15 2018–26    −5147      −1423 (24 h)      −1962 (24 h)      −1673 (24 h)
+  M30 2018–26    −4621      −1913 (24 h)      −2451 (24 h)      −1851 (24 h) [2023–26 +290]
+  H1  2011–26    −9290      −3607 (48 h)      −4199 (48 h)      −3403 (48 h)
+  - Holding stays best wherever guard is positive (M1, M5, M15, H1 latest year); the M1 guard's
+    worst trade in the year is only −41 USD (its long trades recovered), while every cut
+    variant's worst is −182 … −386: the forced trend trades go wrong too.
+  - Trading the trend after the cut adds no edge: the opposite side beats a plain cut on M1 /
+    M5 / M30 / H1 1 y but loses to it on all three long samples; IMA240 is mixed. A move that
+    has run 4–48 h against the trade does not reliably carry on once we cut.
+  - The cuts beat guard only on the long samples, where guard holds one huge stuck trade, and
+    stay at −1400 … −3600; later years negative except M30 IMA240 24 h (+290). Trade counts
+    rise 3–50 × (M1 469 → 1600–5300, M15 2018–26 72 → 5800–15000), each new trade losing
+    about the cost: the wall of V1-T118..T121.
+  Verdict: cutting long-turnaround losers and following the trend does not pay on M1–H1.
+  Not built.
+Follow-up 3 (user: try "%K < 30 and SD(CP) shrinking > 10 %" as an exit on M15–H1),
+  scratchpad t146.py: flag on the closed bar = %K in the trade's direction < 30 and SD(CP)
+  5-bar change < −10 %; E5 close if flagged at bar 5 after entry (E5L same + open P/L < 0:
+  identical, a flagged trade at bar 5 is always in a loss); W10L any bar 3–10 in a loss;
+  AL any bar in a loss. Then the candle vote as usual. Net USD incl. swap (trades):
+                   guard          E5             W10L           AL            | touch    E5
+  M15 1 y          +3 (117)       +2 (131)       −268 (232)     −1898 (1726)  | −192     +387 (247)
+  M30 1 y          −768 (20)      +290 (159)     −436 (122)     −1160 (870)   | −609     +384 (191)
+  H1  1 y          +79 (100)      +83 (114)      −102 (124)     −1009 (436)   | +79      +83 (114)
+  M15 2018–26      −5147 (72)     −4240 (232)    −4421 (355)    −9968         | −5135    −4806
+  M30 2018–26      −4621 (148)    −4696 (215)    −4879 (228)    −3543         | −5119    −5009
+  H1  2011–26      −9290 (23)     −9351 (40)     −9472 (67)     −6821         | −9290    −9351
+  - E5 is the only variant that ever helps: few cuts (3–22 a sample) and on the latest year
+    M30 guard −768 → +290, M15 touch −192 → +387, M30 touch −609 → +384; M15 / H1 guard flat.
+  - The gains come from moving the timing so that a different trade gets stuck or none
+    (as the ER gate, V1-T119), not from catching the stuck trade: on the long samples the
+    stuck trade is still open under E5 (M15 −4800, M30 −5136, H1 −9366; it did not flag at
+    bar 5) and the closed trades change little (M15 +220 → +560, M30 +515 → +440, H1
+    +76 → +15). The wider checks (W10L, AL) cut many recovering trades and lose.
+  Verdict: not a stuck-trade guard; E5's latest-year gains are path-dependent and not
+  confirmed by the long samples. Not built.
+
+TASK V1-T125:  [ANALYSIS 2026-12-12; replay only, nothing built]  Breath length and where turns / trades fall in a breath (TASKS.txt TASK 109)
+
+Question (user): measure the length of the breaths (SD(CP) expansion = inhale, contraction =
+  exhale) against the optimum turns; where in an exhale / inhale do the turns and the bot's
+  entries / exits fall (position / length), the same for RSI and Stochastic; keep the ratios
+  per timeframe M1..D1 as reference values with P/L and trade counts; review the logic.
+Method (scratchpad t145lib.py, t145.py): swings of a series by a hysteresis zigzag (a swing
+  ends when the series reverses from its extreme by: SD(CP) 10 % relative, RSI 10 points,
+  %K 40 points). Ratio = bars from the swing's start to the point / the swing's length.
+  Optimum = zz4 pivots (BUY at troughs, exit at the next pivot). Bot = real guard trades
+  (V1-T124 runs + H4 2007–26 / D1 1989–2026), decision bar = the closed bar before the fill.
+  Samples M1–H1 latest year, M15 / M30 2018–26, H1 2011–26, H4 2007–26, D1 1989–2026.
+  Reference values: docs/breath_readings.csv (one row per sample: zz4 profit / legs, lengths,
+  ratios, guard trades / net excl. swap, entry lag).
+Results:
+  1. Lengths are nearly the same in bars on every timeframe: breath (SD swing) median 12–15
+     bars (M15 quartiles 7 / 11 / 16, 10–90 % 4–22), RSI swing 20–23, %K swing 10–12, zz4 leg
+     33–56 bars. A zz4 leg holds ≈ 3–4 breaths.
+  2. Optimum turns sit at the breath's climax: 56–66 % fall in an inhale, late in it (median
+     position 0.55–0.68; the last two deciles hold 29 % of them); 34–44 % fall in an exhale,
+     early in it (0.27–0.36; 34 % in its first decile, i.e. right after the SD peak). The turn
+     comes around the SD peak, not deep in an exhale. Exits are the next turns, so the same.
+  3. RSI turns on the same bar as price at 81–90 % of the turns (RSI is a function of the
+     close). %K had already turned 1–2 bars earlier at 80–93 % (position 0.12–0.25 into its
+     swing; it uses high / low): a small lead.
+  4. No Fibonacci clustering: the pooled position histogram is flat around 0.382 / 0.618
+     (inhale 0.3–0.4 bin 0.066, 0.6–0.7 bin 0.095, uniform = 0.10).
+  5. No persistence: the ratio at one turn does not predict the next (lag-1 correlation
+     −0.04 … +0.09 on every sample).
+  6. Bot entries / exits ignore the breath: about half in an inhale and half in an exhale, at
+     mid position (0.40–0.57). Against the zz4 legs the bot is not 4–5 bars late but most of
+     a leg late: median 40–68 bars after the matching turn = 0.63–0.87 of the leg (quartiles
+     ≈ 0.4 / 1.0), only 0–3 % within 5 bars, 13–25 % after the leg already ended; exits at
+     0.73–1.03 of the leg. The bot trades short swings inside the zz4 legs (median hold 4–12
+     bars), so part of this lag is a scale difference, not a delay.
+Review of the logic:
+  - Right: at the turns the market is still in the run's breathing (climax, SD expanding or
+    just past its peak); bot signals come later.
+  - Corrections: (a) the ratio needs the swing's end, so it is known only in hindsight; a live
+    version can use bars since the last SD pivot against a typical length (≈ 13 bars), but the
+    length varies 4–22 bars, so the estimate is rough; (b) "the previous ratio predicts the
+    next" does not hold (correlation ≈ 0); (c) no Fibonacci levels in the positions; (d) the
+    delay is not 4–5 bars but most of a zz4 leg (or the bot trades a smaller swing than zz4).
+  - What stands out as a reference: turns cluster at the SD climax (late inhale / first decile
+    of the exhale), and %K turns 1–2 bars before price. Buckets of "market sentiment" by ratio
+    would need these to vary between regimes and persist; they do not persist from turn to
+    turn on any timeframe.
+Follow-up 1 (user: can the length of a breath be estimated from volume, momentum etc.?),
+  scratchpad t147.py: at the bar where a breath is confirmed (SD reversed 10 %), predict the
+  bars it still has to run from: age since its true start, SD speed, SD level vs its 200-bar
+  median, RVOL5 (tick volume 5 / 50), |5-bar price change| / ATR, ADX, |RSI − 50|, |%K − 50|,
+  previous breath lengths. Walk-forward linear fit on log bars (70 / 30 %). M1 1 y,
+  M15 2018–26, H1 2011–26, H4 2007–26: 2478–29314 breaths each.
+  - Same on every timeframe: after confirmation a breath has median 8 bars left (quartiles
+    4 / 12; whole breath median 11).
+  - Exhale lasts longer when SD is high against its median (Spearman +0.36 … +0.43: a big
+    inhale needs a long exhale), the trend is strong (ADX +0.23 … +0.29, |RSI − 50| +0.22 …
+    +0.30) and the previous inhale was long (+0.18 … +0.25).
+  - Inhale lasts longer when it starts from a low SD (−0.22 … −0.29), SD rises fast (+0.20 …
+    +0.22) and price moves strongly (+0.17 … +0.22); a late-confirmed inhale has less left
+    (age −0.15 … −0.18).
+  - Tick volume says almost nothing (RVOL5 −0.02 … +0.08).
+  - As an estimate it is weak: R² 0.08–0.15; median error 3.1–4.0 bars against 4.0–5.0 for
+    "always the median"; within ±50 % of the true length 48–58 % against 46–56 %.
+  Answer: the metrics tell whether a breath will run longer or shorter than usual (SD level,
+  trend strength, momentum), not its length; about 1 bar better than a constant 8-bar guess.
+
+Follow-up 2 (user rule: hold BUY while the market inhales and close 10 % before the inhale
+  ends; hold SELL while it exhales and close 10 % before the exhale ends), scratchpad t148.py /
+  t149.py; breaths as above, trades at closes, cost 1.41 p.
+  - SD has no direction: price rose in 51–52 % of inhales on every timeframe. The rule as
+    stated loses even with hindsight breath boundaries (enter at the true start, exit at 90 %):
+    net −1.7 p / trade M1, −2.4 M5, −2.2 M15 2018–26, −2.6 H1 2011–26, −4.8 H4, −19.7 D1;
+    live (enter at confirmation, exit after 7 bars) gross ≈ 0, net ≈ −cost.
+  - The same windows with the side price actually took (hindsight) are the ceiling: net +2.7 p
+    (M1) … +31 p (H1) … +180 p (D1) a trade, 67–99 % winners. Breathing gives the timing; the
+    direction has to come from elsewhere.
+  - Live direction = the way price moved from the breath's start to its confirmation, exit
+    after 7 bars: gross −0.2 … +0.3 p on M1–H1 (net ≈ −cost), H4 +2.6 p gross / +1.2 net
+    (≈ +100 USD / yr, 50 % winners), D1 −10.7 gross. With the hindsight exit at 90 % it turns
+    positive from M15 up (M15 +0.8 p net, H1 +2.5, H4 +9.0, D1 +17.8): the exit timing is worth
+    a lot, but it needs the breath's end, which is not known live (follow-up 1: ±3–4 bars).
+  Verdict: inhale ≠ BUY, exhale ≠ SELL. Breath timing helps only with a direction from
+  elsewhere and an exit that knows the breath's end; live, neither is available yet. H4 the
+  only (small) live lead. Not built.
+Follow-up 3 (user: an inhale can mean BUY or SELL; trade in the direction of the trend),
+  scratchpad t150.py: at the bar an inhale is confirmed, open in the trend's direction (ima240 =
+  sign of the SMMA240 slope over 20 bars, ima60 = SMMA60 over 10, move100 = close change over
+  100 bars); exit after 7 bars, at the next exhale's confirmation (both live) or at 90 % of the
+  inhale (hindsight). Net pips a trade (USD / yr), best live cell per sample:
+    M1 1 y        gross −0.1 … 0.0 everywhere: net ≈ −1.4 (−13000 … −14800 / yr)
+    M5 1 y        ima240, exhale exit: gross +0.77, net −0.64 (−1242)
+    M15 2018–26   move100, exhale exit: gross +0.67, net −0.74 (−466)
+    M30 2018–26   move100, exhale exit: gross +1.06, net −0.35 (−111)
+    H1 2011–26    ima240, exhale exit: gross +1.89, net +0.48 (+79), 49 % winners
+    H4 2007–26    ima240, exhale exit: gross +3.81, net +2.40 (+98)
+    D1 1989–2026  ima60, exhale exit: net +7.23 (+56); ima240 7 bars −7.55
+  - The trend side adds a small gross edge that grows with the timeframe (M5 ≈ +0.4 … +0.8 p,
+    H1 up to +1.9, H4 +1 … +3.8); win rate stays 46–51 %. Holding to the exhale's
+    confirmation beats a fixed 7 bars in most cells; the hindsight 90 % exit adds little.
+  - Below H1 the edge stays under the 1.41 p cost; H1 / H4 / D1 are positive but small
+    (≤ +100 USD / yr against zigzag_split H4 ≈ +760 / yr, V1-T116) and depend on the trend
+    definition.
+  Verdict: inhale + trend side is sound in direction (gross > 0 from M5 up) but too weak to
+  pay the cost on M1–M30; a small lead on H1–D1 with the exhale-confirmation exit. Not built.
+
+Not built.
+
+TASK V1-T126:  [REPLAY 2026-12-12; nothing built]  Breath length from its rate, 10 % entry / exit, reverse, scatter-plot trend (TASKS.txt TASK 110)
+
+Rule (user): estimate a breath's length from its rate of inhalation / exhalation; enter at 10 %
+  of the estimated length, close 10 % before its end and take the reverse position; trade in
+  the trend's direction (scatter-plot slope of closes); no trade if the slope is flat (±0.04),
+  the market is sideways or ATR is low.
+Test (scratchpad t151.py): breaths = SD(CP) swings (10 %, V1-T125). Rate at confirmation =
+  (SD[d] / SD[start] − 1) / age. Length estimate = median length of training breaths of the
+  same kind in the same rate quintile (fit on the first 70 % of breaths, results on all and on
+  the last 30 %). Entry at max(confirmation, start + 0.1 × est.), exit at start + 0.9 × est.;
+  reverse leg (option): opposite side until the next breath's estimated end. Side = sign of the
+  MQ4 scatterPlot slope of closes (trendScatterPlotSIG: 21 or 121 bars, pips / bar, FLAT inside
+  ±0.04). No trade: |slope| < 0.04, ATR < 0.7 × its 500-bar median, Kaufman ER(21) < 0.15.
+  Inhale only or both phases. One trade at a time; cost 1.41 p.
+Results:
+  - The rate barely sets the length: Spearman(|rate|, length) −0.19 … −0.25 on every timeframe
+    (faster → shorter), almost all of it in exhales (est. 14–15 bars slow → 7–8 fast); inhales
+    9–11 bars whatever their rate. Test error 4 bars, the same as always guessing the median
+    (M15: 4 vs 5).
+  - Entry at 10 % is before the breath can be known: 10 % of 9–11 bars ≈ 1 bar, while a breath
+    is confirmed ≈ 3 bars in (V1-T125); the live entry is the confirmation bar.
+  - Net pips a trade, all / test 30 %, best of the 8 variants per sample:
+      M1 1 y        −1.32 / −1.16 (every variant ≈ −cost; −3800 … −16900 USD / yr)
+      M5 1 y        inhale slope121 −0.39 / −0.43 (−259 / yr)
+      M15 2018–26   inhale slope121 −0.85 / −0.78 (−212 / yr)
+      M30 2018–26   inhale slope121 −0.16 / +0.12 (−23 / yr)
+      H1 2011–26    both slope21 −0.14 / +1.67 (−24 / yr; test +294); slope121 −1.6 … −2.3
+      H4 2007–26    inhale slope21 +0.93 / +8.75 (+17 / yr; test +175); "both" variants lose
+      D1 1989–2026  inhale slope121 + reverse +13.1 / +32.8 (+81 / yr); others flip sign
+    between all and test.
+  - The reverse leg adds a counter-trend trade in the following breath and loses in most cells.
+Review of the logic:
+  - The rate tells only that a fast exhale ends sooner; it does not estimate an inhale's length,
+    and the estimate is no better than a constant (≈ 10 bars, follow-up 1 of V1-T125 agrees).
+  - 10 % entry cannot be live: the breath is known only at confirmation (≈ 25–30 % in).
+  - "Close and reverse" at the end of an inhale trades against the trend that the entry used.
+  - The ±0.04 pips / bar flat band (MQ4, M1) is tiny above M5 (ATR 15–100 p): it should scale
+    with the timeframe, e.g. a share of ATR per bar.
+Verdict: loses on M1–M15; around break-even on M30 / H1; H4 / D1 small and unstable (sign
+  changes between the whole sample and the last 30 %). Not built.
+Follow-up 1 (user: retry with the exit at 50 % of the estimated length), scratchpad t152.py
+  (same as t151.py, exit at start + 0.5 × est.): with est. ≈ 9–11 bars and the live entry at
+  confirmation (≈ 3 bars in) a trade lasts ≈ 2 bars; breaths confirmed after the 50 % point are
+  skipped. Net pips a trade, all / test 30 %, best variant (90 % exit in brackets):
+    M1 1 y        −1.34 / −1.41 everywhere, winners 20–24 % (−1.32 / −1.16)
+    M5 1 y        inhale slope21 + reverse −0.87 / −0.96 (−0.39 / −0.43): worse
+    M15 2018–26   inhale slope21 −0.95 / −1.00 (−0.85 / −0.78)
+    M30 2018–26   inhale slope121 −0.20 / +0.33, −26 USD / yr (−0.16 / +0.12)
+    H1 2011–26    inhale slope21 + reverse +0.28 / +1.54, +34 USD / yr; inhale slope21 −0.13 / +2.52
+                  (−0.14 / +1.67): first H1 variant positive over 2011–26, small
+    H4 2007–26    inhale slope21 +1.30 / +4.14, +21 USD / yr (+0.93 / +8.75)
+    D1 1989–2026  7 of 8 variants positive on all and 7 of 8 on the test 30 % (90 % exit: signs
+                  flipped); best inhale slope121 + reverse +13.1 / +29.8 p, +72 USD / yr;
+                  both slope21 +6.9 / +2.8 (445 trades)
+  The shorter exit changes little: M1–M15 still lose about the cost (gross ≈ 0), M30 / H1 /
+  H4 around break-even to slightly positive; D1 becomes consistent in sign but small (≤ +72
+  USD / yr on 10k units). Not built.
+Follow-up 2 (user: retry with the exit at 70 %), t152.py 0.7. Best variant, net pips all /
+  test 30 % (50 % | 90 % exit):
+    M1 1 y        −1.32 / −1.29, every variant ≈ −cost (−1.34 | −1.32)
+    M5 1 y        inhale slope121 −0.79 / −0.52 (−0.87 | −0.39)
+    M15 2018–26   inhale slope121 −0.75 / −0.73 (−0.95 | −0.85)
+    M30 2018–26   inhale slope121 −0.20 / +0.33 (−0.20 | −0.16)
+    H1 2011–26    both slope21 + reverse −0.20 / +0.07; no variant positive on all (+0.28 | −0.14)
+    H4 2007–26    inhale slope121 + reverse +1.13 / +5.21, +37 USD / yr; inhale slope21 +1.25 / +4.54
+                  (+1.30 | +0.93)
+    D1 1989–2026  inhale slope121 + reverse +12.2 / +25.4, +75 USD / yr; signs mixed again (5 of 8
+                  positive on all, 5 of 8 on test; 50 %: 7 / 7)
+  Exit at 50 / 70 / 90 % gives the same picture: M1–M15 lose about the cost, M30–H4 around
+  break-even, D1 small (+70 … +80 USD / yr best). The exit point is not the missing piece; the
+  entry has no edge after costs below H4. Not built.
+
+TASK V1-T127:  [REPLAY 2026-12-12; nothing built]  touch + breath exit on the bottom side at 90 % of the estimated breath (TASKS.txt TASK 111)
+
+Rule (user): touch profile for the entry and the upper-side exits; the bottom-side exit by the
+  breath, 10 % before its estimated end; M1..H1.
+Test (scratchpad t153.py): overlay on the real touch profile. Breath = SD(CP) swing (10 %,
+  V1-T125), known from its confirmation bar; length estimated from its rate (TASK 110 table,
+  fit on the first 70 % of breaths). At the closed bar where the breath reaches 90 % of its
+  estimated length: CLOSE if the open P/L < 0. EB = only the breath the trade was opened in
+  (one check); AB = every breath while the trade is open. Then the candle vote. Swap included.
+Net USD (trades):
+                   touch           EB              AB
+  M1  1 y          +629 (565)      −414 (508)      −19768 (21670)
+  M5  1 y          +714 (354)      +234 (692)      −5560 (5413)
+  M15 1 y          −192 (132)      −245 (463)      −2030 (1939)
+  M30 1 y          −609 (42)       +577 (338)      −617 (981)
+  H1  1 y          +79 (100)       −76 (83)        −597 (497)
+  M15 2018–26      −5135 (77)      −4989 (269)     −10962 (15947); 2023–26 −5084
+  M30 2018–26      −5119 (374)     −5067 (124)     −6001 (8233);  2023–26 −2781
+  H1  2011–26      −9290 (23)      −8494 (162)     −5205 (8246);  2019–26 −2797
+Findings:
+  - AB is a ≈ 10-bar loss cut (a breath ≈ 10 bars) and repeats V1-T118: trades × 10–40,
+    each new one losing about the cost (M1 −19768). It removes the stuck trades (worst
+    −88 … −334) but loses everywhere, later years included.
+  - EB checks once: it improves M30 1 y (−609 → +577), the cut moves the timing so the big
+    stuck trade is avoided (as V1-T119 / T124 follow-up 3); it loses on M1 / M5 / H1 / M15 1 y
+    and leaves the long-sample stuck trades open (M15 −5222, M30 −5129, H1 −8727).
+Verdict: a breath-timed loss exit does not pay on M1–H1; same wall as V1-T118..T121. Not built.
+
+TASK V1-T128:  [ANALYSIS 2026-12-12; nothing built]  Run lengths vs SD(CP) / SD(OP) slopes, their difference and the SD of SD (TASKS.txt TASK 112)
+
+Question (user): from inflection to inflection, are run lengths related to the slopes of the SD
+  curves, the difference of the SD(CP) and SD(OP) slopes, or the SD of SD? "Slow deep breaths
+  should be longer, short gasps shorter and steeper."
+Method (scratchpad t154.py): runs = breaths (SD(CP) swings, 10 %) and zz4 legs (optimum turns).
+  Slopes relative (5-bar change / SD per bar); SD of SD = std of SD(CP) over 21 bars / its mean;
+  depth = relative SD amplitude of the breath; mean slope = depth / length. Spearman rho with
+  the length. M1 1 y, M15 2018–26, H1 2011–26, H4 2007–26, D1 1989–2026 (465–15592 breaths,
+  144–8281 legs per sample); the numbers repeat on every timeframe.
+Breaths, over the run (hindsight):
+  - Depth vs length +0.72 … +0.80: deep breaths are long.
+  - Mean slope vs length: exhale −0.51 … −0.54 (steep exhale = short); inhale +0.18 … +0.27
+    (deep inhales are also steep ones).
+  - Quadrants (by median depth and mean slope), median length in bars:
+                       deep & slow   deep & steep   shallow & slow   shallow & steep (gasp)
+      inhale           16–18 (9 %)   12–13 (41 %)   7 (41 %)         4–5 (9 %)
+      exhale           22–24 (24 %)  12–13 (26 %)   10 (26 %)        6 (24 %)
+    The hypothesis holds in hindsight: slow deep breaths run 3–4 × as long as gasps.
+  - Mean (CP − OP) slope difference −0.49 … −0.68: in short breaths SD(CP) leads SD(OP) more.
+    Largely mechanical: open[t] ≈ close[t − 1], so SD(OP) is SD(CP) about one bar late and the
+    difference tracks the SD's acceleration, not separate information.
+Breaths, live (at the confirmation bar): weak. Inhale: SD(CP) slope +0.08 … +0.15, SD/ATR
+  −0.19 … −0.24 (an inhale starting from a high SD is short). Exhale: SD/ATR +0.25 … +0.44,
+  SD of SD +0.12 … +0.21, CP − OP slope difference −0.07 … −0.14, SD(OP) slope −0.06 … −0.09.
+  Depth and mean slope, the strong ones, are known only at the breath's end.
+zz4 legs: at the turn nothing relates to the length (|rho| <= 0.08 for both slopes, their
+  difference, SD of SD, SD / ATR). Over the leg (hindsight): mean SD(CP) slope −0.27 … −0.37
+  (long legs are calm trends with SD easing; short legs have rising SD), SD peak rise +0.15 …
+  +0.20; leg size in ATR vs length +0.53 … +0.63.
+Answer: yes, but in hindsight. Deep slow breaths are long and shallow steep gasps short on
+  every timeframe; live, only the SD level (high SD → long exhale, short inhale) and the SD of SD
+  carry some of it (rho ≤ 0.44), and nothing at an optimum turn tells the leg's length. Matches
+  V1-T125 follow-up 1 and V1-T126 (length estimate ≈ 1 bar better than a constant). Not built.
+
+TASK V1-T129:  [ANALYSIS 2026-12-12; nothing built]  RSI, ATR and Stochastic during breath swings and between inflection points (TASKS.txt TASK 113)
+
+Method (scratchpad t155.py): breaths = SD(CP) swings (10 %), split by kind and by the price
+  direction over the breath; zz4 legs (optimum turn to turn). Medians at 0 / 25 / 50 / 75 / 100 %
+  of the swing: RSI (21, weighted), %K (5/3/3), ATR / ATR at the start. Samples M1 1 y,
+  M15 2018–26, H1 2011–26, H4 2007–26, D1 1989–2026; table per sample in
+  docs/breath_indicators.csv. The values repeat across timeframes within a few points.
+H1 2011–26 (representative):
+                   n      RSI 0 / 25 / 50 / 75 / 100      %K 0 / 25 / 50 / 75 / 100      ATR / ATR0 at 100 %
+  inhale up       1884    52 / 58 / 61 / 63 / 63          65 / 79 / 80 / 77 / 70          1.03
+  inhale down     1731    50 / 43 / 41 / 39 / 38          45 / 27 / 25 / 29 / 34          1.11
+  exhale up       2024    45 / 49 / 50 / 51 / 52          42 / 59 / 61 / 60 / 66          0.93
+  exhale down     1770    58 / 53 / 52 / 51 / 50          66 / 45 / 45 / 43 / 41          0.93
+  zz4 leg up       785    33 / 50 / 55 / 59 / 68          19 / 64 / 63 / 68 / 84          0.92
+  zz4 leg down     786    68 / 52 / 47 / 44 / 33          84 / 39 / 40 / 39 / 19          1.12
+Findings:
+  - Inhale = a directional push: RSI leaves 50 and moves 10–13 points the breath's way
+    (≈ 62–64 up, 38 down at the end); %K reaches its extreme by 25–50 % (≈ 80 / 23–27) and
+    eases back over the last half (70–76 / 28–34): price momentum peaks before the SD does.
+  - Exhale = a return to balance: it starts where the inhale left RSI (≈ 44 / 58) and drifts
+    back to ≈ 50 (49–53); %K swings to the opposite side early (≈ 60 / 43 by 25 %): the pullback.
+  - ATR: grows through down-inhales (+5 … +17 %, falls are faster), flat to +9 % in up-inhales,
+    falls 2–8 % through exhales.
+  - zz4 legs: they start at the extremes (RSI ≈ 33 / 67, %K ≈ 15–20 / 83–86, = V1-T124) and end at
+    the opposite extremes; in between RSI walks steadily, %K jumps across in the first 25 %, then
+    stays ≈ 64–72 / 35–40 until the last quarter. ATR falls 8–15 % through up legs, rises 9–16 %
+    through down legs (USDJPY falls are the volatile ones).
+  - Neither RSI nor %K reaches 70 / 30 in a typical breath; their median extremes (RSI ≈ 63 / 38,
+    %K ≈ 80 / 23) mark a normal inhale, not an exhaustion. Exhaustion values belong to the zz4
+    turns (RSI ≈ 33 / 67 against the new leg, %K ≈ 15–20 / 85).
+Not built.
+
+TASK V1-T130:  [ANALYSIS 2026-12-12; heuristic defined, nothing built]  Breath-length heuristic from SD, RSI, Stochastic and ATR (TASKS.txt TASK 114)
+
+Heuristic (scratchpad t156.py, model t156_model.json): at the bar a breath is confirmed (SD(CP)
+  reversed 10 %, V1-T125):
+    bars left ≈ 8 × (f_level × f_rate × f_rsi × f_k × f_atr) ^ α        (α inhale 0.80, exhale 0.70)
+    total breath length ≈ bars already run (start → confirmation) + bars left
+  Inputs: level = SD(CP) / ATR; rate = relative SD change per bar since the breath's start;
+  rsi = |RSI(21) − 50|; k = |%K − 50|; atr = ATR / its 200-bar median. Factors per tercile, fit
+  on M15 2018-11 … 2023 (first 70 % of breaths); base 8 bars for both kinds.
+                     cuts (low | mid | high)        factors low / mid / high
+    inhale level     0.78 | 0.99                     1.25 / 1.00 / 0.75
+           rate      0.060 | 0.126                   0.88 / 1.00 / 1.12
+           rsi       6.0 | 11.9                      0.88 / 1.00 / 1.12
+           k         23 | 34                         1.00 / 1.00 / 1.00
+           atr       0.80 | 1.04                     1.12 / 1.00 / 0.88
+    exhale level     1.03 | 1.43                     0.62 / 1.00 / 1.50
+           rate      0.030 | 0.045                   1.12 / 1.12 / 0.88
+           rsi       4.1 | 9.8                       0.88 / 1.00 / 1.38
+           k         12 | 25                         1.00 / 1.00 / 1.12
+           atr       0.92 | 1.18                     0.81 / 1.00 / 1.62
+  In words: an inhale lasts longer when it starts from a low SD (vs ATR), quiet ATR, and rises
+  fast with RSI moving; an exhale lasts longer when SD is high vs ATR, ATR is high vs its median
+  and RSI is far from 50 (a big push needs a long exhale). %K adds almost nothing.
+Test (unseen: M15 2023–26 and the other timeframes as they are, no refit):
+  - Ranking works on every timeframe: Spearman with the true bars left +0.24 … +0.33 (inhale),
+    +0.33 … +0.40 (exhale). Breaths predicted short (lowest third) have 5–6 bars left, those
+    predicted long (top third) 9–12, on M1, M5, M15, H1, H4 and D1 alike.
+  - As a number it is rough: median error 3.4–3.7 bars (inhale, constant 4.0) and 3.8–4.8
+    (exhale, constant 4.0–5.0); within ±50 % of the truth 46–58 % vs 44–55 %. Undamped
+    (α = 1) the exhale factors compound and overshoot (error up to 5.3).
+  - Single inputs (M15 test): inhale level +0.23, rate +0.21, atr +0.13, rsi +0.09, k 0;
+    exhale level +0.35, atr +0.24, rsi +0.23, rate +0.11, k 0.
+Use: a short / normal / long classifier for the breath in progress (≈ 5 / 8 / 10–12 bars left),
+  the same in bars on every timeframe; not a precise count. Not wired.
+
+TASK V1-T131:  [ANALYSIS 2026-12-12; model defined, nothing built]  Inflection points vs breath ends: offsets and a turn-probability heuristic (TASKS.txt TASK 115)
+
+Part 1, offsets (scratchpad t157.py): for every zigzag turn (zz4 / zz2 / zz1 = 4 / 2 / 1 ATR) the
+  distance to the nearest SD(CP) peak and trough (SD pivot bar − price turn bar). Baseline: the
+  same distance for random bars. Values added to docs/breath_indicators.csv (zz4 rows).
+                  zz4: offset to SD peak   within ±2 bars (random)   |offset| mean (random)   offset to SD trough
+  M1 1 y          +1 (IQR −4 / +4)         0.39 (0.22)               5.5 (7.1)                −2
+  M15 2018–26     +1 (−3 / +4)             0.36 (0.20)               6.1 (7.5)                −2
+  H1 2011–26      +1 (−4 / +4)             0.34 (0.21)               5.8 (7.1)                −2
+  H4 2007–26      +1 (−3 / +4)             0.40 (0.21)               5.6 (7.1)                −2
+  D1 1989–2026    +1 (−4 / +2)             0.45 (0.22)               4.7 (6.8)                −2
+  - The lines do not meet exactly: the SD peak comes ≈ 1 bar after the price turn and the SD
+    trough ≈ 2 bars before it, on every timeframe. The offset is a constant in bars (not in time)
+    and is not calculable from the SD level (rho with SD / ATR ±0.05); its spread (IQR ±4 bars)
+    is about a third of a breath.
+  - Alignment is real but loose: 34–45 % of zz4 turns fall within ±2 bars of an SD peak vs ≈ 21 %
+    by chance; it fades for smaller turns (zz2 32–39 %, zz1 25–32 %).
+  - 56–66 % of zz4 turns fall in an inhale, a median 0.33–0.44 of its length before the SD peak;
+    the rest in an exhale, 0.27–0.33 of its length after the peak (V1-T125).
+Part 2, turn probability (scratchpad t158.py, coefficients t158.json): bar by bar, causal. The
+  breath clock = progress through the current breath = (bars since its start) / (predicted
+  length: bars to confirmation + V1-T130 bars left). Labels: a zz4 turn within ±2 bars ("pin")
+  and a zz4 turn in the next 5 bars ("next5"). Logistic, fit on M15 2018-11 … 2023, tested
+  unseen on M15 2023–26, M1, M5, H1, H4, D1.
+  P(zz4 turn within ±2 bars) by breath progress (M15 training, base 0.082):
+                0–0.25  0.25–0.5  0.5–0.75  0.75–0.9  0.9–1.1  1.1–1.5  1.5–2.5  > 2.5
+    inhale      0.140   0.133     0.118     0.114     0.112    0.112    0.111    0.093
+    exhale      0.058   0.052     0.047     0.039     0.046    0.043    0.032    0.025
+  → the kind of breath matters (turns are 2–3 × likelier in an inhale), the clock barely does:
+    there is no peak of probability near the predicted end.
+  Test results (AUC; P(turn) in the top 10 % of bars vs the base):
+                  pin: A clock   B + RSI / %K / ATR   C + price extremity  | next5: A      B      C
+    M15 test      0.64 (0.145)   0.71 (0.203)         0.77 (0.228) / 0.087 | 0.56   0.63   0.66 (0.174)
+    M1 1 y        0.63           0.69                 0.75 (0.282) / 0.110 | 0.56   0.61   0.63 (0.209)
+    M5 1 y        0.65           0.72                 0.77 (0.264) / 0.093 | 0.56   0.64   0.65 (0.202)
+    H1 2011–26    0.63           0.70                 0.76 (0.209) / 0.082 | 0.55   0.62   0.65 (0.155)
+    H4 2007–26    0.63           0.70                 0.76 (0.216) / 0.082 | 0.54   0.62   0.65 (0.165)
+    D1 1989–2026  0.61           0.70                 0.77 (0.173) / 0.067 | 0.54   0.65   0.67 (0.138)
+  - Model C's "pin" strength comes mostly from bars since the 20-bar extreme (coefficient −1.30)
+    and |RSI − 50| (+0.39): it recognises a turn that has just happened (the ±2 window includes
+    the past 2 bars). The forward label is the honest one: next 5 bars AUC 0.63–0.67, the top
+    10 % of bars carry ≈ 2 × the base rate (14–21 % vs 7–11 %), so ≈ 80 % of the flagged bars
+    are still not a turn. Calibrated on M15; overconfident on H1–D1 (predicted 0.17–0.18 vs 0.14–0.17).
+  - Same picture as V1-T124 (%K + SD: 2–3 × lift near pivots, no edge after costs). Not built.
+Follow-up (user, 2026-12-12): is the breath / turn overlay with its offsets useful enough for a
+  heuristic model, and must it be tunable with time (sentiment changes the breathing)?
+  Year by year (scratchpad t160.py; M15 2020–26, H1 2013–26, H4 2010–26):
+  - The breathing is stable: median breath 10–12 bars every year; turn → SD peak offset +1 bar
+    (0 … +3 on H4's small yearly samples); turns within ±2 bars of an SD peak 0.30–0.44 vs
+    0.16–0.26 by chance (H4 0.26–0.57, 20–36 turns a year).
+  - Next-5-bar turn model (V1-T131 model C), fitted once on the first 2–3 years vs refit every year
+    on the previous 2: AUC M15 0.637–0.663 vs 0.639–0.667 (+0.00 … +0.005), H1 0.590–0.689 vs
+    0.597–0.686 (rolling better in 8 of 14 years, up to +0.023 in 2020 / 2024), H4 0.545–0.669 vs
+    0.569–0.670 (noisy either way).
+  Answer: the overlay holds real but weak information (≈ 2 × the base rate for a turn in the next
+  5 bars, no direction), and that information does not drift: a rolling refit gains ≈ 0.005 AUC.
+  The limit is weak information, not stale tuning. A tunable model (rolling tables of breath
+  length, offset and P(turn | breath kind, progress, RSI, price extremity), refit on the last
+  1–2 years) is cheap and could be built as a logged-only signal; its only untested use is as a
+  timing input next to the candle vote's direction (e.g. enter only once a turn zone has passed).
+  Not built.
+
+TASK V1-T132:  [ANALYSIS 2026-12-12; nothing built]  Bayes: P(trend continues | SD(CP), SD(OP), RSI, ATR, %K) and the direction of trade (TASKS.txt TASK 116)
+
+Question (user): as a Bayes problem, given the current SD(CP), SD(OP), RSI, ATR and Stochastic,
+  what is the probability that the trend continues or turns; does it help the tradability of a
+  candle and the direction of trade?
+Method (scratchpad t159.py): trend at the closed bar t = sign(close[t] − close[t−10]). Outcome over
+  the next 10 bars: continue = move its way > cost (1.41 p), turn = move against > cost, flat
+  otherwise. Naive Bayes: posterior ∝ prior · Π P(input quintile | class) with 7 inputs: SD(CP)/ATR,
+  SD(OP)/ATR, SD(CP) 5-bar slope, SD(CP) − SD(OP), RSI(21) and %K(5/3/3) seen from the trend side,
+  ATR / 200-bar median. Fit on M15 2018-11 … 2023; tested unseen on M15 2023–26, M1–H1 latest
+  year, H1 2011–26, H4 2007–26, D1 1989–2026.
+Likelihoods: every ratio P(quintile | continue) / P(quintile | turn) lies in 0.95 … 1.07 (prior
+  continue 0.43, turn 0.46, flat 0.11 on M15). None of the five metrics, at any level, changes the
+  odds of continue vs turn by more than ≈ 7 %.
+Tests: AUC of P(cont) − P(turn) 0.48–0.52 on every sample (chance). In the most confident 10 % of
+  bars the predicted 0.46–0.49 is not met consistently (observed 0.19–0.58, scattered). Trading the
+  posterior's side there: −0.2 … −4.9 p per trade after cost (H4 +0.67, D1 −15); following the
+  10-bar trend blindly: −0.7 … −1.7 p (D1 +4.6).
+At the real entries (t142 trades of touch / guard; score for the trade's own side): medians are
+  the same for winners, losers and stuck trades (−0.01 … −0.05); AUC for net > 0 0.44–0.56 where
+  n ≥ 100 (M30 0.67 / 0.81 and H1 2011–26 0.60 on 20–42 trades). As an entry filter (score > 0)
+  it keeps 8–18 % of the trades and its sign flips between samples (H4 2007–26 −1026 kept vs
+  +3627 dropped; M30 +51 vs −307).
+Answer: no. At the 10-bar horizon these metrics carry no information about continuation vs a
+  turn and do not tell the direction of trade; they describe the size of moves (volatility), not
+  their side (as V1-T124 / T125: SD has no direction). Not built.
+
+TASK V1-T133:  [BUILT 2026-12-12, not wired; REPLAY]  TurnZoneSig: self-tuning turn zone for TRADE / CLOSE timing (V1-T131 follow-up, user request)
+
+Request (user, 2026-12-12): build the tunable breath / turn heuristic and replay candle vote +
+  turn zone; "Trade/Close is enough, direction can come from many other indicators".
+Built: capp/signals/turn_zone.py `TurnZoneSig` (exported from capp.signals; aliases
+  turn_zone_sig, turnZoneSIG). Stateful, causal, market-bound (rebuild from the history seed),
+  ≈ 7 µs per bar. update(close_pips, atr_pips, sd_close_pips, rsi) → TurnZoneReading(p, base,
+  lift, zone, kind, progress, est_len, warm).
+  - breath: SD(CP) swings, 10 % hysteresis; estimated length = bars to confirmation + decayed
+    mean bars left per kind × SD/ATR tercile (V1-T130 cuts; 8 before data).
+  - label: causal zigzag 4 × ATR (ZigZagSig); bar t is labelled 60 bars later: 1 if a pivot
+    confirmed by then lies in (t, t + 5].
+  - model: naive Bayes with exponentially decayed counts (half-life 10000 bars = the "tunable
+    with time" part); features breath kind × progress bin, |RSI − 50| bin, bars since the
+    20-bar close extreme. zone = p / decayed base rate >= 1.8 once 2000 bars are labelled.
+  Parameters: zz_k 4, horizon 5, half_life 10000, zone_lift 1.8, breath_rev 0.10,
+  label_lag 60, ext_len 20, warm_bars 2000.
+  Check (scratchpad t161.py; first run found the zigzag's bar counter offset from the signal's,
+  fixed by taking the pivot bar as n − bars since it): AUC for a zz4 turn in the next 5 bars
+  0.622 (M1), 0.634 (M5), 0.640 (M15 2018–26), 0.629 (H1 2011–26), 0.634 (H4 2007–26); zone on
+  17–20 % of bars, P(turn | zone) 0.14–0.19 vs 0.07–0.09 outside (≈ 2 ×), as in V1-T131.
+Replay (scratchpad t162.py): overlay on the real touch profile; zone computed on the longest
+  file of each timeframe and looked up by bar time. Net USD incl. swap (trades):
+                touch          G (enter only if zone  GN (control: only   CP (close in zone   CA (close in zone,  G + CP
+                               in the last 5 bars)    outside the zone)   if profit > 1.41 p) any P/L)
+  M1  1 y       +629 (565)     −244 (336)             −329 (365)          −508 (330)          −31200 (34017)      −565 (373)
+  M5  1 y       +714 (354)     −627 (132)             +783 (420)          +527 (392)          −7065 (7326)        +85 (271)
+  M15 1 y       −192 (132)     +488 (249)             −199 (216)          +625 (258)          −2948 (2754)        −649 (64)
+  M30 1 y       −609 (42)      +39 (106)              +459 (212)          +527 (205)          −502 (1225)         +676 (194)
+  H1  1 y       +79 (100)      +518 (77)              −649 (29)           +536 (164)          −404 (559)          +665 (194)
+  M15 2018–26   −5135 (77)     −4489 (208)            −4946 (96)          −4979 (144)         −18777 (22354)      −5142 (152)
+  M30 2018–26   −5119 (374)    −5205 (98)             −4697 (277)         −5016 (237)         −5356 (10270)       −5323 (216)
+  H1  2011–26   −9290 (23)     −9121 (42)             −9290 (23)          −9290 (23)          −9168 (10200)       −9152 (63)
+Findings:
+  - No variant wins consistently. The entry gate G helps M15 / M30 / H1 1 y but loses M1 / M5;
+    its control GN also beats touch on M5 / M30, so the changes are path effects (which trade
+    gets stuck), not timing skill.
+  - CP (close in profit in a zone) is the steadiest: +527 … +625 on M15–H1 1 y (touch −609 …
+    +79), but it loses on M1 (−508 vs +629) and M5 (+527 vs +714), and the gains come with a
+    different worst trade (M15 −67 vs −487), i.e. the same path effect.
+  - CA (close in zone at any P/L) is a frequent loss cut and loses everywhere (V1-T118 wall).
+  - The long samples are decided by one stuck trade open for years (−4979 … −9366); no
+    variant avoids it.
+Verdict: the turn zone carries the expected ≈ 2 × timing information but it does not turn into
+  a consistent gain as an entry gate or a profit close on M1–H1. Kept as a signal class
+  (logged-only candidate); not wired into a profile.
+
 ================================================================================
 10. TASK STATUS BOARD (update as work lands)
 ================================================================================
+  V1-T133  B+R     DONE        TurnZoneSig (self-tuning P(turn next 5 bars), capp/signals/turn_zone.py) + replay as entry gate / close on touch: no consistent gain, not wired
+  V1-T132  A       DONE        naive Bayes P(trend continues | SD(CP), SD(OP), RSI, ATR, %K) (TASK 116): AUC ≈ 0.50, no direction help
+  V1-T131  A       DONE        inflection offsets vs breath ends + turn-probability model (TASK 115): SD peak ≈ +1 bar after the turn; P(turn) lift ≈ 2×
+  V1-T130  A       DONE        breath-length heuristic (SD level, rate, RSI, %K, ATR) (TASK 114): ranks short / long on every TF, ±3–5 bars
+  V1-T129  A       DONE        RSI / ATR / %K during breaths and zz4 legs (TASK 113): table docs/breath_indicators.csv
+  V1-T128  A       DONE        run lengths vs SD slopes / CP−OP difference / SD of SD (TASK 112): deep slow breaths long, gasps short (hindsight); live weak
+  V1-T127  R       DONE        touch + bottom breath exit at 90 % of the estimated breath (TASK 111): loses M1–H1
+  V1-T126  R       DONE        breath length from its rate + 10 % entry / exit + reverse + scatter trend (TASK 110): loses M1–M15, unstable above
+  V1-T125  A       DONE        breath length and turn / trade position in a breath (TASK 109): turns at the SD climax, no Fib, no persistence; docs/breath_readings.csv
+  V1-T124  A       DONE        breathing + RSI / %K / OBV / DI at entry and after (TASK 108): entries late vs oracle, stuck = alike at entry, part in 2–5 bars; %K + SD entry and cut + trend follow-ups lose
+  V1-T123  A       DONE        trade points M1–H1 (TASK 107): corrected wording agreed and recorded; stuck-trade alert parked
   V1-T122  B       DONE        RSI / Stochastic / OBV filled in IndData (TASK 106); not read by any signal yet
   V1-T121  R       DONE        guard + cut after 4–5 bars in a loss, M15–H1 (TASK 105): loses in every cell
   V1-T120  R       DONE        Gestation + never-expiring BOTTOM watch (loss >= k × ATR, k 0.1–10): removes stuck
