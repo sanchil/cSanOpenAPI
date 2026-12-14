@@ -1281,3 +1281,38 @@ closed bars only. Distances are in pips; lengths are in bars (the same on every 
     InflectionTurn (16.6)     P(turn next 5 / just past),     AUC 0.64 / 0.84, ±20 bars        capp/physics/inflection.py
                               bars to turn
   None tells the trade's direction; none is wired into a profile.
+
+16.8 TASK 120 update (V1-T138, 2026-12-14): ADX / DI+ / DI− in place of OBV, and pauses vs reversals
+  Inputs changed in both metrics (OBV removed):
+    BreathSwing  adx_level = ln(ADX / 25); adx_slope = (ADX_t − ADX_t−5) / 10;
+                 di_spread = |DI+ − DI−| / (DI+ + DI−)                     → 14 features + intercept
+    InflectionTurn  di_side = leg × (DI+ − DI−) / (DI+ + DI−) (+ = DI agrees with the leg);
+                 adx_level, adx_slope as above; di_side_slope = leg × (spread_t − spread_t−5)
+                                                                          → 15 features + intercept
+  Coefficients refit on the same window (M15 2018-11 … 2023-06); they are in the module COEF tables.
+  The 16.3 / 16.6 tables above show the V1-T134 / V1-T135 (OBV) fits; the other coefficients moved
+  by < 0.1 except InflectionTurn p_next5 (di_side +0.55, log_atr_rel −0.39).
+  Result: no change in accuracy (BreathSwing error 2.4–2.7 bars, AUC "already ended" 0.78–0.80;
+  InflectionTurn p_next5 AUC 0.62–0.66, p_recent 0.83–0.85). ADX / DI alone carry part of the same
+  information (AUC ended 0.63–0.66), so they duplicate the SD / RSI / pullback inputs.
+
+  Pause vs reversal (the TASK 120 insight). Counted on M1–D1 (hindsight zz4 = the real turns):
+    20–30 % of SD(CP) peaks and 11–17 % of SD troughs sit within 4 bars of a zz4 turn;
+    15–18 % of 1-ATR price turns are zz4 turns; ≈ 7 1-ATR turns per zz4 leg.
+  So most breath ends and local turns are pauses inside the same leg (consolidation, then the leg
+  goes on); a local turn is a reversal about 1 time in 6.
+  At the causal confirmation of a 1-ATR turn (price 1 ATR back) a logistic model separates
+  reversal from pause with walk-forward AUC 0.77–0.79 on every timeframe. Strongest single inputs
+  (AUC): RSI on the old leg's side 0.70–0.74, the 1-ATR leg size 0.70–0.74, DI side 0.68–0.71,
+  the leg size on the 4-ATR scale 0.68–0.73, ADX slope 0.65–0.69. Without ADX / DI the AUC is the
+  same (± 0.01).
+  Trading it does not pay yet: from the confirmation, continue the old leg or reverse, symmetric
+  ±1 / ±2 ATR barrier exits: the model's trades hit 0.48–0.51 against break-even 0.51–0.92. With the
+  hindsight label the same trades hit 0.65–0.79 and win on every timeframe from M5 up (M1 only at
+  2 ATR): the pause / reversal state is worth a lot, but the model's top 20 % is still mostly
+  pauses (base rate 16 %), so it is not sharp enough to act on.
+  State reading (bar by bar, which zz4 leg are we in): causal 2-ATR zigzag side right 69–70 % of
+  bars, DI sign 64–69 %, causal 4-ATR zigzag 62–66 % (it confirms 12–18 bars late), EMA200 slope
+  55–64 %. A zz4 leg is ≈ 7.4 ATR (median) on every timeframe; costs are 0.83 ATR on M1, 0.33 M5,
+  0.19 M15, 0.09 H1, 0.04 H4.
+

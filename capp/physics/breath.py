@@ -12,7 +12,7 @@ Inputs (oldest → newest, closed bars only; distances in pips):
   atr                 ATR in pips
   stoch_k             Stochastic %K (0..100)
   rsi                 RSI (0..100)
-  obv                 On-balance volume (any scale)
+  adx, di_plus, di_minus   ADX, +DI, −DI (0..100; TASK 120 replaced OBV with them)
   n                   previous candles to read (BREATH_N = 1000 … 20)
   period_seconds      bar length, for the remaining time (optional)
 
@@ -28,9 +28,12 @@ Method:
   3. Indicator adjustment (log-linear, coefficients fit on M15 2018–23 by
      least squares on log(true bars left / survival median), V1-T134):
      SD / ATR, SD(CP) − SD(OP) lead, the SD pullback from the breath's
-     extreme, |RSI − 50|, |%K − 50|, ATR / window median, OBV flow over the
-     breath, the 5-bar slopes of SD(CP) and SD(OP) and their difference, the
-     SD of SD (21 bars) and the breath's rate since its start. remaining = survival median × exp(β · z), at least 1 bar.
+     extreme, |RSI − 50|, |%K − 50|, ATR / window median, the 5-bar slopes of SD(CP) and SD(OP) and their
+     difference, the SD of SD (21 bars), the breath's rate since its start, and
+     (TASK 120, in place of OBV) the ADX level, its 5-bar slope and the DI spread
+     |DI+ − DI−| / (DI+ + DI−) (was the OBV flow over the breath; both add
+     ≈ 0, V1-T134 / V1-T138). remaining = survival median × exp(β · z), at
+     least 1 bar.
 
 Evaluation and review (V1-T134): the remaining length is predictable only
 roughly (as V1-T130); see design_v1 for the numbers by n and timeframe.
@@ -52,13 +55,13 @@ PRIOR_LEN: Dict[int, Tuple[int, ...]] = {
     -1: (3, 4, 6, 7, 7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 26, 30),   # exhale
 }
 
-FEATURES: Tuple[str, ...] = ("log_sd_atr", "sd_lead", "sd_pullback", "rsi_dist", "k_dist", "log_atr_rel", "obv_flow",
-                             "sdc_slope", "sdo_slope", "slope_diff", "sd_of_sd", "breath_rate")
+FEATURES: Tuple[str, ...] = ("log_sd_atr", "sd_lead", "sd_pullback", "rsi_dist", "k_dist", "log_atr_rel", "adx_level",
+                             "sdc_slope", "sdo_slope", "slope_diff", "sd_of_sd", "breath_rate", "adx_slope", "di_spread")
 
 # log-linear adjustment per breath kind (fit: V1-T134)
-COEF: Dict[int, Tuple[float, ...]] = {   # 12 features (FEATURES order) + intercept; OLS on M15 2018-11 … 2023-06, n = 250
-    1: (-1.3322, +2.3758, +10.5218, +0.1546, +0.2240, -0.1270, +0.0207, +2.7310, +2.0007, +0.7304, +0.7371, -0.1437, -1.1743),
-    -1: (+1.0600, +1.2084, +16.2380, -0.0275, -0.1478, +0.4745, -0.0133, -0.2377, +0.6542, -0.8920, +0.4009, -8.0618, -0.0842),
+COEF: Dict[int, Tuple[float, ...]] = {   # 14 features (FEATURES order) + intercept; OLS on M15 2018-11 … 2023-06, n = 250 (TASK 120 refit)
+    1: (-1.3372, +2.3255, +10.5300, +0.1414, +0.2239, -0.1405, +0.0011, +2.7372, +2.0680, +0.6693, +0.7449, -0.1317, -0.0952, +0.2178, -1.2070),
+    -1: (+1.0705, +1.2106, +16.2526, -0.0140, -0.1484, +0.4921, -0.0338, -0.2360, +0.6908, -0.9268, +0.4266, -8.1133, +0.0684, -0.0907, -0.0865),
 }
 
 _NAN = float("nan")
@@ -132,18 +135,20 @@ def _sd_of_sd(x: np.ndarray, t: int, k: int = 21) -> float:
 
 
 def breath_swing(sd_close: Sequence[float], sd_open: Sequence[float], atr: Sequence[float],
-                 stoch_k: Sequence[float], rsi: Sequence[float], obv: Sequence[float],
+                 stoch_k: Sequence[float], rsi: Sequence[float], adx: Sequence[float],
+                 di_plus: Sequence[float], di_minus: Sequence[float],
                  n: int = 250, period_seconds: Optional[float] = None, rev: float = 0.10,
                  prior_weight: float = 5.0, coef: Optional[Dict[int, Sequence[float]]] = None) -> BreathSwingReading:
     """Bars (and seconds) left in the current breath; see the module docstring."""
-    m = min(len(sd_close), len(sd_open), len(atr), len(stoch_k), len(rsi), len(obv))
+    m = min(len(sd_close), len(sd_open), len(atr), len(stoch_k), len(rsi), len(adx), len(di_plus), len(di_minus))
     n = int(min(n, m))
     if n < 5:
         return _EMPTY
     sl = slice(m - n, m)
     sc = np.asarray(sd_close[sl], float); so = np.asarray(sd_open[sl], float)
     a_ = np.asarray(atr[sl], float); k_ = np.asarray(stoch_k[sl], float)
-    r_ = np.asarray(rsi[sl], float); ob = np.asarray(obv[sl], float)
+    r_ = np.asarray(rsi[sl], float); ax = np.asarray(adx[sl], float)
+    dp, dm = float(di_plus[m - 1]), float(di_minus[m - 1])
     piv = breath_pivots(sc, rev)
     if not piv:
         return _EMPTY
@@ -165,7 +170,6 @@ def breath_swing(sd_close: Sequence[float], sd_open: Sequence[float], atr: Seque
     sct, sot, at = sc[t], so[t], a_[t]
     ext = np.nanmax(sc[start:]) if kind == 1 else np.nanmin(sc[start:])
     am = float(np.nanmedian(a_)) if np.isfinite(a_).any() else _NAN
-    dob = np.abs(np.diff(ob[start:])).sum() if t > start else 0.0
     z = (
         math.log(sct / at) if sct > 0 and at > 0 else _NAN,
         kind * (sct - sot) / sct if sct > 0 else _NAN,
@@ -173,12 +177,14 @@ def breath_swing(sd_close: Sequence[float], sd_open: Sequence[float], atr: Seque
         abs(r_[t] - 50.0) / 10.0,
         abs(k_[t] - 50.0) / 25.0,
         math.log(at / am) if at > 0 and am and am > 0 else _NAN,
-        (ob[t] - ob[start]) / dob if dob > 0 else 0.0,
+        math.log(ax[t] / 25.0) if ax[t] > 0 else _NAN,               # ADX level (25 = trend threshold)
         kind * _slope(sc, t),                                        # SD(CP) slope, relative per bar, + = with the breath
         kind * _slope(so, t),                                        # SD(OP) slope
         kind * (_slope(sc, t) - _slope(so, t)),                      # slope difference (CP leads OP)
         _sd_of_sd(sc, t),                                            # SD of SD(CP) over 21 bars / its mean
         kind * (sct / sc[start] - 1.0) / max(age, 1) if sc[start] > 0 else _NAN,   # breath rate since its start
+        (ax[t] - ax[t - 5]) / 10.0 if t >= 5 else _NAN,              # ADX 5-bar slope
+        abs(dp - dm) / (dp + dm) if dp + dm > 0 else _NAN,           # DI spread (trend clarity, no side)
     )
     b = (coef or COEF)[kind]
     s = b[-1] + sum(bi * zi for bi, zi in zip(b, z) if zi == zi)

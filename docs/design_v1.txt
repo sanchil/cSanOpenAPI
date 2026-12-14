@@ -814,6 +814,9 @@ Out of scope (unless a task explicitly reopens them):
   V1-T133 DONE       TurnZoneSig built (not wired) + candle vote / turn zone replay M1–H1 (2026-12-13)
   V1-T134 DONE       TASK 117: BreathSwing metric (bars / time left in the breath; survival + log-linear adjustment), M1–D1 (2026-12-13)
   V1-T135 DONE       TASK 118: InflectionTurn metric (P(turn next 5 / just past), bars to turn) on BreathSwing + ATR / %K / RSI / OBV, M1–D1 (2026-12-13)
+  V1-T136 DONE       TASK 119: InflectionTurnSig (close against the turn, else trade the turn's side; reenter / ATR close variants), replay M1–D1 (2026-12-13)
+  V1-T137 DONE       Rework of the turn model (items 2 + 3 + 5): side from direction sources, cost-aware barrier target, walk-forward by year (2026-12-13)
+  V1-T138 DONE       TASK 120: BreathSwing / InflectionTurn with ADX / DI+ / DI− in place of OBV (refit), pause vs reversal at local turns, state reading (2026-12-14)
   V1-T77..T83 PLANNED  architecture refactor roadmap (TASK 68): BarContext + metrics consolidation, incremental indicators, shared engine + Broker, StateStore keyed by position_id, Signal contract + SignalSet, profiles as data, legacy quarantine; review docs/task68_architecture_review.md (2026-12-08)
   V1-T76 PLANNED     sensor parameters per timeframe (TASK 65 / 66): tunable list + armed-flip experiments E1–E4 (docs/algo.txt §14.10–14.11); notes only, no code (2026-12-07)
   V1-T75 BUILT       logit pass in the touch window (TASK 63 + w follow-up): LogitSensor OR-ed with touch, w = min(1, 30 / TF minutes) (logit_w_for_tf); opt-in profile s10_touch_logit (2026-12-07)
@@ -7025,9 +7028,235 @@ Review of the idea:
     T132 / T133. Use, if any: a logged timing input next to a side signal. Not wired.
 Models and coefficients in plain language: docs/algo.txt §16.
 
+TASK V1-T136:  [BUILT 2026-12-13, not wired; REPLAY]  InflectionTurnSig: trade the side of the turn, no guard window (TASKS.txt TASK 119)
+
+Request (user): a signal on the InflectionTurn metric (which reads BreathSwing), no guard window:
+  close the open trade if it is not on the side of the turn, else take a trade on the turn's
+  side; stay close to the trend so stuck trades become rare and a hard ATR close can handle the
+  rest.
+Built: capp/signals/inflection_sig.py `InflectionTurnSig(p_min=0.20, use="recent", reenter=False,
+  atr_stop=0.0, n=250)` (exported from capp.signals; aliases inflection_turn_sig,
+  inflectionTurnSIG). update(close, sd_close, sd_open, atr, stoch_k, rsi, obv, position_side,
+  entry_price, entry_atr) → InflectionSigReading(sig, reason, turn). Trigger: p_recent (P(zz4 turn
+  in the last 3 bars)) >= p_min. Held on the other side → CLOSE; flat → BUY / SELL turn_side;
+  reenter: open turn_side on the bar after its own CLOSE; atr_stop: CLOSE at a loss of
+  atr_stop × entry ATR (replay only; a loss close).
+Replay (scratchpad t167.py): the signal alone, order at the next bar's open, 0.3 p + 0.70 USD and
+  swap; nothing else closes a trade. Net USD (trades); last open trade marked to market.
+                p 0.10          p 0.20          p 0.30          p 0.20 + reenter  p 0.20 + stop 3 ATR  p 0.20 + stop 6 ATR  p 0.20 R + stop 6
+  M1  1 y       −6407 (8165)    −2249 (3761)    −947 (1830)     −3519 (4891)      −5811 (7455)         −3670 (5460)         −5469 (7024)
+  M5  1 y       −226 (1543)     −1118 (614)     −346 (276)      −1219 (801)       −1358 (1203)         −1307 (893)          −1392 (1142)
+  M15 1 y       −671 (509)      −840 (192)      −173 (81)       −776 (253)        −1146 (389)          −911 (281)           −790 (352)
+  M30 1 y       −111 (235)      +158 (89)       +321 (39)       +452 (120)        +66 (169)            +158 (127)           +398 (168)
+  H1  1 y       +261 (93)       +278 (40)       +208 (17)       +164 (50)         +485 (71)            +368 (56)            +428 (70)
+  M15 2019–26   −7671 (3968)    −4820 (1580)    −2147 (692)     −5805 (2066)      −6486 (3303)         −5014 (2404)         −6977 (3065)
+  M30 2019–26   −6050 (1896)    −1690 (764)     −1289 (311)     −1758 (1010)      −1870 (1640)         −1984 (1176)         −2120 (1516)
+  H1  2012–26   −5143 (1753)    −1400 (699)     +563 (298)      −1858 (916)       −1362 (1515)         −1386 (1079)         −2169 (1375)
+  H4  2008–26   −1269 (566)     −781 (222)      −1752 (86)      −1371 (292)       −109 (467)           −2210 (339)          −1064 (428)
+  D1  1992–2026 −7067 (167)     −7956 (46)      −5413 (17)      −7397 (59)        −7349 (120)          −6605 (81)           −5665 (96)
+  touch (same samples, V1-T127 / T133): M1 +629, M5 +714, M15 −192, M30 −609, H1 +79;
+  M15 2018–26 −5135, M30 −5119, H1 2011–26 −9290.
+Findings:
+  - Stuck trades shrink as intended on M1–H1: worst trade −202 … −651 (touch on the long samples
+    −5000 … −9400), longest 2–7 days on M1–M15, 15–56 on H1. The ATR close caps the worst at
+    −72 … −307 on M1–H1. On H4 / D1 trades still run 70 … 1950 days (a turn signal comes rarely).
+  - But the signal loses nearly everywhere: −0.5 … −4.4 USD per trade on M1–M15 and the long
+    samples, win rate 0.52–0.70 with small wins and larger losses. The turn side is right only a
+    little more than half the time (V1-T135: turn_side after p_recent loses the cost), so each
+    flip pays the cost on a coin toss. Positive only M30 / H1 latest year (+66 … +485) and
+    H1 2012–26 p 0.30 (+563, ≈ +38 / year).
+  - The ATR close does not rescue it: it caps the worst trade but adds losing trades
+    (M1 stop 3: −5811 vs −2249).
+  - Better than touch on the long samples only because touch's one years-long stuck trade is
+    gone (M15 −2147 vs −5135, M30 −1289 vs −5119, H1 +563 vs −9290); worse than touch on M1 / M5.
+Verdict: staying with the turn does remove the long stuck trades, but the turn signal's side is
+  too weak to pay the cost of following every turn; no profile. Kept as a signal class.
+Follow-up (user, 2026-12-13): what the threshold means, why losses bottom near 0.3, and
+  thresholds 0.4–0.6.
+  - Threshold = minimum p_recent (P(a zz4 turn in the last 3 bars)) to act. Precision rises and
+    frequency falls with it (share of bars / real turn): >= 0.1 17–18 % / 0.16–0.21, >= 0.2
+    4–5 % / 0.24–0.32, >= 0.3 1.4–2.1 % / 0.32–0.41, >= 0.4 0.4–1.0 % / 0.38–0.50, >= 0.5
+    0.15–0.5 % / 0.45–0.58, >= 0.6 0.07–0.24 % / 0.55–0.68 (M15 2023–26, H1 2011–26, M1 1 y).
+  - The same threshold sets the exits (an opposite turn is the only close), so low values flip
+    often and pay the cost on weak evidence, high values hold through the turns they miss and
+    the long stuck trades return; around 0.3 the two balance, the exact best depends on a few
+    trades.
+  Replay p 0.4 / 0.5 / 0.6 / 0.4 + stop 6 ATR / 0.5 + stop 6 ATR, net USD (trades):
+    M1  1 y       −621 (901)    −261 (436)    −4 (217)      −1193 (1528)   −875 (792)
+    M5  1 y       +789 (109)    −160 (50)     +504 (19)     −304 (186)     −676 (97)
+    M15 1 y       +561 (35)     +690 (15)     +492 (8)      +287 (55)      −17 (26)
+    M30 1 y       +501 (19)     +70 (5)       +58 (3)       +513 (25)      +307 (8)
+    H1  1 y       +339 (3)      +311 (1)      −130 (1)      +175 (7)       +311 (1)
+    M15 2019–26   −478 (295)    −180 (123)    −146 (47)     −269 (537)     −1239 (249)
+    M30 2019–26   −844 (130)    +594 (51)     +2867 (22)    −839 (259)     +1445 (91)
+    H1  2012–26   +1940 (115)   −969 (38)     −2206 (13)    +1740 (208)    +1705 (76)
+    H4  2008–26   −6173 (30)    −1565 (17)    −6089 (5)     −3945 (64)     −726 (35)
+    D1  1992–2026 −558 (8)      −2109 (2)     +906 (2)      +2314 (12)     −1104 (4)
+  - Higher thresholds cut the losses on M1–M30 (M1 0.6 ≈ 0; M5 0.4 +789 vs touch +714; M15 1 y
+    +492 … +690) but with 3 … 109 trades a year; the long trades return (longest 45–686 days on
+    M15–H1 2012–26, years on H4 / D1).
+  - The best long-sample cells are H1 2012–26 p 0.4 +1940 (115 trades, ≈ +130 / year; with
+    stop 6 ATR +1740, worst −224) and M30 2019–26 p 0.6 +2867 (22 trades). No threshold is
+    positive on every sample; the sign flips between neighbouring values (H1 2012–26: 0.3 +563,
+    0.4 +1940, 0.5 −969), so the cells are not stable. Not built further.
+Follow-up 2 (user, 2026-12-13): decoupled entry / exit thresholds and a year-by-year check.
+  Built: InflectionTurnSig(p_exit=…): entry needs p >= p_min, closing a held trade on an opposite
+  turn needs p >= p_exit (default p_min). Replay (t167.py, t168_sum.py), net USD (trades); long
+  samples with positive years / all years:
+                 e.3 x.3       e.4 x.4       e.4 x.3       e.4 x.2       e.4 x.1       e.5 x.2       e.3 x.2       e.4 x.2 stop6
+    M1  1 y      −947          −621          −891          −1280         −1484         −465          −2122         −1761
+    M5  1 y      −346          +789          +115          −730          −310          −410          −1040         −876
+    M15 1 y      −173          +561          +97           −147          −206          −21           −549          −13
+    M30 1 y      +321          +501          +819          +189          −78           +101          −27           +222
+    H1  1 y      +208 (17)     +339 (3)      +375 (8)      +250 (10)     +183 (10)     +79 (2)       −24 (25)      +105 (10)
+    M15 2019–26  −2147 2/8     −478 3/8      −1725 3/8     −2734 1/8     −1796 1/8     −1285 3/8     −3532 0/8     −2179 2/8
+    M30 2019–26  −1289 2/8     −844 5/8      +679 4/8      −664 3/8      −1804 2/8     −363 4/8      −1577 3/8     −2052 3/8
+    H1  2012–26  +563 8/15     +1940 11/15   +1538 8/15    −670 5/15     −656 7/15     +711 10/15    −1856 6/15    +394 6/15
+    H4  2008–26  −1752 7/19    −6173 4/17    −3101 11/19   −2410 11/19   −847 11/19    −2442 3/15    −1295 9/19    −2004 10/19
+    D1  1992–2026 −5413 5/12   −558 5/8      −1130 5/12    −558 9/15     −702 11/17    +1101 4/6     −3375 12/23   +237 10/17
+  - A lower exit bar shortens the trades as intended (H1 2012–26 longest 161 → 56 → 34 → 12 days
+    for exit 0.4 → 0.3 → 0.2 → 0.1; M15 2019–26 45 → 21 → 9 → 4) but costs more than it saves:
+    it closes on weak opposite turns, cuts winners and adds trades (H1 2012–26 +1940 → +1538 →
+    −670 → −656). Only M30 1 y / 2019–26 gain from exit 0.3 (+819 / +679).
+  - Year by year, the one steady cell is H1 entry 0.4 / exit 0.4: positive in 11 of 15 years
+    (2015–26 all positive except 2022 −700; ≈ +130 / year, 5–10 trades a year), but it holds
+    trades up to 161 days and its worst trade is −1110. Entry 0.5 / exit 0.2 on H1: 10 of 15
+    years, +711. M15 loses in 5–8 of 8 years for every pair; M30 is 4–5 of 8; H4 / D1 rest on
+    1–11 trades a year and lose overall.
+  Verdict: decoupling trades stuck time for cost and does not lift the signal; the H1 0.4 / 0.4
+  cell is the only consistent lead (small, few trades, long holds). Not wired.
+
+TASK V1-T137:  [REPLAY 2026-12-13, not built]  Rework of the turn model: side from direction sources,
+               cost-aware target, walk-forward by year (follow-up to V1-T136, rework items 2 / 3 / 5;
+               items 4 / 6 = V1-T136 follow-up 2)
+  Why: V1-T135 / T136 trained on "did a zz4 turn happen" and took the side as the opposite of the
+  newer 20-bar extreme; the side was right only a little over half the time. Rework: let the side
+  come from direction sources, the turn metric gives timing only, and train on whether the trade pays.
+  Method (scratchpad t169.py, t169_sum.py; replay only):
+  - Features per bar t and side s (each signed by s): causal zigzag side 2 / 4 ATR (ZigZagSig) and
+    the 2-ATR extension, EMA 50 / 200 / 800 slopes (10 bars, ATR units), (RSI − 50), (%K − 50);
+    timing from inflection_turn: is the turn side = s, p_recent on / off that side, p_next5,
+    pullback, ATR / median, breath kind, breath energy left.
+  - Target: +b × ATR toward s before −b × ATR against it within 20 b closes (b = 1, 2, 4).
+  - Break-even hit rate P* = 0.5 + 1.41 p / (2 b ATR) (item 5: the cost against the barrier).
+  - Logistic regression, walk-forward by year (fit on all earlier years, trade the next); enter at
+    the next open when the better side's P >= P* + margin (0, 0.05, 0.10); exit at the barrier or
+    the time limit (a loss close: replay only). Net USD with swap, split by year.
+  - Baselines under the same exits: zigzag 2-ATR flip, EMA200-slope flip, V1-T136 turn side p >= 0.4.
+  Results, net USD (trades, positive years / years); test years H4 2010–26, H1 2014–26, M30 / M15
+  2021–26, D1 2001–26:
+                      model +0       model +0.05     zz2 flip        ema200 flip     turn p>=.4
+    H4  b1            −1084 6/17     −438 (75)       +873 9/17       −199 7/17       −156 4/17
+    H4  b2            −1533 6/17     −397 (81)       −591 5/17       +392 8/17       +378 6/17
+    H4  b4            −1211 6/17     +626 (42) 8/13  −2440 9/17      −140 8/17       −1578 7/17
+    H1  b1            −822 1/9       −57 (7)         −3326 2/13      −714 5/13       −595 6/13
+    H1  b2            −977 3/11      −56 (30)        −5527 2/13      −930 6/13       −801 4/13
+    H1  b4            +115 8/13      +396 (132) 9/12 −4576 4/13      −1004 7/13      −91 6/13
+    M30 b1            −162 3/6       none            −3141 1/6       −401 1/6        −565 2/6
+    M30 b2            +49 3/6        +66 (7)         −2025 0/6       −31 5/6         −1377 1/6
+    M30 b4            −434 2/6       −226 (56)       −2115 2/6       +624 4/6        −1727 1/6
+    M15 b1            −208 2/5       +38 (13)        −8798 0/6       −424 2/6        −811 1/6
+    M15 b2            −177 2/5       −268 (73)       −5690 0/6       −189 2/6        −1225 0/6
+    M15 b4            −753 0/6       +28 (166)       −4995 0/6       +624 4/6        −1742 1/6
+    D1  b1            +639 11/26     +1661 (70) 9/15 +828 13/26      +935 12/24      −102 6/15
+    D1  b2            +372 12/26     −255 (33)       +454 13/26      +5 13/24        −80 8/15
+    D1  b4            −542 5/11      +881 (7)        −4316 11/26     −1230 9/23      −1851 6/15
+  - Out of sample the model's hit rate sits at the break-even (0.46–0.53 vs P* 0.50–0.59 on M15–H4):
+    the direction sources plus the turn timing do not predict which side reaches the barrier first.
+    With a margin it trades rarely (often < 10 trades a year) and the sign follows a few trades.
+  - The one stable-looking cell is H1 b4 margin 0.05: +396 over 132 trades, 9 of 12 years positive
+    (≈ +30 / year). D1 b1 margin 0.05: +1661 over 70 trades, 9 of 15 years. Both are small.
+  - The plain sources are no better: the zigzag flip loses on M15–H1 in nearly every year; the
+    EMA200 flip at 4 ATR is +624 on M30 / M15 (4 of 6 years) but negative on H1 / H4 / D1. The
+    V1-T136 turn side loses under these exits too.
+  Verdict: neither the direction sources nor the turn timing, alone or combined, carry an edge
+  after costs on M15–H4 under symmetric barrier exits; D1 / H1 leads rest on few trades. Not built.
+  Remaining rework idea: none of items 2–6 lifted the turn model; further work on InflectionTurn
+  is not recommended until a new input (not the breath, not RSI / %K / EMA slopes) is found.
+
+TASK V1-T138:  [BUILT 2026-12-14, not wired; ANALYSIS]  BreathSwing / InflectionTurn with ADX, DI+, DI−
+               in place of OBV; review of the "turns are often pauses" insight (TASKS.txt TASK 120)
+  Change (breaking signature, no live caller):
+  - capp/physics/breath.py breath_swing(sd_close, sd_open, atr, stoch_k, rsi, adx, di_plus, di_minus, …):
+    obv_flow → adx_level = ln(ADX / 25); new adx_slope = (ADX_t − ADX_t−5) / 10 and
+    di_spread = |DI+ − DI−| / (DI+ + DI−); 14 features, COEF refit (OLS, M15 2018-11 … 2023-06, n 250).
+  - capp/physics/inflection.py inflection_turn(close, …, rsi, adx, di_plus, di_minus, …):
+    obv_side → di_side = leg × (DI+ − DI−) / (DI+ + DI−); new adx_level, adx_slope, di_side_slope =
+    leg × (spread_t − spread_t−5); 15 features, COEF refit (logistic / OLS, same window).
+  - capp/signals/inflection_sig.py InflectionTurnSig.update takes adx, di_plus, di_minus instead of obv.
+  - Formulas: docs/algo.txt §16.8. Scripts: scratchpad t170.py (BreathSwing), t171.py (InflectionTurn),
+    t172.py / t172_sum.py (pauses vs reversals, state).
+  Metric accuracy (out of sample M15 2023-26, M1 / M5 1 y, H1 2011-26, H4 2007-26, D1 1989-2026):
+  - BreathSwing, median |error| bars left all / alive, AUC "already ended":
+      14 with ADX / DI          2.44–2.70 / 3.06–3.46, 0.777–0.797
+      11 without ADX / DI       2.45–2.71 / 3.05–3.46, 0.777–0.797   (identical)
+      ADX / DI only             2.78–3.08 / 3.00–3.51, 0.634–0.663
+      survival only             4.00 / 3.00–4.00, 0.57–0.61
+  - InflectionTurn, all 15 vs without ADX / DI vs without breath: p_next5 AUC 0.62–0.65 / 0.63–0.66 /
+    0.62–0.65; p_recent AUC 0.83–0.85 in all three; bars to turn |error| 20–25 vs constant 24–28 in
+    all three; top-10 % p_recent turn-side move after 10 bars −1.2 … −2.1 p net (D1 −18 p), hit
+    0.36–0.49. ADX / DI duplicate what SD, RSI and the pullback already carry (as OBV did).
+  The insight (user): inhale / exhale and the turn points exist, but a turn is often a pause in the same
+  leg (consolidation, then expansion the same way), not a turn in trade. Counted against zz4 (M1–D1):
+  - SD(CP) peaks within 4 bars of a zz4 turn 20–30 %, SD troughs 11–17 %.
+  - 1-ATR price turns that are zz4 turns 15–18 %; ≈ 6.6–7.6 1-ATR turns per zz4 leg.
+  → Confirmed: about 5 in 6 local turns, and 3 in 4 breath ends, are pauses. V1-T125..T137 treated
+    breath ends / local turns as candidate reversals, which is most of why they lost.
+  Pause vs reversal at the causal confirmation of a 1-ATR turn (14 features signed by the old leg:
+  ADX level / slope, DI side / change, RSI, %K, SD / ATR, SD slope, pullback, 1-ATR leg size, 4-ATR
+  leg size, bars in leg, EMA200 side, ATR / median); logistic, walk-forward by year (quarter on 1-y files):
+                events   reversal share   AUC all   AUC without ADX / DI
+    M1  1 y     54789    0.18             0.781     0.776
+    M5  1 y      9855    0.16             0.793     0.783
+    M15 2018–26 25452    0.15             0.777     0.772
+    M30 2018–26 12183    0.15             0.780     0.779
+    H1  2011–26 10992    0.16             0.774     0.773
+    H4  2007–26  3351    0.16             0.775     0.777
+    D1  1989–26   988    0.15             0.782     0.785
+    Univariate AUC (reversal): RSI side 0.70–0.74, 1-ATR leg 0.70–0.74, DI side 0.68–0.71, 4-ATR leg
+    0.68–0.73, ADX slope 0.65–0.69, SD / ATR 0.63–0.66, ADX level 0.59–0.61, DI change 0.42–0.49.
+  Trade value from the confirmation (enter next open; ±b ATR barrier or 20 b bars; replay only, a loss
+  close), net USD (trades), positive periods:
+                 continue        reverse         model (rev top 20 %, cont bottom 20 %)   hindsight label
+    M1  b2       −11863 (13452)  −12147          −5493 (5883)  hit 0.51 / P* 0.71         +12065 hit 0.79
+    M5  b2       −2219           −2264           −861 (997)                                +8538  hit 0.77
+    M15 b2       −7221           −7862           −4814 (4335)  hit 0.50 / P* 0.55         +65223 hit 0.77
+    M30 b2       −3245           −4399           −3420                                     +44207 hit 0.77
+    H1  b2       −3074           −5240           −3277 (2211)  hit 0.49 / P* 0.52         +60113 hit 0.79
+    H4  b2       −3474           −849            −1176                                     +40215 hit 0.79
+    D1  b1       −15235          +12280 (599)    −570                                      +6257  hit 0.58
+    (b1 the same picture; hindsight b1 hit 0.65–0.67, positive from M5 up.)
+  - Knowing pause vs reversal would be worth a lot (hindsight hit 0.65–0.79 on every timeframe), but
+    an AUC of 0.78 on a 16 % base rate is not sharp enough: the model's top 20 % are still mostly
+    pauses, its bottom 20 % pauses that can deepen to < 4 ATR, and its trades hit 0.48–0.51.
+  State reading (user: "identify the exact current state, then follow the trend"): bar-by-bar zz4 leg
+  side, share of bars right: causal 2-ATR zigzag 0.69–0.70, DI sign 0.64–0.69, causal 4-ATR zigzag
+  0.62–0.66 (confirms 12–18 bars late), EMA200 slope 0.55–0.64. The zz4 leg is ≈ 7.4 ATR (median, mean
+  ≈ 10) on every timeframe; costs are 0.83 ATR on M1, 0.33 M5, 0.19 M15, 0.13 M30, 0.09 H1, 0.04 H4.
+  A causal k-ATR zigzag gives up ≈ 2 k ATR per leg (k in, k out), so the 2-ATR side keeps ≈ 3.4 ATR
+  of a median leg before whipsaws, which the V1-T137 zz2-flip replay shows the whipsaws consume.
+  Review of the thinking:
+  - Right: breath and turn points are real and regular (V1-T125), and most of them are pauses, not
+    trade turns. This reframes the question from "where is the next turn" to "is this local turn a
+    pause or a reversal", which the inputs answer far better (AUC 0.78 vs 0.63 for "turn in 5 bars").
+  - Right: the base metrics should be accurate on their own first. They are now as accurate as these
+    inputs allow; ADX / DI, OBV, SD slopes and SD of SD all add ≈ 0 over SD level / pullback / RSI.
+  - Caution: "as close as possible on historic data" invites over-fitting; every check here is
+    walk-forward (fit on earlier years only), and the gains that survive are the ones above.
+  - Gap: knowing the state is worth a lot only if it is known early. The pause / reversal model is
+    the first input in this series with a large hindsight value and a strong AUC; the remaining
+    question is sharpness at the extremes, not more indicators.
+  Next candidates (not built): (1) sharpen pause vs reversal with a second confirmation (2nd 1-ATR
+  turn, i.e. a lower high / higher low) or a 1.5–2 ATR confirmation; (2) use P(pause) as a hold
+  sensor for an open trade at each local turn (pause → hold, reversal → close) instead of as an entry;
+  (3) asymmetric exits that match the label (a pause can deepen to < 4 ATR).
+
 ================================================================================
 10. TASK STATUS BOARD (update as work lands)
 ================================================================================
+  V1-T136  B+R     DONE        InflectionTurnSig (capp/signals/inflection_sig.py, TASK 119): removes long stuck trades but loses on M1–M15 and long samples; not wired
+  V1-T137  R       DONE        Side model + cost-aware target, walk-forward (replay only): no consistent edge on M15–H4; D1 lead on few trades; not built
+  V1-T138  B+R     DONE        Metrics refit with ADX / DI (no accuracy change); ~84 % of local turns are pauses, AUC 0.78 pause vs reversal, not tradable yet; not wired
   V1-T135  B+A     DONE        InflectionTurn metric capp/physics/inflection.py (TASK 118): P(turn next 5) AUC 0.63–0.66, breath inputs add nothing, no direction edge; not wired
   V1-T134  B+A     DONE        BreathSwing metric capp/physics/breath.py (TASK 117): bars left ±2.2–2.7 (constant 4.0), mostly spotting ended breaths; not wired
   V1-T133  B+R     DONE        TurnZoneSig (self-tuning P(turn next 5 bars), capp/signals/turn_zone.py) + replay as entry gate / close on touch: no consistent gain, not wired
