@@ -817,6 +817,9 @@ Out of scope (unless a task explicitly reopens them):
   V1-T136 DONE       TASK 119: InflectionTurnSig (close against the turn, else trade the turn's side; reenter / ATR close variants), replay M1–D1 (2026-12-13)
   V1-T137 DONE       Rework of the turn model (items 2 + 3 + 5): side from direction sources, cost-aware barrier target, walk-forward by year (2026-12-13)
   V1-T138 DONE       TASK 120: BreathSwing / InflectionTurn with ADX / DI+ / DI− in place of OBV (refit), pause vs reversal at local turns, state reading (2026-12-14)
+  V1-T139 DONE       TASK 120 follow-up a→b→c: second confirmation of a reversal, reversal close on touch trades, confirmed + deep close with side lock (2026-12-14)
+  V1-T140 DONE       TASK 121: confirmed-reversal close + pause on entries (0.5 / 1 / 2 days) + side lock on touch, M1–H1 (2026-12-14)
+  V1-T141 DONE       TASK 122: touch → retention gap: wick vs close touch, close touch 2.8 … 0.2 p on M1–D1 (2026-12-14)
   V1-T77..T83 PLANNED  architecture refactor roadmap (TASK 68): BarContext + metrics consolidation, incremental indicators, shared engine + Broker, StateStore keyed by position_id, Signal contract + SignalSet, profiles as data, legacy quarantine; review docs/task68_architecture_review.md (2026-12-08)
   V1-T76 PLANNED     sensor parameters per timeframe (TASK 65 / 66): tunable list + armed-flip experiments E1–E4 (docs/algo.txt §14.10–14.11); notes only, no code (2026-12-07)
   V1-T75 BUILT       logit pass in the touch window (TASK 63 + w follow-up): LogitSensor OR-ed with touch, w = min(1, 30 / TF minutes) (logit_w_for_tf); opt-in profile s10_touch_logit (2026-12-07)
@@ -7251,12 +7254,145 @@ TASK V1-T138:  [BUILT 2026-12-14, not wired; ANALYSIS]  BreathSwing / Inflection
   sensor for an open trade at each local turn (pause → hold, reversal → close) instead of as an entry;
   (3) asymmetric exits that match the label (a pause can deepen to < 4 ATR).
 
+TASK V1-T139:  [REPLAY 2026-12-14, not built]  Second confirmation of a reversal, then the pause / reversal
+               call as a close sensor on touch trades, then exits matched to the label (TASK 120
+               follow-up, user order a → b → c: "a second confirmation, like the touch sensor ...
+               listening to the ground for more signals; cheap indicators, ATR based touch and others")
+  Scripts (scratchpad): t173.py / t173_sum.py (a), t174.py / t174_sum.py (b), t175.py (c).
+  (a) After a causal 1-ATR turn is confirmed (price 1 ATR back), wait up to 40 bars for a second
+  confirmation on the new side; if price first resumes past the turn it is a pause (no call). Judged
+  against zz4 (reversal = the turn becomes a zz4 pivot; base rate 0.15–0.18), M1 / M5 1 y, M15 / M30
+  2018–26, H1 2011–26, H4 2007–26, D1 1989–2026:
+                              precision   recall      lag bars   leg left ATR
+    1-ATR turn alone          0.15–0.18   1.00        0          4.9–5.5
+    pull 1.5 / 2 ATR          0.20–0.24   0.89–0.93   1–3        4.3–5.2
+    touch +0.5 ATR in 5 bars  ≈ 0.21      ≈ 0.65      2          ≈ 5.0
+    lower high / higher low   0.17–0.20   0.93–0.96   6–8        4.0–4.4
+    DI cross                  0.35–0.41   0.68–0.75   3–5        3.8–4.4
+    RSI crosses 50            0.39–0.44   0.73–0.82   3–4        3.8–4.5
+    close past EMA50          0.42–0.48   0.67–0.78   4–5        3.7–4.4
+    2 of / all 3 crosses      0.36–0.45   0.71–0.85   4–7        3.5–4.4
+  - The ATR checks (depth, touch, structure) hardly separate pauses from reversals: pauses pull back
+    that far too. The momentum crosses do (≈ 2.5 × the base rate at ¾ recall), but they carry the
+    same information, so stacking them does not raise precision.
+  - Traded on the new side with ±1 / 2 / 4 ATR barriers: hit ≈ 0.50 on M1–H1, losing in nearly every
+    period (best H1 all 3 + 2 ATR, b4 +1178, 8 / 16 years). H4 / D1 gain even without a confirmation
+    (D1 reverse at every 1-ATR turn b1 +13705, 24 / 34 years: D1's short-range mean reversion).
+  (b) Sensor on open touch trades: CLOSE when a reversal against the trade is confirmed (RSI cross,
+  all 3 crosses, all 3 + 2 ATR); modes any P/L, only in a loss, only in profit. Net USD with swap:
+                 touch            rsi close          all 3 close    all 3 + 2 ATR close
+    M1  1 y      +646 (579)       −16451 (17272)     −17241         −16673
+    M5  1 y      +684 (305)       −3587 (4191)       −5230          −5090
+    M15 1 y      −117 (173)       −1514              −1649          −1581
+    M30 1 y      +314 (107)       −38                −237           +6
+    H1  1 y      −801 (4)         −184               −393           −324
+    M15 2018–26  −4944 (166)      −9402              −8740          −8309
+    H1  2011–26  −9350 (16)       −3984              −2050          −1499 (6 / 16 years)
+  - A confirmed reversal against a trade nearly always finds it in a loss ("only in a loss" = "any");
+    "only in profit" never fires (retention closes first). The close removes the stuck trades
+    (longest 2–19 days, worst ≈ −300) but each close frees a new entry: trades × 10–80, most lose
+    their cost. Better than touch only where touch held one huge stuck trade (H1).
+  (c) Matched exit: CLOSE only when a reversal against the trade is confirmed AND the loss >= c × D1
+  ATR (ATR14 of completed UTC days; c 0.5 / 1 / 1.5, V1-T114's depth), with or without a side lock
+  (after such a close, no entry against the confirmed new side until a later reversal flips it):
+                 touch          best cell                          other cells
+    M1  1 y      +646 (579)     all3p2 c1.5 lock −986 (1993)      −1148 … −2531 (c 0: −13659 …)
+    M5  1 y      +684 (305)     rsi c1.5 lock −1037 (1011)        −1037 … −2876
+    M15 1 y      −117 (173)     all3p2 c0.5 lock +88 (962)        −661 … +5
+    M30 1 y      +314 (107)     rsi c0.5 +170 (498)               −886 … +139
+    H1  1 y      −801 (4)       all3p2 c0 lock −29 (340)          −799 … −41
+    M15 2018–26  −4944 (166)    rsi c1.5 lock −174 (5155)         −7937 … −469
+    H1  2011–26  −9350 (16)     all3p2 c1.5 lock −1244 (3777)     −4566 … −1415 (5–6 / 16 years)
+  - The depth gate makes the close rare (M1 38–206 closes a year, 1–4 a week) but the trade count still
+    triples (M1 579 → 1729–4014): the stuck trades held the book for weeks, and the freed time fills with
+    candle-vote entries of a lower edge (trade point 1). The side lock adds +100 … +1500 in most cells,
+    not enough.
+  - On the long samples it cuts the loss by 70–97 % (M15 −4944 → −174, H1 −9350 → −1244), all by removing
+    the one multi-year stuck trade; positive years stay 2–6 of 9 / 16. On M1 / M5, where touch wins, it
+    costs 1600–3000 a year.
+  Verdict: the second confirmation is real (momentum crosses ≈ 0.45 precision), but neither as an entry
+  nor as a close (any depth, deep, ± side lock) does it beat touch on M1–H1; same wall as V1-T118 / T120:
+  a close that frees time adds lower-edge trades. Not built. Kept as reference values. If pursued: use the
+  confirmed reversal only as a notify-only stuck-trade alert (parked, trade point 2), or gate the
+  re-entries after a close (side lock plus a cooling of 1 D1 bar) so freed time is not refilled at once.
+
+TASK V1-T140:  [REPLAY 2026-12-14, not built]  Confirmed-reversal close + a pause on re-entries + side lock
+               (TASKS.txt TASK 121: "keep the close, but also limit re-entries after it: the side lock
+               plus a pause of about one day"; "momentum crosses catching three quarters of reversals")
+  Setup (scratchpad t176.py, t174_sum.py): touch profile; on an open trade, CLOSE when a reversal against it
+  is confirmed (V1-T139 marks: RSI 50 cross, or all 3 crosses + 2 ATR) and the loss >= c × D1 ATR (c 0, 1,
+  1.5); after the close no entries at all for 0.5 / 1 / 2 days, then the side lock (entries only on the
+  confirmed new side until a later reversal flips it). Net USD with swap (trades):
+                 touch           V1-T139 (b) rsi   best TASK 121 cell                       range of the 18 cells
+    M1  1 y      +646 (579)      −16451            all3p2 c0 2 d −532 (384)                 −1735 … −532
+    M5  1 y      +684 (305)      −3587             rsi c0 2 d −665 (525)                    −1874 … −665
+    M15 1 y      −117 (173)      −1514             all3p2 c0 2 d −18 (461)                  −1189 … −18
+    M30 1 y      +314 (107)      −38               rsi c1 2 d +577 (368)                    −830 … +577
+    H1  1 y      −801 (4)        −184              rsi c0 1 d −6 (273)                      −700 … −6
+    M15 2018–26  −4944 (166)     −9402             all3p2 c1.5 2 d +6 (4858), 3 / 9 years   −6256 … +6
+    H1  2011–26  −9350 (16)      −3984             all3p2 c1.5 0.5 d −604 (3765), 6 / 16    −3224 … −604
+  - The pause works as intended: with no depth gate a 1–2 day pause cuts the trade count from 10–80 × touch
+    (V1-T139 b) to ≈ 0.7–3 × and most of that loss; 2 days is usually best. Stuck trades stay out (longest
+    0.1–40 days, worst −40 … −490).
+  - It never beats touch on M1 / M5 (touch +646 / +684 vs −532 / −665): the closed trades there would mostly
+    have recovered, and the pause also skips good entries. It beats touch on M30 1 y (one cell, neighbours
+    −830 … +577) and on the long samples (by removing touch's one multi-year stuck trade), where the best
+    cells reach ≈ break-even (M15 2018–26 +6, H1 2011–26 −604) with 3 / 9 and 6 / 16 positive years.
+  Verdict: the pause plus side lock turns the V1-T139 close from a large loss into ≈ break-even where touch
+  holds a stuck trade, but costs 1200–1400 a year where touch works (M1 / M5). No setting is better on both;
+  not built. Fits the evidence that on M1 / M5 holding losers until they recover stays best (V1-T118), and
+  that the gap to close is the touch → retention zone (TASK 122).
+
+TASK V1-T141:  [REPLAY 2026-12-14, not built]  The touch → profit-retention gap per timeframe (TASKS.txt TASK 122:
+               "match both touch sensor at 2.8 p and profit at 2.8 p; for H1 slowly widen the gap by reducing
+               touch's 2.8 p; each time frame will have its own gap … an ideal curve")
+  Finding in the code first: the two sides use different prices. TouchSensor passes on a candle's high / low
+  (wick) reaching k × ATR (0.1 ATR); ProfitRetentionSensor arms on closes (peak close P/L × 0.95 > 2.2 p ×
+  arm factor ≈ 2.78 p). A wick touch at 2.8 p therefore still leaves the gap open (a 2.8 p wick, no 2.78 p
+  close), and on H1+ a 2.8 p wick is ≈ 0.2 ATR, passed by every trade. Replay adds a CLOSE touch (pass when a
+  closed candle is X p in profit within the same 20 candles); X = 2.8 p means pass ⇒ armed (no gap).
+  Scripts: scratchpad t177.py (TouchSensor patched in the script only: k = 1000 + p wick pips, 2000 + p close
+  pips), t174_sum.py. Net USD with swap (trades):
+                 touch 0.1ATR    wick 2.8      close 2.8 (no gap)  2.4       2.0       1.6       1.2       0.8      0.4      0.2
+    M1  1 y      +646 (579)      −1136         −16925 (18828)      −4125     −3005     −1507     −479      −74      +162     −661
+    M5  1 y      +684 (305)      −37           −4917 (4344)        −1539     −1791     −1054     −490      −121     −96      −35
+    M15 1 y      −117 (173)      −191          −857 (1547)         −794      −402      −402      −278      −228     −184     −183
+    M30 1 y      +314 (107)      +645          −824 (769)          −10       +196      +322      +546      +554     +609     +643
+    H1  1 y      −801 (4)        −801          −536 (360)          −485      −485      −485      −464      −683     −683     −628
+    M15 2018–26  −4944 (166)     −4483         −6132 (13170)       −2026     −498      −4864     −5138     −5051    −5023    −5018
+    H1  2011–26  −9350 (16)      −9350         −6385 (6733)        −9248     −9145     −8651     −8958     −8760    −8697    −8593
+    H4  2007–26  −306 (169)      −369          +12105 (2404)       +12109    +12537    +13486    +13117    +12895   +12895   +11848
+    D1  1989–26  +2146 (190)     +1004         +27053 (902)        +27160    +27732    +27837    (same to 0.2)
+  - Zero gap (close 2.8 p) removes every stuck trade on every timeframe (longest 2–34 days, worst −103 … −587):
+    passing now means retention is armed. But on M1–H1 the 20-candle close window fails most trades, each pays
+    the cost: M1 −16925, H1 2011–26 −6385 (−0.95 / trade).
+  - Any gap brings the stuck trade back (H1 2011–26: a 0.4 p gap → one trade held 14 years, −9023; M15 2018–26
+    1.6 p → 1735 days). Below H4 the result is decided by whether one such trade occurs, so the "best" gap
+    jumps between neighbours and between samples (M15 1 y best 0.2 p, 2018–26 best 2.0 p; H1 1 y 1.2 p,
+    2011–26 2.8 p).
+  - Best X per sample (gap = 2.8 − X): M1 0.4 p (+162 < touch +646), M5 0.2 (−35 < +684), M15 1 y 0.2 (−183),
+    M15 2018–26 2.0 (−498, 5 / 9 years, vs −4944), M30 0.2 (+643 > +314), H1 1 y 1.2 (−464), H1 2011–26 2.8
+    (−6385), H4 1.6 (+13486, 13 / 18 years), D1 flat ≤ 2.0 (+27837). In ATR terms X / ATR ≈ 0.24 M1, 0.06 M5,
+    0.03 M30, 0.08 H1, 0.05 H4: no monotone curve over the timeframes.
+  - H4 / D1: the close touch is much better than the wick touch, but like V1-T112 the total is early-years heavy:
+    H4 close 2.8 +12105 with +10947 in 2007–09, since 2017 +181 (close 1.6 since 2017 +1353); D1 +27053 with
+    ≈ +25000 before 2005, since 2017 +1245. Still better than touch since 2017 (H4 −3618, D1 −2113), because
+    touch holds one multi-year trade there.
+  Verdict: the gap is real and in the code it is wider than it looks (wick vs close). It does not follow a
+  timeframe curve: a gap > 0 lets the occasional stuck trade back, and with one position that single trade
+  decides the sample. Zero gap removes stuck trades but its cost is set by the 20-candle window. Next lever
+  (not run): keep the gap at 0 (close touch = retention arm) and tune the window N per timeframe instead,
+  which trades the cost of failed trades against waiting time without reopening the gap. Not built.
+
 ================================================================================
 10. TASK STATUS BOARD (update as work lands)
 ================================================================================
   V1-T136  B+R     DONE        InflectionTurnSig (capp/signals/inflection_sig.py, TASK 119): removes long stuck trades but loses on M1–M15 and long samples; not wired
   V1-T137  R       DONE        Side model + cost-aware target, walk-forward (replay only): no consistent edge on M15–H4; D1 lead on few trades; not built
   V1-T138  B+R     DONE        Metrics refit with ADX / DI (no accuracy change); ~84 % of local turns are pauses, AUC 0.78 pause vs reversal, not tradable yet; not wired
+  V1-T139  R       DONE        Momentum crosses lift reversal precision to 0.4–0.48; as a close on touch (any depth, or >= 0.5–1.5 D1 ATR, ± side lock) removes stuck trades but loses on M1–H1; not built
+  V1-T140  R       DONE        Pause after the close cuts V1-T139 losses 50–95 % and keeps stuck trades out, but beats touch only on M30 / long samples, never on M1 / M5; not built
+  V1-T141  R       DONE        Touch passes on wicks, retention arms on closes: only a close touch closes the gap; zero gap = no stuck trades but costs on M1–H1; H4 / D1 gain (mostly early years); no gap curve; not built
   V1-T135  B+A     DONE        InflectionTurn metric capp/physics/inflection.py (TASK 118): P(turn next 5) AUC 0.63–0.66, breath inputs add nothing, no direction edge; not wired
   V1-T134  B+A     DONE        BreathSwing metric capp/physics/breath.py (TASK 117): bars left ±2.2–2.7 (constant 4.0), mostly spotting ended breaths; not wired
   V1-T133  B+R     DONE        TurnZoneSig (self-tuning P(turn next 5 bars), capp/signals/turn_zone.py) + replay as entry gate / close on touch: no consistent gain, not wired
