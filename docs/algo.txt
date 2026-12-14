@@ -1135,3 +1135,149 @@ Execution policy (all strategies)
       touch_bayes                  2        3        AnyOf(Touch, Bayes), N 20
     Best: M1 guard ≈ touch_logit (+893 / +894); M5–H1 touch_logit (+947, +679, +1026,
     +890 vs guard +657, +160, −383, +218). The guard window is a loss close: opt-in only.
+
+
+16. BREATH SWING AND INFLECTION TURN: HEURISTIC MODELS (TASKS 109–118, 2026-12-13)
+================================================================================
+
+How the breath lengths and the turn (inflection point) timings are estimated. Numbers,
+tests and verdicts: docs/design_v1.txt V1-T125 … V1-T135. All models are causal: each reads
+closed bars only. Distances are in pips; lengths are in bars (the same on every timeframe).
+
+16.1 The breath (V1-T125)
+  SD(CP) = standard deviation of the closes over 21 bars (EMA), in pips; SD(OP) the same on
+  the opens. A breath is one swing of SD(CP), cut by a relative hysteresis of 10 %:
+    a peak is confirmed when SD has fallen 10 % from its running high,
+    a trough when it has risen 10 % from its running low.
+  The extreme starts the next breath: trough → INHALE (SD rising), peak → EXHALE (SD falling).
+  The breath is known from its confirmation bar on, ≈ 3 bars after its start.
+  Code: capp.physics.breath.breath_pivots(sd, rev=0.10) → [(extreme bar, kind, confirmation bar)].
+  Typical lengths (M15 2018–26, 8072 per kind), quantiles 5 / 25 / 50 / 75 / 95 %:
+    inhale 3 / 6 / 10 / 13 / 23 bars,   exhale 3 / 7 / 12 / 17 / 30 bars.
+  These quantiles (5 … 95 % in 5 % steps) are the prior PRIOR_LEN of 16.3.
+
+16.2 Breath-length heuristic v1: tercile factors (V1-T130; analysis, not in code)
+  At the confirmation bar d of a breath that started at a:
+    bars left ≈ 8 × (f_level × f_rate × f_rsi × f_k × f_atr) ^ α      α inhale 0.80, exhale 0.70
+    total length ≈ (d − a) + bars left
+  Each factor depends on the tercile of its input (fit on M15 2018–23):
+                    input                              inhale cuts / factors (low, mid, high)    exhale cuts / factors
+    f_level         SD(CP) / ATR                       0.78 | 0.99 → 1.25 1.00 0.75               1.03 | 1.43 → 0.62 1.00 1.50
+    f_rate          (SD[d]/SD[a] − 1) / (d − a)        0.060 | 0.126 → 0.88 1.00 1.12             0.030 | 0.045 → 1.12 1.12 0.88
+    f_rsi           |RSI(21) − 50|                     6.0 | 11.9 → 0.88 1.00 1.12                4.1 | 9.8 → 0.88 1.00 1.38
+    f_k             |%K(5/3/3) − 50|                   23 | 34 → 1.00 1.00 1.00                    12 | 25 → 1.00 1.00 1.12
+    f_atr           ATR / its 200-bar median           0.80 | 1.04 → 1.12 1.00 0.88               0.92 | 1.18 → 0.81 1.00 1.62
+  Quality: ranks short / long (5–6 vs 9–12 bars left), ±3.4–4.8 bars.
+
+16.3 BreathSwing metric (V1-T134; capp.physics.breath.breath_swing)
+  Step 1, current breath: breath_pivots on the last n bars (n ∈ 1000, 500, 250, 100, 50, 20;
+    default 250). kind = the last pivot's kind, age = bars since its extreme.
+  Step 2, Bayes / survival: the sample of breath lengths of the same kind =
+    the completed breaths in the window (weight 1 each) + PRIOR_LEN (19 pseudo-breaths,
+    weight 5 / 19 each, so the prior counts as 5 breaths).
+    Keep the lengths L > age; residuals r = L − age.
+    survival median m = weighted median of r.
+    (No L > age: r = {0.25 × age, 0.5 × age}, at least 1.)
+  Step 3, log-linear ("logit") adjustment:
+    remaining = max(1, m × exp(b0 + Σ βi · zi))    (exponent clipped to ±2)
+    zi (missing → left out):
+      log_sd_atr    log(SD(CP) / ATR)
+      sd_lead       kind × (SD(CP) − SD(OP)) / SD(CP)
+      sd_pullback   kind × (SD(CP) / breath's extreme SD − 1)  (≤ 0: SD has turned against the breath)
+      rsi_dist      |RSI − 50| / 10
+      k_dist        |%K − 50| / 25
+      log_atr_rel   log(ATR / median ATR of the window)
+      obv_flow      (OBV now − OBV at the breath's start) / Σ|ΔOBV| over the breath
+      sdc_slope     kind × (SD(CP)[t] − SD(CP)[t−5]) / 5 / SD(CP)[t]
+      sdo_slope     the same for SD(OP)
+      slope_diff    sdc_slope − sdo_slope
+      sd_of_sd      std of the last 21 SD(CP) values / their mean
+      breath_rate   kind × (SD(CP)[t] / SD(CP)[start] − 1) / age
+    Coefficients (least squares on log(true bars left / m), M15 2018-11 … 2023-06, n 250):
+                     inhale      exhale
+      log_sd_atr     −1.332      +1.060
+      sd_lead        +2.376      +1.208
+      sd_pullback   +10.522     +16.238
+      rsi_dist       +0.155      −0.028
+      k_dist         +0.224      −0.148
+      log_atr_rel    −0.127      +0.475
+      obv_flow       +0.021      −0.013
+      sdc_slope      +2.731      −0.238
+      sdo_slope      +2.001      +0.654
+      slope_diff     +0.730      −0.892
+      sd_of_sd       +0.737      +0.401
+      breath_rate    −0.144      −8.062
+      intercept b0   −1.174      −0.084
+    Reading: a pullback of SD from the breath's extreme (it has started to turn) shrinks the bars
+    left strongly; an inhale with SD rising fast (both slopes up) and wide SD swings (SD of SD)
+    lasts longer; an exhale that is already falling fast (breath rate) ends sooner.
+  Outputs: remaining (bars), remaining × period (seconds), total = age + remaining,
+    energy_left = remaining / total; quartiles and probabilities from the residuals × the
+    adjustment: p_end_next = P(r × adj ≤ 1), p_more5 = P(r × adj ≥ 5).
+  Quality: bars left ±2.2–2.7 (constant 4.0), mostly by spotting breaths already over (AUC
+  0.78–0.80); live breaths ±3.1–3.5. n hardly matters. Probabilities rank well, run low.
+
+16.4 Where price turns sit in the breath (V1-T125 / V1-T131)
+  Turn = a zz4 pivot (closes reverse 4 × ATR). Offset = SD extreme bar − price turn bar:
+    SD peak  ≈ +1 bar (the price turns one bar before SD peaks), IQR −4 … +4
+    SD trough ≈ −2 bars
+  56–66 % of turns fall in an inhale, a median 0.33–0.44 of its length before the SD peak;
+  the rest in an exhale, 0.27–0.33 of its length after the peak. 34–45 % of turns lie within
+  ±2 bars of an SD peak (chance ≈ 21 %). A leg (turn to turn) lasts 33–56 bars = 3–4 breaths.
+  Breath clock: progress = (bars since the breath's start) / (estimated length, 16.2).
+  P(turn within ±2 bars) by progress (M15 training, base 0.082):
+                0–0.25  0.25–0.5  0.5–0.75  0.75–0.9  0.9–1.1  1.1–1.5  1.5–2.5  > 2.5
+    inhale      0.140   0.133     0.118     0.114     0.112    0.112    0.111    0.093
+    exhale      0.058   0.052     0.047     0.039     0.046    0.043    0.032    0.025
+  The kind matters (2–3 ×), the clock barely does.
+
+16.5 Turn zone (V1-T133; capp.signals.turn_zone.TurnZoneSig, stateful, self-tuning)
+  Label: bar t = 1 if a causal 4-ATR zigzag pivot lies in (t, t + 5], decided 60 bars later.
+  Naive Bayes with decayed counts (half-life 10000 bars):
+    P(turn | x) ∝ P(turn) × Π P(bin_i | turn),  Laplace +1, counts × 0.5^(1 / 10000) per bar
+    bins: breath kind × progress (0.25 / 0.5 / 0.75 / 1.0 / 1.5), |RSI − 50| (5 / 10 / 15 / 20),
+    bars since the 20-bar close extreme (1 / 2 / 4 / 8)
+    breath length for progress: bars to confirmation + decayed mean bars left per kind ×
+    SD/ATR tercile (cuts inhale 0.78 / 0.985, exhale 1.03 / 1.43; 8 before data)
+  zone = P / decayed base rate ≥ 1.8 once 2000 bars are labelled.
+  Quality: AUC 0.62–0.64; zone on 17–20 % of bars with P(turn) 0.14–0.19 vs 0.07–0.09 outside.
+
+16.6 InflectionTurn metric (V1-T135; capp.physics.inflection.inflection_turn)
+  Leg: from the last 20 closes, the later extreme decides: high later → leg up (+1), turn_side −1.
+  Inputs z: breath_kind, energy_left, log(bars left), P(breath ends next bar) (16.3);
+    rsi_side = leg × (RSI − 50) / 10;  k_side = leg × (%K − 50) / 25;  log(ATR / median);
+    obv_side = −leg × OBV flow since the extreme / Σ|ΔOBV|;  log(1 + bars since the extreme);
+    at_ext (bars since = 0);  pullback from the extreme / ATR;  log(leg size / ATR).
+  Models (M15 2018-11 … 2023-06):
+    p_next5  = σ(b0 + β·z)   P(zz4 turn in the next 5 bars)          logistic
+    p_recent = σ(b0 + β·z)   P(zz4 turn in the last 3 bars)          logistic
+    bars_to_turn = exp(b0 + β·z), ≥ 1                               least squares on log bars
+                           p_next5    p_recent   log_bars
+      breath_kind          +0.037     +0.078     −0.001
+      energy_left          −0.009     −0.153     +0.050
+      log_breath_left      −0.016     +0.095     +0.002
+      breath_p_end         −0.156     +0.282     +0.026
+      rsi_side             +0.264     +0.502     −0.105
+      k_side               +0.090     +0.166     −0.016
+      log_atr_rel          −0.320     +0.092     +0.243
+      obv_side             −0.264     −0.263     +0.057
+      log_bars_since_ext   −0.254     −3.295     +0.050
+      at_ext               −0.036     −2.907     −0.066
+      pullback_atr         −0.053     +1.230     −0.011
+      log_leg_atr          −0.149     +0.225     −0.004
+      intercept            −2.014     −1.019     +3.471   (e^3.47 ≈ 32 bars)
+    Reading: a turn is likelier soon when RSI is stretched on the leg's side and ATR is low
+    against its median; "just turned" is mostly a fresh extreme (1–2 bars old) with a pullback.
+    The breath inputs carry ≈ 0 (the model without them scores the same).
+  Quality: p_next5 AUC 0.63–0.66 (top 10 %: 2 × base); p_recent AUC 0.83–0.85 (top 10 %: 3–4 ×);
+  bars to turn ±20–25 (constant ±24–28); trading turn_side after p_recent loses the cost.
+
+16.7 Summary
+    model                     predicts                       best result                      in code
+    breath factors (16.2)     bars left at confirmation       short / long ranking, ±3–5 bars  no (analysis)
+    BreathSwing (16.3)        bars / time left in a breath    ±2.2–2.7 bars (constant 4.0)     capp/physics/breath.py
+    breath clock (16.4)       P(turn) by breath progress      kind 2–3 ×, clock ≈ flat         no (analysis)
+    TurnZoneSig (16.5)        P(turn in next 5), adaptive     2 × base in the zone             capp/signals/turn_zone.py
+    InflectionTurn (16.6)     P(turn next 5 / just past),     AUC 0.64 / 0.84, ±20 bars        capp/physics/inflection.py
+                              bars to turn
+  None tells the trade's direction; none is wired into a profile.

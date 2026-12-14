@@ -812,6 +812,8 @@ Out of scope (unless a task explicitly reopens them):
   V1-T131 DONE       TASK 115: price turns vs SD breath ends (offsets) and a causal turn-probability heuristic, M1–D1 (2026-12-12)
   V1-T132 DONE       TASK 116: Bayesian trend continuation / turn from SD, RSI, ATR, %K, M1–D1 (2026-12-12)
   V1-T133 DONE       TurnZoneSig built (not wired) + candle vote / turn zone replay M1–H1 (2026-12-13)
+  V1-T134 DONE       TASK 117: BreathSwing metric (bars / time left in the breath; survival + log-linear adjustment), M1–D1 (2026-12-13)
+  V1-T135 DONE       TASK 118: InflectionTurn metric (P(turn next 5 / just past), bars to turn) on BreathSwing + ATR / %K / RSI / OBV, M1–D1 (2026-12-13)
   V1-T77..T83 PLANNED  architecture refactor roadmap (TASK 68): BarContext + metrics consolidation, incremental indicators, shared engine + Broker, StateStore keyed by position_id, Signal contract + SignalSet, profiles as data, legacy quarantine; review docs/task68_architecture_review.md (2026-12-08)
   V1-T76 PLANNED     sensor parameters per timeframe (TASK 65 / 66): tunable list + armed-flip experiments E1–E4 (docs/algo.txt §14.10–14.11); notes only, no code (2026-12-07)
   V1-T75 BUILT       logit pass in the touch window (TASK 63 + w follow-up): LogitSensor OR-ed with touch, w = min(1, 30 / TF minutes) (logit_w_for_tf); opt-in profile s10_touch_logit (2026-12-07)
@@ -6924,9 +6926,110 @@ Verdict: the turn zone carries the expected ≈ 2 × timing information but it d
   a consistent gain as an entry gate or a profit close on M1–H1. Kept as a signal class
   (logged-only candidate); not wired into a profile.
 
+TASK V1-T134:  [BUILT 2026-12-13, not wired; EVALUATED]  BreathSwing metric: bars / time left in the current breath (TASKS.txt TASK 117)
+
+Request (user): a metric that returns numbers only (patterns go to a signal or sensor): from
+  SD(CP), SD(OP), ATR, Stochastic, RSI, OBV and the previous N candles (N = 1000, 500, 250, 100,
+  50, 20), the remaining length of the breath swing in bars and / or time, estimated
+  probabilistically (Bayes / logit): "how much energy is left in the breath". User addition
+  (2026-12-13): include the slopes of the SDs and the SD of SD.
+Built: capp/physics/breath.py (L2, pure, exported from capp.physics): breath_swing(sd_close,
+  sd_open, atr, stoch_k, rsi, obv, n=250, period_seconds=None, rev=0.10, prior_weight=5, coef=None)
+  → BreathSwingReading(kind, age, remaining, remaining_q25 / q75, remaining_seconds, total,
+  energy_left = remaining / total, p_end_next, p_more5, survival_median, adjust, n_breaths, z);
+  breath_pivots(sd, rev); BREATH_N; alias breathSwing. 45 µs (n 20) … 183 µs (n 1000) per call.
+  1. Breath pivots on SD(CP) in the last n bars (10 % hysteresis, causal); age = bars since the
+     current breath's SD extreme.
+  2. Bayes / survival: completed breaths of the same kind in the window + a prior of pseudo-
+     breaths (PRIOR_LEN = M15 2018–26 length quantiles 5 … 95 %, weight 5), conditioned on L > age.
+  3. Log-linear ("logit") adjustment remaining = survival median × exp(β · z + b0), fit by least
+     squares on log(true bars left / survival median), M15 2018-11 … 2023-06, n 250 (≈ 19000 rows
+     per kind). Inputs z: log(SD/ATR), SD(CP) − SD(OP) lead, SD pullback from the breath's
+     extreme, |RSI − 50|, |%K − 50|, log(ATR / window median), OBV flow over the breath, 5-bar
+     slopes of SD(CP) and SD(OP), their difference, SD of SD (21 bars / mean), breath rate.
+     Quartiles and probabilities come from the survival distribution × the adjustment.
+  Fitted coefficients (inhale / exhale), largest: SD pullback +10.5 / +16.2, SD lead +2.4 / +1.2,
+  SD(CP) slope +2.7 / −0.2, SD(OP) slope +2.0 / +0.7, slope difference +0.7 / −0.9, SD of SD
+  +0.7 / +0.4, breath rate −0.1 / −8.1, log SD/ATR −1.3 / +1.1, OBV flow +0.02 / −0.01.
+Evaluation (scratchpad t164.py / t165.py; truth = bars to the breath's real end, <= 0 when it has
+  already ended but is not yet confirmed: 26–29 % of bars). Unseen: M15 2023–26, M1 / M5 1 y,
+  H1 2011–26, H4 2007–26, D1 1989–2026.
+  - Median |error| in bars left: prior only 4.0, survival 4.0 (4.8–5.0 on M5 with n 250–1000),
+    with the indicators 2.2–2.7 on every sample and n; Spearman 0.43–0.52.
+  - n hardly matters (n 20: 2.2–2.5, n 1000: 2.3–2.7): the window's own breaths add nothing over
+    the prior; the breathing is stationary (V1-T131 follow-up). Default n 250; n 20 is cheapest.
+  - Most of the gain is spotting a breath that has already ended (SD has turned but not by 10 %
+    yet): AUC 0.78–0.80. For breaths still running the error is 3.1–3.5 bars vs 4.0 (D1 3.0 vs
+    3.0), Spearman 0.17–0.30 (n 250).
+  - Ablation (n 250, all rows / alive rows): pullback only 2.7–3.0 / 3.0–3.6; 7 base 2.5–2.7 /
+    3.1–3.5; slopes + SD of SD only 2.7–3.0 / 3.0–3.5; all 12: 2.4–2.7 / 3.1–3.5; 12 without the
+    pullback 2.5–2.8. The SD slopes and SD of SD carry the same information as the pullback and
+    the SD level: alone they are weaker than the base set, on top of it they add ≈ 0 (rho +0.01).
+    OBV adds nothing (coefficient ≈ 0.02; rho with bars left ≤ 0.09).
+  - Probabilities rank well but run low: P(end next) bins 0–0.2 / 0.2–0.4 / 0.4–0.6 / 0.6–1 →
+    observed 0.23 / 0.44–0.45 / 0.64 / 0.77–0.79; mean predicted 0.19–0.20 vs observed 0.34–0.35;
+    P(>= 5 more) 0.32–0.33 vs 0.45–0.46 (the truth has more mass at both ends).
+Review of the idea:
+  - Sound as a metric: pure, cheap, the same in bars on every timeframe, and it predicts the end of
+    a breath better than a constant, mainly by noticing that it is over.
+  - Limits: a breath lasts ≈ 10–12 bars, so ±3 bars is a quarter of a breath; the "energy left" is
+    volatility energy and has no price direction (V1-T124 / T125 / T132).
+  - Tradeability of a candle (hunch): only as timing, e.g. turns cluster at the SD climax, the end
+    of an inhale (V1-T125 / T131); the timing-only signals tried so far (V1-T126 / T127 / T133)
+    did not become an edge. TASK 118 (InflectionTurn) builds on this metric.
+Not wired.
+Models and coefficients in plain language: docs/algo.txt §16.
+
+TASK V1-T135:  [BUILT 2026-12-13, not wired; EVALUATED]  InflectionTurn metric: probability and timing of the next price turn (TASKS.txt TASK 118)
+
+Request (user): a metric that, from the Breath Swing (V1-T134) and ATR, Stochastic, RSI, OBV,
+  predicts the next turn / inflection point, where a trade is likely to turn; review soundness.
+Built: capp/physics/inflection.py (L2, pure, exported from capp.physics): inflection_turn(close,
+  sd_close, sd_open, atr, stoch_k, rsi, obv, n=250, period_seconds=None, ext_len=20, coef=None) →
+  InflectionTurnReading(p_next5, p_recent, bars_to_turn, seconds_to_turn, leg_dir, turn_side,
+  bars_since_ext, pullback_atr, leg_atr, breath, z); alias inflectionTurn. ≈ 0.15 ms per call.
+  Turn = a zz4 pivot of the closes (4 × ATR, the optimum reference since V1-T104). Current leg:
+  the later of the 20-bar close high / low (high later → leg up, turn_side −1).
+  Inputs z (12): breath kind, energy left, log bars left, P(breath ends next bar) (BreathSwing);
+  RSI and %K on the leg's side ((x − 50) × leg); log ATR / window median; OBV flow since the
+  extreme against the leg; log bars since the extreme, at the extreme, pullback from it (ATR),
+  log leg size (ATR). p_next5 = P(turn in the next 5 bars), p_recent = P(turn in the last 3 bars)
+  (logistic); bars_to_turn (least squares on log bars). Fit on M15 2018-11 … 2023-06.
+  Main coefficients: p_next5 log ATR rel −0.32, RSI side +0.26, OBV side −0.26, log bars since
+  extreme −0.25, breath P(end) −0.16; p_recent log bars since extreme −3.29, at extreme −2.91,
+  pullback +1.23, RSI side +0.50, breath P(end) +0.28; bars_to_turn ≈ e^3.47 ≈ 32 bars, barely
+  moved by the inputs (largest log ATR rel +0.24).
+Evaluation (scratchpad t166.py; unseen M15 2023–26, M1 / M5 1 y, H1 2011–26, H4 2007–26,
+  D1 1989–2026), three versions: all 12 inputs / without the 4 breath inputs / breath only:
+  - Turn in the next 5 bars (base 0.07–0.11): AUC 0.63–0.66 / 0.63–0.66 / 0.55–0.57; top 10 % of
+    bars 0.14–0.21 observed (≈ 2 ×), predicted 0.16–0.18 (calibrated on M15–H4, low on M1,
+    high on D1). Same level as V1-T131 / T133.
+  - Turn in the last 3 bars (base 0.04–0.07): AUC 0.83–0.85 / 0.84–0.85 / 0.62–0.67; top 10 %
+    0.15–0.25 (3–4 ×). It recognises a turn that has just happened (bars since the extreme,
+    pullback); 75–85 % of its strongest flags are still not turns.
+  - Bars to the next turn: median |error| 20–25 bars vs 24–28 for a constant (38 bars),
+    Spearman 0.11–0.18 (breath only 0.03–0.05).
+  - Direction: trading turn_side for 10 bars after the top 10 % of p_recent bars loses
+    −1.2 … −2.1 p per trade after the cost (D1 −17), hit rate 0.36–0.48.
+  - The breath inputs add nothing: all 12 = without breath within ±0.01 AUC on every sample;
+    alone they are the weakest set. The signal comes from price (bars since the extreme,
+    pullback), RSI on the leg's side, ATR and OBV.
+Review of the idea:
+  - Sound as a numbers-only metric (pure, cheap, the same in bars on every timeframe); it ranks
+    turn bars ≈ 2 × (next 5) to 3–4 × (just past) above chance.
+  - The breath is not a turn predictor: breaths are 10–12 bars, legs 33–56 bars, a leg holds 3–4
+    breaths (V1-T125), and price turns line up with SD peaks only loosely (V1-T131). The
+    premise "breath swing → next turn" does not hold beyond that loose alignment.
+  - A turn's timing is only weakly predictable (bars to turn ±20 bars) and the turn side does
+    not pay after costs: it does not tell the trade's direction, the same wall as V1-T124 /
+    T132 / T133. Use, if any: a logged timing input next to a side signal. Not wired.
+Models and coefficients in plain language: docs/algo.txt §16.
+
 ================================================================================
 10. TASK STATUS BOARD (update as work lands)
 ================================================================================
+  V1-T135  B+A     DONE        InflectionTurn metric capp/physics/inflection.py (TASK 118): P(turn next 5) AUC 0.63–0.66, breath inputs add nothing, no direction edge; not wired
+  V1-T134  B+A     DONE        BreathSwing metric capp/physics/breath.py (TASK 117): bars left ±2.2–2.7 (constant 4.0), mostly spotting ended breaths; not wired
   V1-T133  B+R     DONE        TurnZoneSig (self-tuning P(turn next 5 bars), capp/signals/turn_zone.py) + replay as entry gate / close on touch: no consistent gain, not wired
   V1-T132  A       DONE        naive Bayes P(trend continues | SD(CP), SD(OP), RSI, ATR, %K) (TASK 116): AUC ≈ 0.50, no direction help
   V1-T131  A       DONE        inflection offsets vs breath ends + turn-probability model (TASK 115): SD peak ≈ +1 bar after the turn; P(turn) lift ≈ 2×

@@ -17,11 +17,17 @@ acf (MQ4 truths outside MarketMetrics, in pips).
 V1-T59: pacf / return_pacf (partial autocorrelation of returns, in pips).
 V1-T71: candle-body Bayesian metric (candle_pressure, CandleBayes,
 candle_bayes; TASK 59), not wired.
+V1-T134: BreathSwing metric (breath_swing: bars / time left in the current
+SD(CP) breath; TASK 117), not wired.
+V1-T135: InflectionTurn metric (inflection_turn: P(price turn soon / just
+past), bars to the next turn; TASK 118), not wired.
 """
 
 from __future__ import annotations
 
 from capp.physics.math import acf, covariance_matrix_2x2, matrix_determinant, pacf
+from capp.physics.breath import BREATH_N, BreathSwingReading, breath_pivots, breath_swing, breathSwing
+from capp.physics.inflection import InflectionTurnReading, inflection_turn, inflectionTurn
 from capp.physics.metrics import (
     covariance_matrix_determinant,
     find_extrema,
@@ -111,6 +117,14 @@ from capp.physics.candle_bayes import (
 )
 
 __all__ = [
+    "InflectionTurnReading",
+    "inflection_turn",
+    "inflectionTurn",
+    "BREATH_N",
+    "BreathSwingReading",
+    "breath_pivots",
+    "breath_swing",
+    "breathSwing",
     "BayesStep",
     "CandleBayes",
     "CandlePressure",
