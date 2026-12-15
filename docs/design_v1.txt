@@ -820,6 +820,8 @@ Out of scope (unless a task explicitly reopens them):
   V1-T139 DONE       TASK 120 follow-up a→b→c: second confirmation of a reversal, reversal close on touch trades, confirmed + deep close with side lock (2026-12-14)
   V1-T140 DONE       TASK 121: confirmed-reversal close + pause on entries (0.5 / 1 / 2 days) + side lock on touch, M1–H1 (2026-12-14)
   V1-T141 DONE       TASK 122: touch → retention gap: wick vs close touch, close touch 2.8 … 0.2 p on M1–D1 (2026-12-14)
+  V1-T142 DONE       TASK 122 follow-up: zero gap (close touch 2.8 p) with the guard window N tuned per timeframe, M1–D1 (2026-12-14)
+  V1-T143 DONE       TASK 123: touch entry + exit on BreathSwing / InflectionTurn readings, M5–D1 (2026-12-14)
   V1-T77..T83 PLANNED  architecture refactor roadmap (TASK 68): BarContext + metrics consolidation, incremental indicators, shared engine + Broker, StateStore keyed by position_id, Signal contract + SignalSet, profiles as data, legacy quarantine; review docs/task68_architecture_review.md (2026-12-08)
   V1-T76 PLANNED     sensor parameters per timeframe (TASK 65 / 66): tunable list + armed-flip experiments E1–E4 (docs/algo.txt §14.10–14.11); notes only, no code (2026-12-07)
   V1-T75 BUILT       logit pass in the touch window (TASK 63 + w follow-up): LogitSensor OR-ed with touch, w = min(1, 30 / TF minutes) (logit_w_for_tf); opt-in profile s10_touch_logit (2026-12-07)
@@ -7384,6 +7386,79 @@ TASK V1-T141:  [REPLAY 2026-12-14, not built]  The touch → profit-retention ga
   (not run): keep the gap at 0 (close touch = retention arm) and tune the window N per timeframe instead,
   which trades the cost of failed trades against waiting time without reopening the gap. Not built.
 
+TASK V1-T142:  [REPLAY 2026-12-14, not built]  Zero gap with the guard window tuned per timeframe (TASK 122 follow-up,
+               user: "commit first and then run the window length tuning")
+  Setup (scratchpad t178.py / t179.py, t178_sum.py): touch profile with a CLOSE touch at 2.8 p (pass ⇔ retention
+  armed, V1-T141), window N = 5 … 640 candles (M1 to 10080, M5 to 4032, M15 to 2688). Net USD with swap (trades):
+                 touch 0.1 ATR   N5        N20       N80       N160      N320      N640      longer
+    M1  1 y      +646 (579)      −34421    −16925    −8462     −5558     −3727     −3408     1280 −1994, 2560 −876, 5040 −857, 10080 (1 wk) −748
+    M5  1 y      +684 (305)      −7542     −4917     −3555     −2456     −1833     −1248     1008 −593, 2016 (1 wk) −126, 4032 (2 wk) +65
+    M15 1 y      −117 (173)      −2642     −857      −830      −584      −570      +196      1280 −207, 2688 −255
+    M15 2018–26  −4944 (166)     −16701    −6132     −2370     −1565     −307      +356 (5/9 yrs)   1280 −2141, 2688 −5153
+    M30 1 y      +314 (107)      −996      −824      −537      −326      +372      +224
+    H1  1 y      −801 (4)        −464      −536      +146      −14       −394      −784
+    H1  2011–26  −9350 (16)      −5967     −6385     −4062     −2947     −2747     −2198     (since 2017: N160 −425, N640 −111)
+    H4  2007–26  −306 (169)      +12235    +12105    +7635     +276      +1040     −792      (since 2017: N40 +1173, N80 +1501; touch −3618)
+    D1  1989–26  +2146 (190)     +30561    +27053    +17720    +13278    +5402     +7748     (since 2017: N40 +2267; touch −2113)
+  - No stuck trades in any cell (longest 2–41 days below D1; D1 grows with N).
+  - The longer the window, the fewer failed trades and costs, up to a peak. In bars the peak moves with the
+    timeframe; in time it is ≈ one week on M15 (640), M30 (320), H1 (80–160 1 y, ≈ flat 160–640 long), H4 (40–80
+    since 2017); M5 still improving at 2 weeks (+65), M1 at 1 week (−748); D1 since 2017 ≈ 40 days.
+    Rule that fits M15–H4: N ≈ 1 week / bar length (M15 672, M30 336, H1 168, H4 42).
+  - Against touch: better on M15 (1 y +196 vs −117; 2018–26 +356 vs −4944), M30 (+372 vs +314), H1 (1 y +146 vs
+    −801; 2011–26 −2198 vs −9350), H4 / D1 since 2017 (+1173 … +1501 vs −3618; +2267 vs −2113). Worse on M1 / M5
+    (−748 / +65 vs +646 / +684): there touch's long trades recovered in the latest year (no long M1 / M5 sample to
+    test a blow-up).
+  - H4 / D1 all-years totals prefer short windows (N5: +12235 / +30561) but those gains sit in 2007–09 / before 2005.
+  Verdict: TASK 122's curve exists, but in the window, not the gap: with the gap at 0 (close touch at the retention
+  arm) the best guard window is ≈ one week of real time on M15–H4. A candidate opt-in profile for M15–H4
+  ("touch_close": close touch 2.8 p, window 1 week), not built; M1 / M5 stay with touch. Caveats: one year for
+  M1–M30, the long samples are one path each, and the rule was read from the same data (no walk-forward yet).
+
+TASK V1-T143:  [REPLAY 2026-12-14, not built]  touch entry + exit on BreathSwing / InflectionTurn (TASK 123)
+
+Setup: profile touch unchanged (candle-vote entry, wick touch 0.1 ATR in N = 20 candles, retention
+  arms ≈ 2.78 p on closes, peak_trough after +5 p: the original gap and window). One extra close
+  on the open trade, read on the closed bar from capp.physics.inflection_turn (n = 250, it
+  includes breath_swing; TASK 120 ADX / DI inputs), order at the next open. Exit kinds:
+    bp    first new breath pivot after entry (either kind)
+    bx    an exhale ends after entry (breath kind −1 → +1)
+    be90  in an exhale with energy_left <= 0.1 (estimated 90 % of the breath)
+    iP    p_recent >= P and turn_side against the trade (a turn just happened against it), P .1 / .2 / .3
+    nP    p_next5 >= P and turn_side against the trade (a turn expected against it), P .10 / .15
+  (H1 p_recent quantiles 50/90/95 % = 0.02 / 0.12 / 0.17, p_next5 0.07 / 0.14 / 0.15.)
+  Modes: any (any P/L) or prof (only when the gross move > the 1.41 p cost). Net USD after
+  costs + swap. M5–H1 latest year from the one-year M1 file; long samples M15 2018–26,
+  H1 2011–26, H4 2007–26, D1 1989–2026 (totals by entry year). Harness scratchpad t180.py.
+Results, net USD (trades); best exit per sample against touch:
+             touch            best "any"                 best "prof"
+  M5         +684 (305)       i.3 −1389 (1777)           be90 +738 (277), i.3 +696
+  M15        −117 (173)       n.15 −744 (969)            bx +548 (288)
+  M30        +314 (107)       i.2 +558 (577), i.3 +479   n.15 +580 (206), n.10 +564
+  H1         −801 (4)         n.10 −152 (440)            n.10 +243 (165), others = touch
+  M15 18–26  −4944 (166)      i.3 −2246 (6109), 2 / 9 yr  bp −4732 (stuck trade kept)
+  H1 11–26   −9350 (16)       i.3 +479 (3337), 6 / 16 yr, since 2017 +1205   all ≈ −9350 (stuck since 2011)
+  H4 07–26   −306 (169)       bp +9720 (2885), since 2017 −1872; be90 +9151, since 2017 +531
+                              bp:prof +5831 (395), since 2017 +2522; n.10:prof +4023 (332), 8 / 8 yr, since 2017 +3344
+             touch since 2017 −3618
+  D1 89–26   +2146 (190)      be90 +29931 (996), 25 / 37 yr, since 2017 +1417; bx +25778, since 2017 +1410
+             touch since 2017 −2113   n.15:prof +6970 (194), 12 / 13 yr, since 2017 +3158 (one trade open since 2006)
+  The fast breath exits (bp / bx / be90 any) trade 10–60 × more on M5–H1 and lose ≈ the cost per
+  trade (−0.5 … −1.3 USD); a high inflection threshold (i.3, n.15) trades less and loses less.
+Findings:
+  - M5–H1, any P/L: loses on every sample but M30 latest year (one year, unconfirmed). The
+    same wall as V1-T118 / T127 / T139: cutting at a breath end or turn frees the stuck time and
+    fills it with trades that lose the cost. The breath and turn readings carry no exit edge
+    after costs there (their accuracy, V1-T134 / T135 / T138, is about timing, not the side).
+  - Profit only: ≈ touch on M5, wins on M15 / M30 / H1 latest year by path (which trade stays
+    open), and cannot touch a stuck trade (it is never in profit): the long samples keep it.
+  - H4 / D1: real leads. D1 be90:any +29931 (touch +2146), positive 25 of 37 years, since 2017
+    +1417; H4 n.10:prof since 2017 +3344 and bp:prof +2522 (touch −3618). Like every H4 / D1
+    rule so far the totals are early-years heavy; since 2017 they sit near zigzag_split
+    (H4 2017–26 +3114) and the V1-T142 zero gap + week window (H4 +1173 … +1501, D1 N40 +2267).
+  - Answer to TASK 123: no for M5–H1; on H4 / D1 a breath / turn exit is a candidate, not
+    better than zigzag_split / V1-T142 since 2017. Not built; no walk-forward.
+
 ================================================================================
 10. TASK STATUS BOARD (update as work lands)
 ================================================================================
@@ -7393,6 +7468,8 @@ TASK V1-T141:  [REPLAY 2026-12-14, not built]  The touch → profit-retention ga
   V1-T139  R       DONE        Momentum crosses lift reversal precision to 0.4–0.48; as a close on touch (any depth, or >= 0.5–1.5 D1 ATR, ± side lock) removes stuck trades but loses on M1–H1; not built
   V1-T140  R       DONE        Pause after the close cuts V1-T139 losses 50–95 % and keeps stuck trades out, but beats touch only on M30 / long samples, never on M1 / M5; not built
   V1-T141  R       DONE        Touch passes on wicks, retention arms on closes: only a close touch closes the gap; zero gap = no stuck trades but costs on M1–H1; H4 / D1 gain (mostly early years); no gap curve; not built
+  V1-T142  R       DONE        Zero gap + window ≈ 1 week of bars: no stuck trades, beats touch on M15–D1 (latest year / since 2017), not on M1 / M5; not built
+  V1-T143  R       DONE        touch + breath / turn exit: loses at any P/L on M5–H1 (same wall), profit-only ≈ touch and keeps the stuck trade; leads on D1 (breath 90 %) and H4 (turn expected, profit only); not built
   V1-T135  B+A     DONE        InflectionTurn metric capp/physics/inflection.py (TASK 118): P(turn next 5) AUC 0.63–0.66, breath inputs add nothing, no direction edge; not wired
   V1-T134  B+A     DONE        BreathSwing metric capp/physics/breath.py (TASK 117): bars left ±2.2–2.7 (constant 4.0), mostly spotting ended breaths; not wired
   V1-T133  B+R     DONE        TurnZoneSig (self-tuning P(turn next 5 bars), capp/signals/turn_zone.py) + replay as entry gate / close on touch: no consistent gain, not wired
