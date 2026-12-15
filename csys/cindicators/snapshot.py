@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Optional, Sequence
 
 from .adx import adx
 from .atr import atr
+from .chaikin import DEFAULT_CMF_PERIOD, chaikin_money_flow, chaikin_oscillator
 from .ma import ma
 from .obv import obv
 from .rsi import applied_price, rsi
@@ -148,6 +149,11 @@ def compute_indicators(
     write_series(ind.stoch_k, k_s)
     write_series(ind.stoch_d, d_s)
     write_series(ind.obv, obv(closes, list(ind.tick_volume), size=out_size))
+
+    # --- V1-T145: Chaikin Money Flow (21) / Chaikin oscillator (3 / 10, normalised by EMA10 volume) ---
+    vols = list(ind.tick_volume)
+    write_series(ind.cmf, chaikin_money_flow(highs, lows, closes, vols, period=DEFAULT_CMF_PERIOD, size=out_size))
+    write_series(ind.chaikin_osc, chaikin_oscillator(highs, lows, closes, vols, normalize=True, size=out_size))
 
     return ind
 

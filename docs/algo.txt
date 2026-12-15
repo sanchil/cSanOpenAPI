@@ -528,6 +528,12 @@ Execution policy (all strategies)
 12. SIGNAL STRUCTURE: SIGNAL + GUARD_WINDOW (SENSORS) + COOLING (TASK 55 / 57; recommended)
 ---------------------------------------------------------------------------------------------
 
+    Two signal design structures (user, TASK 124, 2026-12-15):
+      (1) Inner signal (peak_trough_sig_v2) + GUARD_WINDOW(sensors)_{UPPER / LOWER} + COOLING
+          (optional): the structure of this section; UPPER = profit sensors, LOWER = loss sensors.
+      (2) Trend huggers: signals that stay with the trend's side. For now individual signals,
+          each with its own logic; the user will update their structure as it evolves.
+
     Recommended by the user as a general structure for signal and exit work (2026-12-06). It is
     a guideline, not a hard rule: a signal may follow it, part of it, or none of it. Not a module
     yet: the parts below exist as separate pieces (built, logged only, or replay only).

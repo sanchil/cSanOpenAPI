@@ -477,6 +477,8 @@ class IndData:
         self.rsi = deque(maxlen=capacity)          # TASK 106: Wilder RSI 0..100 (21, weighted price)
         self.stoch_k = deque(maxlen=capacity)      # TASK 106: Stochastic %K 0..100 (5 / 3 / 3)
         self.stoch_d = deque(maxlen=capacity)      # TASK 106: Stochastic %D 0..100
+        self.cmf = deque(maxlen=capacity)          # V1-T145: Chaikin Money Flow (21), −1..1, tick volume
+        self.chaikin_osc = deque(maxlen=capacity)  # V1-T145: Chaikin oscillator EMA3 − EMA10 of A/D, / EMA10(volume) (unitless)
         self.atr = deque(maxlen=capacity)
         self.adx = deque(maxlen=capacity)
         self.adx_plus = deque(maxlen=capacity)
@@ -636,6 +638,8 @@ class IndData:
             "rsi",
             "stoch_k",
             "stoch_d",
+            "cmf",
+            "chaikin_osc",
             "atr",
             "adx",
             "adx_plus",
@@ -685,6 +689,8 @@ class IndData:
             "rsi",
             "stoch_k",
             "stoch_d",
+            "cmf",
+            "chaikin_osc",
             "atr",
             "adx",
             "adx_plus",

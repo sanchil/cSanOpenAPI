@@ -19,6 +19,7 @@ Modules
 * :mod:`rsi`     — RSI (Wilder) + MT4 applied prices
 * :mod:`stochastic` — Stochastic %K / %D
 * :mod:`obv`     — On-Balance Volume (tick volume)
+* :mod:`chaikin` — A/D line, Chaikin Money Flow, Chaikin oscillator (V1-T145)
 * :mod:`snapshot`— once-per-cycle fill of IndData
 """
 
@@ -35,6 +36,14 @@ from .ma import (
     smoothed_moving_average,
     weighted_moving_average,
     wma,
+)
+from .chaikin import (
+    accumulation_distribution,
+    ad_line,
+    chaikin_money_flow,
+    chaikin_oscillator,
+    close_location_value,
+    cmf,
 )
 from .obv import obv, on_balance_volume
 from .rsi import applied_price, relative_strength_index, rsi
@@ -85,6 +94,13 @@ __all__ = [
     "stochastic_oscillator",
     "obv",
     "on_balance_volume",
+    # Chaikin (V1-T145)
+    "close_location_value",
+    "ad_line",
+    "accumulation_distribution",
+    "chaikin_money_flow",
+    "cmf",
+    "chaikin_oscillator",
     # Snapshot / IndData
     "compute_indicators",
     "compute_ma_series",

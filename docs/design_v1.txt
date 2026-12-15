@@ -822,6 +822,8 @@ Out of scope (unless a task explicitly reopens them):
   V1-T141 DONE       TASK 122: touch → retention gap: wick vs close touch, close touch 2.8 … 0.2 p on M1–D1 (2026-12-14)
   V1-T142 DONE       TASK 122 follow-up: zero gap (close touch 2.8 p) with the guard window N tuned per timeframe, M1–D1 (2026-12-14)
   V1-T143 DONE       TASK 123: touch entry + exit on BreathSwing / InflectionTurn readings, M5–D1 (2026-12-14)
+  V1-T144 DONE       TASK 124: two signal design structures recorded (inner signal + guard window; trend huggers) (2026-12-15)
+  V1-T145 DONE       Chaikin Money Flow, A/D line and Chaikin oscillator in csys/cindicators/chaikin.py, filled in IndData (user request 2026-12-15)
   V1-T77..T83 PLANNED  architecture refactor roadmap (TASK 68): BarContext + metrics consolidation, incremental indicators, shared engine + Broker, StateStore keyed by position_id, Signal contract + SignalSet, profiles as data, legacy quarantine; review docs/task68_architecture_review.md (2026-12-08)
   V1-T76 PLANNED     sensor parameters per timeframe (TASK 65 / 66): tunable list + armed-flip experiments E1–E4 (docs/algo.txt §14.10–14.11); notes only, no code (2026-12-07)
   V1-T75 BUILT       logit pass in the touch window (TASK 63 + w follow-up): LogitSensor OR-ed with touch, w = min(1, 30 / TF minutes) (logit_w_for_tf); opt-in profile s10_touch_logit (2026-12-07)
@@ -7459,6 +7461,48 @@ Findings:
   - Answer to TASK 123: no for M5–H1; on H4 / D1 a breath / turn exit is a candidate, not
     better than zigzag_split / V1-T142 since 2017. Not built; no walk-forward.
 
+TASK V1-T144:  [DOCS 2026-12-15, no code]  Two signal design structures (TASK 124, user insight)
+
+The user names two prominent signal design structures:
+  1. Inner signal (peak_trough_sig_v2) + GUARD_WINDOW(sensors)_{UPPER / LOWER} + COOLING (optional).
+     The TASK 55 / 57 structure (algo.txt §12): UPPER = profit sensors (ProfitRetentionSensor),
+     LOWER = loss sensors (TouchSensor / logit / Bayes windows, LossDeepeningSensor). Profiles
+     guard, touch, touch_logit, zigzag_logit follow it.
+  2. Trend huggers: signals that stay with the trend's side. For now individual signals; the user
+     will update their structure as it evolves. Candidates already in the code (reading, not a
+     user decision): ZigZagSig (V1-T106), OracleTrendSig (V1-T105), SwingStructure (V1-T44),
+     InflectionTurnSig (V1-T136), the split profiles (V1-T108 / T115).
+Recorded in CLAUDE.md ("Direction of effort") and docs/algo.txt §12. No code change.
+
+TASK V1-T145:  [BUILT 2026-12-15]  Chaikin Money Flow and Chaikin oscillator (user request in chat, after TASK 124)
+
+Why: the candle "tradeability" in place is the per-candle Chaikin close location value
+  (capp/physics/candle_prob.py method clv, V1-T73): a direction and strength per candle, no
+  volume weighting over bars and no forward skill alone (AUC 0.475–0.498). The user asked for
+  the full Chaikin metrics.
+Built: csys/cindicators/chaikin.py (L0 indicator, pure, oldest → newest, tick volume):
+  close_location_value(h, l, c)          CLV = (2C − H − L) / (H − L), −1..1, 0 if H == L
+  ad_line(h, l, c, v)                    A/D = cumulative CLV · V from the window start (ticks;
+                                         only changes comparable, like OBV)
+  chaikin_money_flow(h, l, c, v, 21)     CMF = Σ CLV·V / Σ V over 21 bars, −1..1 (alias cmf)
+  chaikin_oscillator(h, l, c, v, 3, 10, normalize)  EMA3(A/D) − EMA10(A/D) (ticks); normalize
+                                         divides by EMA10(volume) → unitless. The A/D offset
+                                         cancels, so the window start does not matter after
+                                         warm-up (checked: 3e-9 difference after 100 bars).
+  Exported from csys.cindicators. compute_indicators fills IndData.cmf (21) and
+  IndData.chaikin_osc (3 / 10, normalised) every bar; both fields are in IndData's clear /
+  resize lists. No signal, sensor or log reads them yet.
+Verified: hand example (5 bars) matches CLV / A/D / CMF(3) / oscillator = EMA2 − EMA3 of A/D;
+  compute_indicators on 2000 H1 bars 8.1 ms, of which the Chaikin part ≈ 1.2 ms; smoke test
+  prints cSanOpenAPI 2000 [4] 2 candle.
+First readings (USDJPY): CMF median +0.02 (M1), +0.10 (H1 latest year), +0.04 (H1 2011–26),
+  +0.06 (D1 1989–2026); H1 latest year CMF 5 / 95 % −0.13 / +0.32, oscillator −0.66 / +1.27.
+  The positive tilt follows the mean CLV (closes sit a little above mid-range, more on the
+  up-trending samples), not the volume. Correlation of CMF_t with the next 5-bar return
+  −0.002 … +0.013 on M1–D1: no forward skill on its own, as with the per-candle CLV. Use it
+  as a sensor input or a regime / energy reading, not as an entry signal alone.
+Not live: the bot uses it only after a restart, and even then nothing reads the new fields.
+
 ================================================================================
 10. TASK STATUS BOARD (update as work lands)
 ================================================================================
@@ -7470,6 +7514,8 @@ Findings:
   V1-T141  R       DONE        Touch passes on wicks, retention arms on closes: only a close touch closes the gap; zero gap = no stuck trades but costs on M1–H1; H4 / D1 gain (mostly early years); no gap curve; not built
   V1-T142  R       DONE        Zero gap + window ≈ 1 week of bars: no stuck trades, beats touch on M15–D1 (latest year / since 2017), not on M1 / M5; not built
   V1-T143  R       DONE        touch + breath / turn exit: loses at any P/L on M5–H1 (same wall), profit-only ≈ touch and keeps the stuck trade; leads on D1 (breath 90 %) and H4 (turn expected, profit only); not built
+  V1-T144  D       DONE        Two signal design structures recorded: inner signal + GUARD_WINDOW_{UPPER/LOWER} + COOLING, and trend huggers (individual signals for now); no code
+  V1-T145  B       BUILT       Chaikin metrics (CLV, A/D, CMF 21, oscillator 3 / 10 normalised) in IndData.cmf / chaikin_osc each bar; not read by any signal
   V1-T135  B+A     DONE        InflectionTurn metric capp/physics/inflection.py (TASK 118): P(turn next 5) AUC 0.63–0.66, breath inputs add nothing, no direction edge; not wired
   V1-T134  B+A     DONE        BreathSwing metric capp/physics/breath.py (TASK 117): bars left ±2.2–2.7 (constant 4.0), mostly spotting ended breaths; not wired
   V1-T133  B+R     DONE        TurnZoneSig (self-tuning P(turn next 5 bars), capp/signals/turn_zone.py) + replay as entry gate / close on touch: no consistent gain, not wired
