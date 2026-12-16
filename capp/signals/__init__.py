@@ -19,6 +19,7 @@ from .signals import (
 )
 from .body_vote import body_vote
 from .zig_zag import ZigZagReading, ZigZagSig, zig_zag_sides, zig_zag_sig, zigZagSIG
+from .chaikin_sig import ChaikinSig, ChaikinSigReading, chaikinSIG
 from .inflection_sig import InflectionSigReading, InflectionTurnSig, inflection_turn_sig, inflectionTurnSIG
 from .turn_zone import TurnZoneReading, TurnZoneSig, turn_zone_sig, turnZoneSIG
 from .oracle_trend import OracleTrendReading, OracleTrendSig, oracle_trend_sides, oracleTrendSIG
@@ -32,6 +33,9 @@ from .stats import (
 )
 
 __all__ = [
+    "ChaikinSig",
+    "ChaikinSigReading",
+    "chaikinSIG",
     "InflectionSigReading",
     "InflectionTurnSig",
     "inflection_turn_sig",

@@ -824,6 +824,9 @@ Out of scope (unless a task explicitly reopens them):
   V1-T143 DONE       TASK 123: touch entry + exit on BreathSwing / InflectionTurn readings, M5–D1 (2026-12-14)
   V1-T144 DONE       TASK 124: two signal design structures recorded (inner signal + guard window; trend huggers) (2026-12-15)
   V1-T145 DONE       Chaikin Money Flow, A/D line and Chaikin oscillator in csys/cindicators/chaikin.py, filled in IndData (user request 2026-12-15)
+  V1-T146 DONE       TASK 125: Chaikin oscillator / CMF scores + ChaikinSig, review and replay M1–D1 (2026-12-15)
+  V1-T147 DONE       Chaikin divergence metrics (range / extreme / swing) vs price, measured M1–D1 (2026-12-15)
+  V1-T148 DONE       Chaikin as trend confirmation and as money flow since entry on touch trades, measured M1–D1 (2026-12-15)
   V1-T77..T83 PLANNED  architecture refactor roadmap (TASK 68): BarContext + metrics consolidation, incremental indicators, shared engine + Broker, StateStore keyed by position_id, Signal contract + SignalSet, profiles as data, legacy quarantine; review docs/task68_architecture_review.md (2026-12-08)
   V1-T76 PLANNED     sensor parameters per timeframe (TASK 65 / 66): tunable list + armed-flip experiments E1–E4 (docs/algo.txt §14.10–14.11); notes only, no code (2026-12-07)
   V1-T75 BUILT       logit pass in the touch window (TASK 63 + w follow-up): LogitSensor OR-ed with touch, w = min(1, 30 / TF minutes) (logit_w_for_tf); opt-in profile s10_touch_logit (2026-12-07)
@@ -7503,6 +7506,155 @@ First readings (USDJPY): CMF median +0.02 (M1), +0.10 (H1 latest year), +0.04 (H
   as a sensor input or a regime / energy reading, not as an entry signal alone.
 Not live: the bot uses it only after a restart, and even then nothing reads the new fields.
 
+TASK V1-T146:  [BUILT + REPLAY 2026-12-15, not wired]  Chaikin oscillator / MFI metrics and ChaikinSig (TASK 125)
+
+Built (inputs from IndData.chaikin_osc / IndData.cmf, V1-T145):
+  capp/physics/chaikin_metrics.py (L2, pure): scores in [−1, 1], sign = side, |value| = strength
+    osc_score_series / osc_score_last(osc, k=3, n=250): slope = (osc_t − osc_t−k) / k,
+      score = tanh(slope / RMS(slope over n bars)) (the oscillator has no fixed range, so the
+      strength needs a causal scale; one RMS → 0.76)
+    cmf_score_series / cmf_score_last(cmf, mode, n=250): "raw" = CMF (the task's literal
+      reading), "scaled" = tanh(CMF / RMS), "centered" = tanh((CMF − mean) / SD) over n bars
+  capp/signals/chaikin_sig.py (L3): ChaikinSig(osc_min=0.5, cmf_min=0.5, close_on_disagree=False)
+    .update(osc, cmf, position_side) → BUY / SELL when both scores have the same sign above
+    their thresholds (flat); CLOSE when they agree against the held side (+ on disagreement
+    with close_on_disagree); NOSIG hold; NOTRADE flat without agreement. Stateless.
+  Checked: series / last versions match; rule table on hand cases.
+Review of the metric idea (before the numbers):
+  - Oscillator: EMA3 − EMA10 of the A/D line is already a momentum (a difference of averages);
+    its slope is the second difference, the fastest and noisiest reading of the flow.
+  - CMF: in [−1, 1] by construction but narrow in practice (H1 5–95 % −0.13 … +0.32) and tilted
+    to + on USDJPY (closes above mid-range, V1-T145): raw |CMF| almost never reaches 0.5, and a
+    raw sign says BUY 79 % of the H1 bars. "Probability" needs a scale (scaled / centered).
+  - |score| is a strength, not a probability, unless it is calibrated: tested below as the hit
+    rate per |score| bin.
+Accuracy (harness scratchpad t181.py): AUC of the score for the close N bars ahead, N = 1 / 5 / 20,
+  M1–H1 latest year, M15 2018–26, H1 2011–26, H4 2007–26, D1 1989–2026:
+    osc            0.469 … 0.505 (M1–H1 0.47–0.49: slightly contrarian)
+    cmf raw        0.474 … 0.521
+    cmf centered   0.472 … 0.508
+  Hit rate of the side in the strongest bin (|s| >= 0.75) 0.47–0.50, mean move −1.6 … +1.8 p
+  (cost 1.41 p): a stronger score is not more likely right. Osc and CMF agree on the side on
+  51–52 % of the bars (chance): no confirmation between them.
+ChaikinSig stand-alone (signal on the closed bar, order at the next open, costs + swap; 24
+  settings per sample: CMF raw / scaled / centered × thresholds 0 … 0.75 × close on disagreement):
+    positive settings: M1 0 / 24 (best −1976), M5 0 (−441), M15 1 (+31), M30 0 (−63), H1 1
+    (+146); M15 2018–26 3 (+2720, 3 / 9 years), H1 2011–26 5 (+2320, 9 / 16 years); H4 22
+    (≈ +11000, since 2017 ≈ +1700), D1 20 (+20881, since 2017 −1297). H4 / D1 like every
+    trend-ish rule on USDJPY: early years.
+As an entry gate on touch (candle-vote entry kept only when the gate's side agrees; harness
+  t182.py), net USD (trades):
+                touch        osc          osc_inv      cmf_c        cmf_r        both_c0      both_c5
+    M1          +646 (579)   −234         +440         −78          +307         +281         −81
+    M5          +684 (305)   +474         −590         −110         +408         +653         +548
+    M15         −117 (173)   +654         +1227        +495         +544         +538         +331
+    M30         +314 (107)   −192         +707         +310         −578         +113         +462
+    H1          −801 (4)     −190         +234         −801         −801         −271         −701
+    M15 18–26   −4944        −5060        −4999        −4857        −4165        −5406        −5257
+    H1 11–26    −9350        −9341        −8614        −8768        −9336        −8637        −9322
+    H4 07–26    −306         −1567        +4433        −1372        −695         −2194        −3846
+    D1 89–26    +2146        +1846        −9906        +6905        +14553       +1846        +3048
+  (osc_inv = against the oscillator slope; both_c0 / c5 = ChaikinSig side, centered CMF,
+  thresholds 0 / 0.5.) No gate wins across samples; each changes which trade gets stuck (the
+  long samples keep it). osc_inv, which fits the slightly contrarian AUC, leads on M15–H4 but
+  fails M5 and D1, and on H4 since 2017 is −149.
+Findings:
+  - As defined, neither score carries the side (AUC ≈ 0.5, |score| uncalibrated), so their
+    agreement cannot: ChaikinSig loses on M1–M30 and its H4 / D1 gains are the usual early-year
+    trend / carry money.
+  - Same verdict as the per-candle CLV (V1-T73) and tick-volume lenses (V1-T51): Chaikin flow
+    is an activity / pressure reading, not a direction. Possible uses left: a sensor input in a
+    guard window (conditional on an open trade, as the candle Logit / Bayes), or the energy
+    reading of the parked firewall volume layer.
+Not wired; nothing live reads it.
+Follow-up (user, 2026-12-15: "get the Chaikin metrics right first"; harness t183.py): which reading
+  carries the side? AUC vs the close 5 / 20 bars ahead, M1–H1 latest year, M15 2018–26, H1 2011–26,
+  H4 2007–26, D1 1989–2026:
+    oscillator 3/10, 6/20, 10/30: level 0.469 … 0.533, slope over 1 / 3 / 5 bars 0.471 … 0.510;
+      the settings differ by <= 0.01 (6/20 = a slower 3/10); slope ≈ 0.5 everywhere, level a
+      little higher only on H1+ (it then tracks the trend)
+    CMF 10 / 21 / 50: 0.473 … 0.538 (best D1 CMF50 N20); centered 0.473 … 0.510
+    CMF21 with volume = 1 (pure CLV average): same as with tick volume (volume adds nothing)
+    past 21-bar return: 0.458 … 0.505 (the same short-term mean reversion on M1–H1)
+  "CMF > 0 = BUY": sign hit rate (N20) 0.49–0.57, but it says BUY on 55–85 % of the bars and
+  the hit rate follows the up share (H1 latest year 0.557 vs 0.600 for always BUY). The CMF and
+  oscillator mostly restate where the closes sat (past drift), on M1–M15 slightly contrarian
+  like the past return. None reaches AUC 0.55 on any sample.
+  Related indicators, same test (harness t184.py; AUC N 5 / 20, M1–D1 samples as above):
+    Williams A/D (close vs true range incl. the previous close, no volume), 5 / 21-bar change 0.467 … 0.516
+    Williams %R 14 (close in the 14-bar high–low range = unsmoothed Stochastic %K) 0.463 … 0.507
+    Money Flow Index 14 (volume-weighted RSI on typical price) 0.474 … 0.507; with volume = 1 0.445 … 0.512
+    for reference: RSI 21 0.447 … 0.515, Stochastic %K 0.467 … 0.507, past 21-bar return 0.458 … 0.505
+  All restate the recent price path (no volume edge: MFI without volume scores the same). The
+  strongest of them read contrarian on M1–H1 (RSI 21 / %R ≈ 0.45–0.48 = 0.52–0.55 as a reversal
+  side), already available as IndData.rsi / stoch_k. Extreme zones (MFI < 20 / > 80, %R / %K
+  beyond ±30 from mid) hit 0.43–0.55 at N20: no stable reversal or continuation edge.
+
+TASK V1-T147:  [BUILT + ANALYSIS 2026-12-15, not wired]  Chaikin divergence (user, after TASK 125: "build the divergence first")
+
+Built in capp/physics/chaikin_metrics.py (L2, pure; flow = A/D line, Chaikin oscillator or CMF;
+  score sign = side of the expected reversal, |score| = divergence size, −1..1):
+  range_divergence_series(price, flow, n)    every bar: pos(flow) − pos(price), pos = place in
+                                             the series' own n-bar range (0..1)
+  extreme_divergence_series(price, flow, n)  on a new n-bar closing high: −(1 − pos(flow));
+                                             on a new low: +pos(flow); else 0 (0 = flow confirms)
+  zigzag_pivots(price, atr, k) / swing_divergence_series(price, flow, atr, k)
+                                             at a confirmed k-ATR zigzag pivot: price beyond the
+                                             previous same-kind pivot and the flow not →
+                                             ∓ min(1, flow gap / flow range between them)
+  Checked on a toy series (hand values).
+Test (harness scratchpad t185.py): flows A/D (Chaikin), oscillator 3/10, CMF21; n 20 / 50; k 1 / 2;
+  close 5 / 20 bars ahead; M1–H1 latest year, M15 2018–26, H1 2011–26, H4 2007–26, D1 1989–2026.
+  A) range divergence AUC 0.482 … 0.550 (M1–M15 0.505–0.523, H1 latest year up to 0.550, long
+     samples 0.48–0.52). Control: the price position alone, 0.5 − pos(price), scores 0.525–0.547
+     on M5–H1 and ≈ 0.51 on H4: the divergence is weaker than its own price part (short-term
+     mean reversion, as RSI / %R in V1-T146); the flow part dilutes it.
+  B) at new n-bar extremes (1–5 % of bars become events; base reversal hit 0.49–0.54 at N20):
+     A/D divergence > 0.7 (the strongest 1–5 % of events) hits 0.54–0.63 at N20 on every sample
+     but H4 (0.49–0.52), vs 0.48–0.53 for confirmed extremes (< 0.1); AUC of |div| 0.50–0.55.
+     The move does not follow: mean −0.36 … +0.37 ATR, −8 … +11 p (cost 1.41 p; on M1–M15
+     ≈ ±1 p). More reversals, but small ones against larger failures. Oscillator / CMF
+     divergence: no lift (top-bin hits 0.40–0.73 on tiny samples, no pattern).
+  C) at confirmed zigzag pivots (k 1 / 2 ATR) the new leg continues over the next 20 bars only
+     46–52 % of the time (most turns are pauses, V1-T138); a swing divergence before the pivot
+     does not change that (AUC 0.44–0.53, bins without a pattern).
+Findings: as with the plain scores, the Chaikin flow adds nothing that the price path does not
+  already give. The only trace is that the A/D line's strongest divergences at new highs / lows
+  reverse a little more often (+5–10 points of hit rate on 1–5 % of extremes), without a larger
+  move: no edge after costs. Not wired.
+
+TASK V1-T148:  [ANALYSIS 2026-12-15, nothing built]  Chaikin as confirmation and as money flow since entry (user, after V1-T147)
+
+Harness scratchpad t186.py; samples M1–H1 latest year, M15 2018–26, H1 2011–26, H4 2007–26, D1 1989–2026.
+(2) Confirmation of a trend side. Side = causal 2-ATR zigzag side or close vs EMA50; flow = CMF21,
+  centered CMF, oscillator 3/10; "agree" = sign(flow) == side. Move in the side's direction 5 / 20
+  bars ahead:
+    the trend side alone is right 47–51 % of bars (M1–M15 below 0.5, short-term mean reversion)
+    raw CMF / oscillator agree vs disagree: hit +0.00 … +0.04 apart on most samples, large only on
+      H1 latest year (0.53 vs 0.39 at N20), an up-trend year where a positive CMF marks the up legs
+    centered CMF (tilt removed): agree vs disagree −0.04 … +0.02 everywhere: no lift
+  The raw lift is the CMF's buy tilt meeting USDJPY's drift, not flow confirming a trend.
+(3) Money flow since entry on touch trades (real Strategy_1 replay; flow = side · Σ CLV·V / Σ V over
+  the bars since entry; price = side · move since entry / ATR; label good = net + swap >= 0;
+  trades 166–579 per sample, H1 samples too few):
+    j = bars in trade      1           3           5           10
+    flow AUC               0.49–0.63   0.62–0.77   0.63–0.79   0.57–0.77
+    price AUC              0.53–0.78   0.65–0.88   0.66–0.86   0.57–0.79
+    flow inside price terciles (mean)  0.36–0.57  0.52–0.62  0.52–0.65  0.51–0.64
+  Price since entry separates good / bad trades as well or better than the flow on every sample.
+  Inside a price tercile the flow adds a little (≈ 0.55–0.60 at j 3–5, every sample >= 0.52), on
+  57–550 trades. Likely the same information as the candle CLV the Logit / Bayes sensors already
+  read (volume added nothing in every Chaikin test, V1-T146 / T147); not checked here.
+No-volume check (user, 2026-12-15; harness t187.py): the same flow since entry with volume = 1
+  (a plain mean of the candles' CLV), M1 / M5 / M15 latest year, M15 2018–26, H4, D1, j 3 / 5:
+    with volume: AUC 0.62–0.79, inside price terciles 0.52–0.65
+    no volume:   AUC 0.63–0.80, inside price terciles 0.51–0.64; correlation with / without 0.93–0.99
+  Volume adds nothing: the Chaikin flow since entry is the candle CLV that the Logit / Bayes guard
+  sensors already read (candle_prob method clv; the default heuristic is a close variant).
+Findings: confirmation, no; flow since entry, a weak conditional addition beyond the price move
+  that equals the candle CLV, so nothing beyond the existing candle sensors. The Chaikin line is
+  closed: every reading reduces to the price path or the candle CLV. Nothing built.
+
 ================================================================================
 10. TASK STATUS BOARD (update as work lands)
 ================================================================================
@@ -7516,6 +7668,9 @@ Not live: the bot uses it only after a restart, and even then nothing reads the 
   V1-T143  R       DONE        touch + breath / turn exit: loses at any P/L on M5–H1 (same wall), profit-only ≈ touch and keeps the stuck trade; leads on D1 (breath 90 %) and H4 (turn expected, profit only); not built
   V1-T144  D       DONE        Two signal design structures recorded: inner signal + GUARD_WINDOW_{UPPER/LOWER} + COOLING, and trend huggers (individual signals for now); no code
   V1-T145  B       BUILT       Chaikin metrics (CLV, A/D, CMF 21, oscillator 3 / 10 normalised) in IndData.cmf / chaikin_osc each bar; not read by any signal
+  V1-T146  B+R     DONE        Chaikin scores + ChaikinSig: no direction (AUC 0.47–0.52), agreement = chance; loses stand-alone on M1–M30, no consistent gain as a touch entry gate; not wired
+  V1-T147  B+A     DONE        Chaikin divergence: range reading below a price-only control; strong A/D divergence at new extremes lifts the reversal hit to 0.54–0.63 but not the size (≈ 0 ATR); swing divergence nothing; not wired
+  V1-T148  A       DONE        Chaikin confirmation of a trend side: no lift once the CMF tilt is removed; flow since entry on touch trades = the candle CLV (volume adds nothing, no-volume check); Chaikin line closed; not built
   V1-T135  B+A     DONE        InflectionTurn metric capp/physics/inflection.py (TASK 118): P(turn next 5) AUC 0.63–0.66, breath inputs add nothing, no direction edge; not wired
   V1-T134  B+A     DONE        BreathSwing metric capp/physics/breath.py (TASK 117): bars left ±2.2–2.7 (constant 4.0), mostly spotting ended breaths; not wired
   V1-T133  B+R     DONE        TurnZoneSig (self-tuning P(turn next 5 bars), capp/signals/turn_zone.py) + replay as entry gate / close on touch: no consistent gain, not wired
