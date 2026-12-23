@@ -20,6 +20,8 @@ from .signals import (
 from .body_vote import body_vote
 from .zig_zag import ZigZagReading, ZigZagSig, zig_zag_sides, zig_zag_sig, zigZagSIG
 from .chaikin_sig import ChaikinSig, ChaikinSigReading, chaikinSIG
+from .kinetic_v3 import KineticV3Sig, KineticV3Reading, KineticV3SignalTF, kineticV3SIG, kv3_signal_tf, kv3_slopes
+from .kinetic_v4 import KineticV4Sig, KineticV4Reading, kineticV4SIG, kv4_periods, kv4_seed_bars, kv4_slopes, kv4_window
 from .inflection_sig import InflectionSigReading, InflectionTurnSig, inflection_turn_sig, inflectionTurnSIG
 from .turn_zone import TurnZoneReading, TurnZoneSig, turn_zone_sig, turnZoneSIG
 from .oracle_trend import OracleTrendReading, OracleTrendSig, oracle_trend_sides, oracleTrendSIG
@@ -36,6 +38,18 @@ __all__ = [
     "ChaikinSig",
     "ChaikinSigReading",
     "chaikinSIG",
+    "KineticV3Sig",
+    "KineticV3Reading",
+    "KineticV3SignalTF",
+    "kv3_signal_tf",
+    "kineticV3SIG",
+    "kv3_slopes",
+    "KineticV4Sig",
+    "KineticV4Reading",
+    "kineticV4SIG",
+    "kv4_periods", "kv4_seed_bars",
+    "kv4_slopes",
+    "kv4_window",
     "InflectionSigReading",
     "InflectionTurnSig",
     "inflection_turn_sig",

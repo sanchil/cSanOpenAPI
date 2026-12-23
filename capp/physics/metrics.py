@@ -1657,3 +1657,101 @@ def zigzag_profit(closes_pips: ArrayLike, atr_pips: ArrayLike, k: float,
         return ZigzagProfit(0.0, 0, 0.0, float(k))
     return ZigzagProfit(float(np.sum(legs - cost_pips)), int(legs.size),
                         float(np.mean(legs)), float(k))
+
+
+# hindsight trade lists (V1-T169: the trades behind the ceilings, for per-trade efficiency work)
+@dataclass(frozen=True)
+class HindsightTrade:
+    """One hindsight trade on closes: entry / exit bar indices (closes), side +1 / -1,
+    gross pips (side × (exit − entry)); net = pips − cost."""
+    entry: int
+    exit: int
+    side: int
+    pips: float
+
+
+def oracle_trades(closes_pips: ArrayLike, cost_pips: float) -> list:
+    """The trades of ``oracle_max_profit`` (same programme, same tie rule), in time order.
+    An open position at the end is closed at the last close. sum(pips − cost) == oracle pips."""
+    p = np.asarray(closes_pips, dtype=float)
+    n = len(p)
+    if n < 2:
+        return []
+    c = float(cost_pips)
+    fsrc = np.zeros(n, np.int8)          # flat at t from: 0 flat, 1 long closed at t, 2 short closed at t
+    lopen = np.zeros(n, bool)            # long at t opened at t (from the flat value at t)
+    sopen = np.zeros(n, bool)
+    lopen[0] = sopen[0] = True
+    fv, fn = 0.0, 0
+    lv, ln = -c, 1
+    sv, sn = -c, 1
+    for t in range(1, n):
+        d = p[t] - p[t - 1]
+        lv += d
+        sv -= d
+        best, bn, src = fv, fn, 0
+        if lv > best or (lv == best and ln < bn):
+            best, bn, src = lv, ln, 1
+        if sv > best or (sv == best and sn < bn):
+            best, bn, src = sv, sn, 2
+        fv, fn = best, bn
+        fsrc[t] = src
+        if fv - c > lv:
+            lv, ln = fv - c, fn + 1
+            lopen[t] = True
+        if fv - c > sv:
+            sv, sn = fv - c, fn + 1
+            sopen[t] = True
+    out = []
+    t, state, exit_i = n - 1, 0, None    # end flat (an open position was closed at the last close by fsrc)
+    while t >= 0:
+        if state == 0:
+            src = int(fsrc[t]) if t > 0 else 0
+            if src == 0:
+                t -= 1
+                continue
+            state, exit_i = src, t       # a position (1 long, 2 short) was closed at t; its value came from t − 1
+            t -= 1
+            continue
+        opened = lopen[t] if state == 1 else sopen[t]
+        if opened:
+            sd = 1 if state == 1 else -1
+            out.append(HindsightTrade(t, exit_i, sd, float(sd * (p[exit_i] - p[t]))))
+            state = 0                    # flat at t (the value it was opened from); resolve F[t] at the same t
+            if t == 0:
+                break
+            continue
+        t -= 1
+    out.reverse()
+    return out
+
+
+def zigzag_trades(closes_pips: ArrayLike, atr_pips: ArrayLike, k: float) -> list:
+    """The legs of ``zigzag_profit`` as trades: entry at a confirmed pivot's bar, exit at the next
+    pivot's bar, on the leg's side. sum(pips − cost) == zigzag_profit(...).pips."""
+    p = np.asarray(closes_pips, dtype=float)
+    a = np.asarray(atr_pips, dtype=float)
+    n = len(p)
+    if n < 2:
+        return []
+    piv: list = []
+    hi = lo = p[0]
+    hi_i = lo_i = 0
+    up: Optional[bool] = None
+    for t in range(1, n):
+        x = p[t]
+        if x > hi:
+            hi, hi_i = x, t
+        if x < lo:
+            lo, lo_i = x, t
+        if up is not False and hi - x >= k * a[hi_i]:
+            piv.append(hi_i)
+            up, lo, lo_i = False, x, t
+        elif up is not True and x - lo >= k * a[lo_i]:
+            piv.append(lo_i)
+            up, hi, hi_i = True, x, t
+    out = []
+    for i0, i1 in zip(piv[:-1], piv[1:]):
+        sd = 1 if p[i1] > p[i0] else -1
+        out.append(HindsightTrade(int(i0), int(i1), sd, float(abs(p[i1] - p[i0]))))
+    return out

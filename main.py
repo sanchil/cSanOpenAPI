@@ -18,6 +18,10 @@ Overrides on top of the profile (flag > env > profile), for experiments:
     --pt-mode, --profit-trail, --firewall, --firewall-policy,
     --firewall-volume-policy (env CTRADER_PT_MODE, CTRADER_PROFIT_TRAIL,
     CTRADER_FIREWALL, CTRADER_FIREWALL_POLICY, CTRADER_FIREWALL_VOLUME_POLICY)
+KineticV4 (Strategy_4, TASK 156): profiles kinetic / kinetic_manual, options --kv4-* (env CTRADER_KV4_*):
+    python main.py --dry-run --timeframe M15 --profile kinetic
+    python main.py --timeframe M15 --profile kinetic --kv4-exit manual --kv4-reentry fresh
+    python main.py --profile kinetic --kv4-trade-q 0.8 --kv4-gate 0.5 --kv4-base-hours 6
 """
 
 import argparse
@@ -25,7 +29,25 @@ import os
 import sys
 
 from capp.signals.regime import FIREWALL_POLICIES, FW_VOLUME_POLICIES
-from capp.strategies import DEFAULT_PROFILE, PROFILE_ALIASES, PROFILES, get_profile, with_overrides
+from capp.strategies import DEFAULT_PROFILE, PROFILE_ALIASES, PROFILES, STRAT_KINETIC, get_profile, with_overrides
+from capp.strategies.profiles import KV4_EXITS, KV4_REENTRY
+
+# TASK 156: KineticV4 options (flag --kv4-<name>, env CTRADER_KV4_<NAME>) → profile field, type, help
+KV4_OPTIONS = (
+    ("exit", "kv4_exit", str, "exit: signal (all three slopes flat, or the opposite signal) | manual "
+                              "(no automatic exit; close by hand)"),
+    ("reentry", "kv4_reentry", str, "after an exit: any (wait --kv4-wait bars) | fresh (the signal must "
+                                    "leave the trade zone once first)"),
+    ("trade-q", "kv4_trade_q", float, "adaptive trade level: quantile of |ss| over the window (default 0.9)"),
+    ("trade-level", "kv4_trade_level", float, "fixed trade level in ATR per bar (0 = adaptive, default)"),
+    ("flat", "kv4_flat", float, "flat level of fs / ss in ATR per bar (default 0.05)"),
+    ("base-q", "kv4_base_q", float, "base level TLb: quantile of |bs| over the window (default 0.8; "
+                                    "base flat = TLb / 6)"),
+    ("gate", "kv4_gate", float, "entry needs the base beyond gate x TLb on the trade's side (default 0.75)"),
+    ("window-days", "kv4_window_days", float, "days of bars for the adaptive levels (default 10)"),
+    ("wait", "kv4_wait", int, "bars without entries after an exit (default 1)"),
+    ("base-hours", "kv4_base_hours", float, "base SMMA lookback in hours (default 8: M1 480 bars ... H1 8)"),
+)
 from capp.signals.signals import PT_MODES
 from capp.strategies.firewall import MODES as FIREWALL_MODES, normalize_mode
 from capp.dataset import PRESETS as DATASET_PRESETS, DatasetConfig
@@ -110,6 +132,11 @@ if __name__ == "__main__":
         default=None,
         help="TASK 41 dataset capture: preset or off (default std; env CTRADER_DATASET) → logs/datasets/",
     )
+    for opt, field, typ, hlp in KV4_OPTIONS:
+        kw = {"choices": KV4_EXITS} if field == "kv4_exit" else (
+            {"choices": KV4_REENTRY} if field == "kv4_reentry" else {})
+        parser.add_argument(f"--kv4-{opt}", dest=field, type=typ, default=None, **kw,
+                            help=f"KineticV4 (Strategy_4) {hlp}; env CTRADER_KV4_{opt.upper().replace('-', '_')}")
     args = parser.parse_args()
 
     if args.list_profiles:
@@ -149,10 +176,24 @@ if __name__ == "__main__":
     fw_vol = args.firewall_volume_policy or _env("CTRADER_FIREWALL_VOLUME_POLICY")
     if fw_vol is not None and fw_vol not in FW_VOLUME_POLICIES:
         parser.error(f"CTRADER_FIREWALL_VOLUME_POLICY must be one of {', '.join(FW_VOLUME_POLICIES)}, got {fw_vol!r}")
+    kv4 = {}
+    for opt, field, typ, _ in KV4_OPTIONS:
+        v = getattr(args, field)
+        env = f"CTRADER_KV4_{opt.upper().replace('-', '_')}"
+        if v is None and _env(env) is not None:
+            try:
+                v = typ(_env(env))
+            except ValueError:
+                parser.error(f"{env}: not a valid {typ.__name__}: {_env(env)!r}")
+        if v is not None:
+            kv4[field] = v
+    if kv4 and base.strategy != STRAT_KINETIC:
+        print(f"   ⚠️  --kv4-* / CTRADER_KV4_* options ignored: profile {base.name} is not Strategy_4 (kinetic)")
+        kv4 = {}
     try:
         profile = with_overrides(
             base, pt_mode=pt_mode.lower() if pt_mode else None, profit_trail=profit_trail,
-            firewall=firewall, firewall_policy=fw_policy, firewall_volume_policy=fw_vol,
+            firewall=firewall, firewall_policy=fw_policy, firewall_volume_policy=fw_vol, **kv4,
         )
     except ValueError as e:
         parser.error(str(e))
@@ -164,6 +205,17 @@ if __name__ == "__main__":
     if timeframe not in ("M1", "M5", "M15", "M30", "H1", "H4", "D1"):
         parser.error(f"CTRADER_TIMEFRAME must be one of M1, M5, M15, M30, H1, H4, D1, got {timeframe!r}")
     print(f"   Timeframe: {timeframe}")
+    if profile.strategy == STRAT_KINETIC:
+        from capp.signals.kinetic_v4 import kv4_periods, kv4_seed_bars
+        tfm = {"M1": 1, "M5": 5, "M15": 15, "M30": 30, "H1": 60, "H4": 240, "D1": 1440}[timeframe]
+        pf, ps, pb = kv4_periods(tfm, profile.kv4_base_hours)
+        print(f"   KineticV4: SMMA fs {pf} / ss {ps} / base {pb} bars; needs "
+              f"{kv4_seed_bars(tfm, profile.kv4_window_days, profile.kv4_base_hours)} closed bars "
+              "(separate history seed; no entries until it lands)")
+        if timeframe in ("H4", "D1"):
+            print("   ⚠️  kinetic: the 8 h base rule ends at H4 (base floored at 5 bars); D1 lost in replay")
+        if profile.kv4_exit == "manual":
+            print("   ⚠️  kinetic: manual exit — the bot never closes a position; close it by hand in cTrader")
     if profile.split_exit != "off" and timeframe not in ("H4", "D1"):
         print(f"   ⚠️  {profile.name}: the split exit was only tested on H4 / D1 (it lost on M5–H1)")
     trade_log = TradeLogConfig(

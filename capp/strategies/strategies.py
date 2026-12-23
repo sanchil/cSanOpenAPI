@@ -7,6 +7,8 @@ returns a single SIG (BUY / SELL / CLOSE / SIDEWAYS / NOSIG).
   Strategy_1  profit guard (was Strategy_10; live default, profile "guard")
   Strategy_2  candle vote, exits on the vote (was Strategy_8; profiles "candle*", "swing*")
   Strategy_3  MQ4 parity baseline (was Strategy_6; profile "mq4")
+  Strategy_4  kinetic: KineticV4Sig (TASK 156; profiles "kinetic", "kinetic_manual";
+              capp/strategies/kinetic.py); decided in decide() from the bars, not from T_SIG
 Old numbers are still accepted (10 → 1, 8 → 2, 6 → 3; strategy_number()).
 TASK 69 removed the unused Strategy_1–5 (cBot micWave / baseSlope / slope30),
 Strategy_7 (kinetic v1) and Strategy_9 (kinetic v2); their signals are still
@@ -91,7 +93,8 @@ from capp.signals.signals import COPP_CLOSE_PIPS, COPP_PERCENTAGE
 from capp.signals.stats import mql_at, mql_index, resolve_pip
 
 from .firewall import FirewallDecision, MarketFirewall, atr_pips_of
-from .profiles import CLOSE_WHEN, STRAT_CANDLE, STRAT_GUARD, StrategyProfile, strategy_number
+from .kinetic import KineticV4Config, KineticV4Runner
+from .profiles import CLOSE_WHEN, STRAT_CANDLE, STRAT_GUARD, STRAT_KINETIC, StrategyProfile, strategy_number
 
 # Strategy_2 candle entry gate (V1-T47, TASKS.txt follow-up to TASK 27):
 # a flat book opens only when both peak_trough_sig_v2 scores (pt2_data
@@ -173,6 +176,7 @@ class CStrategies:
         split_atr: float = 1.0,
         split_confirm: int = 1,
         zigzag_join: str = "or",
+        kv4: Optional[KineticV4Config] = None,
     ) -> None:
         self.signals = signals or SanSignals()
         self.active = strategy_number(active)  # STRATEGIES: 1 guard, 2 candle, 3 mq4
@@ -242,6 +246,9 @@ class CStrategies:
         self.entry_ma_gate: Optional[Tuple[int, int]] = (
             (int(entry_ma_gate[0]), int(entry_ma_gate[1])) if entry_ma_gate else None)
         self.last_entry_gate: Dict[int, str] = {}
+        # Strategy_4 kinetic (TASK 156): KineticV4Sig per symbol with its own long history
+        self.kinetic: Optional[KineticV4Runner] = (
+            KineticV4Runner(kv4) if (self.active == STRAT_KINETIC or kv4 is not None) else None)
 
     @classmethod
     def from_profile(cls, profile: StrategyProfile, signals: Optional[SanSignals] = None,
@@ -267,7 +274,8 @@ class CStrategies:
                    loss_mode=profile.loss_mode, zigzag_k=profile.zigzag_k,
                    split_exit=profile.split_exit, split_atr=profile.split_atr,
                    split_confirm=profile.split_confirm,
-                   zigzag_join=profile.zigzag_join, **kw)
+                   zigzag_join=profile.zigzag_join,
+                   kv4=profile.kv4_config() if profile.strategy == STRAT_KINETIC else None, **kw)
 
     # ------------------------------------------------------------------ API
     def evaluate(
@@ -317,8 +325,13 @@ class CStrategies:
         n = self.active if strategy is None else strategy_number(strategy)
         open_pips = (self._guard_open_pips(ind, sid, position_side, entry_price)
                      if n == STRAT_GUARD else float("nan"))
-        raw = self.run_strategy(n, t_sig, total_trade_profits, symbol_id=sid,
-                                position_side=position_side, open_pips=open_pips)
+        if n == STRAT_KINETIC:
+            if self.kinetic is None:
+                self.kinetic = KineticV4Runner()
+            raw = self.kinetic.step(ind, sid, position_side)
+        else:
+            raw = self.run_strategy(n, t_sig, total_trade_profits, symbol_id=sid,
+                                    position_side=position_side, open_pips=open_pips)
         if (self.entry_ma_gate and raw in (SIG.BUY, SIG.SELL)
                 and position_side not in (SIG.BUY, SIG.SELL)):
             ok, why = self._entry_ma_allows(ind, raw)
@@ -608,6 +621,9 @@ class CStrategies:
         open_pips: float = float("nan"),
     ) -> SIG:
         n = strategy_number(n)
+        if n == STRAT_KINETIC:          # needs the bars (decide); last action when called without them
+            st = self.kinetic.last_reading(symbol_id) if self.kinetic else None
+            return st.action if st is not None else SIG.NOSIG
         if n == STRAT_GUARD:
             return self.strategy_1(t_sig, total_trade_profits, symbol_id=symbol_id,
                                    position_side=position_side, open_pips=open_pips)
@@ -869,7 +885,11 @@ class CStrategies:
             self._guard_pos.clear()
             self._guard_pending_entry.clear()
             self._guard_stash.clear()
+            if self.kinetic is not None:
+                self.kinetic.reset()
         else:
+            if self.kinetic is not None:
+                self.kinetic.reset(symbol_id)
             self._hsig_state.pop(int(symbol_id), None)
             self._guard_pos.pop(int(symbol_id), None)
             self._guard_pending_entry.pop(int(symbol_id), None)

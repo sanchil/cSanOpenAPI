@@ -2,7 +2,7 @@
 Strategy profiles (V1-T57, docs/design_v1.txt; user design 2026-12-02).
 
 A profile is a named bundle of everything that makes one tradable strategy:
-the strategy it runs (1 guard, 2 candle, 3 mq4; TASK 69), its signal mode, entry gate, exit rule
+the strategy it runs (1 guard, 2 candle, 3 mq4; TASK 69; 4 kinetic, TASK 156), its signal mode, entry gate, exit rule
 (``close_when``), market firewall (stages and policies) and profit trail.
 "Instead of multiple switches we simply call a strategy which has a
 combination of firewall switches loaded." The firewall and the exit rule are
@@ -52,7 +52,10 @@ ENTRY_MIN_SCORE = 0.6                 # = strategies.ENTRY_MIN_SCORE (V1-T47)
 STRAT_GUARD = 1
 STRAT_CANDLE = 2
 STRAT_MQ4 = 3
-STRATEGIES = {STRAT_GUARD: "guard", STRAT_CANDLE: "candle", STRAT_MQ4: "mq4"}
+STRAT_KINETIC = 4                     # KineticV4Sig (TASK 156, capp/strategies/kinetic.py)
+STRATEGIES = {STRAT_GUARD: "guard", STRAT_CANDLE: "candle", STRAT_MQ4: "mq4", STRAT_KINETIC: "kinetic"}
+KV4_EXITS = ("signal", "manual")
+KV4_REENTRY = ("any", "fresh")
 LEGACY_STRATEGY = {10: STRAT_GUARD, 8: STRAT_CANDLE, 6: STRAT_MQ4}
 
 
@@ -63,7 +66,7 @@ def strategy_number(n: int) -> int:
         return n
     if n in LEGACY_STRATEGY:
         return LEGACY_STRATEGY[n]
-    raise ValueError(f"unknown strategy {n}: use 1 (guard), 2 (candle) or 3 (mq4); "
+    raise ValueError(f"unknown strategy {n}: use 1 (guard), 2 (candle), 3 (mq4) or 4 (kinetic); "
                      "old 10 / 8 / 6 map to them, 1–5 / 7 / 9 were removed (TASK 69)")
 
 
@@ -120,6 +123,30 @@ class StrategyProfile:
     split_atr: float = 1.0          # -1 = auto by timeframe (H4 3, D1 1; TASK 101)
     # TASK 99: closed bars in a row the split condition must hold before the cut (1 = at once)
     split_confirm: int = 1
+    # Strategy_4 kinetic (TASK 156; KineticV4Sig, TASK 154 / V1-T187, algo.txt §18). Levels in ATR21 units
+    # per bar. kv4_exit: signal = the KineticV4 exit (all three slopes flat, or the opposite signal);
+    # manual = no automatic exit (close by hand). kv4_trade_level 0 = adaptive (kv4_trade_q quantile of
+    # |ss| over kv4_window_days). kv4_reentry: any = the rule (kv4_wait bars after an exit), fresh = the
+    # signal must leave the trade zone once after an exit before a new entry.
+    kv4_exit: str = "signal"
+    kv4_trade_q: float = 0.9
+    kv4_trade_level: float = 0.0
+    kv4_flat: float = 0.05
+    kv4_base_q: float = 0.8
+    kv4_gate: float = 0.75
+    kv4_window_days: float = 10.0
+    kv4_wait: int = 1
+    kv4_base_hours: float = 8.0
+    kv4_reentry: str = "any"
+
+    def kv4_config(self):
+        """KineticV4Config for Strategy_4 (validated)."""
+        from .kinetic import KineticV4Config
+        return KineticV4Config(exit=self.kv4_exit, trade_q=self.kv4_trade_q,
+                               trade_level=self.kv4_trade_level, flat_level=self.kv4_flat,
+                               base_q=self.kv4_base_q, base_gate=self.kv4_gate,
+                               window_days=self.kv4_window_days, wait_bars=int(self.kv4_wait),
+                               base_hours=self.kv4_base_hours, reentry=self.kv4_reentry)
 
     def __post_init__(self) -> None:
         try:
@@ -174,6 +201,10 @@ class StrategyProfile:
                              f"{self.firewall_volume_policy!r}")
         if self.close_when == "firewall" and self.firewall == "off":
             raise ValueError(f"profile {self.name}: close_when='firewall' needs a firewall")
+        try:
+            self.kv4_config()
+        except ValueError as e:
+            raise ValueError(f"profile {self.name}: {e}") from None
 
     @property
     def candle_close(self) -> bool:
@@ -185,6 +216,12 @@ class StrategyProfile:
             parts.append(f"pt_mode={self.pt_mode}")
             if self.pt_mode == "candle":
                 parts.append(f"min_score={self.entry_min_score:g}")
+        if self.strategy == STRAT_KINETIC:
+            p = self
+            tl = f"{p.kv4_trade_level:g}" if p.kv4_trade_level > 0 else f"q{p.kv4_trade_q:g}/{p.kv4_window_days:g}d"
+            parts.append(f"kv4 base={p.kv4_base_hours:g}h TL={tl} FL={p.kv4_flat:g} "
+                         f"base q{p.kv4_base_q:g} gate={p.kv4_gate:g} wait={p.kv4_wait} "
+                         f"exit={p.kv4_exit} reentry={p.kv4_reentry}")
         if self.strategy == STRAT_GUARD:
             parts.append(f"guard={self.guard_pips:g}p retain={1 - self.retention_pct:.0%}"
                          f"(arm {self.retention_close_pips:g}p)")
@@ -319,6 +356,14 @@ _ALL = [
     # --- Strategy_2 on the swing signal mode ---
     _p("swing", "swing structure (V1-T44)", pt_mode="swing"),
     _p("swing_trail", "swing + ProfitTrail", pt_mode="swing", profit_trail=True),
+    # --- Strategy_4 kinetic: KineticV4Sig (TASK 156; TASK 154 / V1-T187) ---
+    _p("kinetic", "KineticV4 trend hugger: fs SMMA3 / ss SMMA5 entry pair + base SMMA ≈ 8 h on the trade's "
+       "side; TL = 0.9 quantile of |ss| over 10 days, FL 0.05 ATR; exit when all three slopes are flat or on "
+       "the opposite signal (TASK 156; replay: USDJPY M1–H4 positive, best M15–H1; EURUSD negative)",
+       strategy=STRAT_KINETIC),
+    _p("kinetic_manual", "kinetic with manual exit: the bot opens on the KineticV4 signal and never closes; "
+       "close by hand; a new entry needs a fresh signal after each exit (TASK 156)",
+       strategy=STRAT_KINETIC, kv4_exit="manual", kv4_reentry="fresh"),
     # --- Strategy_3 MQ4 parity baseline ---
     _p("mq4", "Strategy_3 MQ4 parity (sticky HSIG, profit close at 2.0)", strategy=STRAT_MQ4),
 ]

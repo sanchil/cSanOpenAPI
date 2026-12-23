@@ -28,7 +28,7 @@ from csys.cindicators.snapshot import compute_indicators
 
 # Application layer
 from capp.signals import SanSignals
-from capp.strategies import (DEFAULT_PROFILE, STRAT_GUARD, CStrategies, ProfitTrail, StrategyProfile, get_profile,
+from capp.strategies import (DEFAULT_PROFILE, STRAT_GUARD, STRAT_KINETIC, CStrategies, ProfitTrail, StrategyProfile, get_profile,
                              with_overrides)
 from capp.strategies.firewall import spread_pips_of
 from capp.signals.stats import resolve_pip
@@ -47,6 +47,8 @@ TOD_SEED_DAYS = 7           # V1-T56: calendar days of M1 history to seed TodRVO
 TIMEFRAMES = ("M1", "M5", "M15", "M30", "H1", "H4", "D1")
 HISTORY_CHUNK_DAYS = {"M5": 3, "M15": 30, "M30": 60, "H1": 150, "H4": 360, "D1": 360}
 RECONCILE_RETRY_S = 5.0
+# TASK 156: chunk span (calendar days) of the Strategy_4 kinetic history seed per timeframe
+KV4_SEED_CHUNK_DAYS = {"M1": 2, **HISTORY_CHUNK_DAYS}
 
 
 class CTraderApp:
@@ -453,6 +455,9 @@ class CTraderApp:
 
         if loaded and symbol_id not in self._tod_seeded:
             self._seed_tod_history(symbol_id, gen)      # V1-T56, async; never blocks trading
+        kin = self.strategies.kinetic
+        if loaded and kin is not None and kin.needs_seed(symbol_id, self.bar_interval // 60):
+            self._seed_kinetic_history(symbol_id, gen)  # TASK 156, async; warm-up until it lands
 
         self._hist_pending -= 1
         if self._hist_pending <= 0:
@@ -496,6 +501,46 @@ class CTraderApp:
         except Exception as e:  # noqa: BLE001
             if not self._stale(gen):
                 self._note(f"⚠️  TodRVOL seed failed [{name}]: {e} — time-of-day RVOL stays in warm-up")
+
+    @defer.inlineCallbacks
+    def _seed_kinetic_history(self, symbol_id: int, gen: int):
+        """TASK 156: fetch the closed bars Strategy_4 (KineticV4) needs to trade at once (10 days of
+        slopes + base SMMA warm-up: M1 ≈ 14 100 bars, M5 ≈ 2 830; IndData stays bar_count bars) and seed
+        its history. Session-gated; on failure the signal fills its history bar by bar (no entries
+        until then)."""
+        name = self.symbol_map.get(symbol_id, f"ID_{symbol_id}")
+        kin = self.strategies.kinetic
+        tf_min = self.bar_interval // 60
+        try:
+            need = kin.seed_bars(tf_min)
+            data = self.hist_bars[symbol_id]
+            digits = self.symbol_digits.get(symbol_id, getattr(data, "digits", None))
+            chunk = timedelta(days=KV4_SEED_CHUNK_DAYS.get(self.bar_period, 30))
+            end = datetime.now(timezone.utc)
+            start = end - timedelta(minutes=int(need * tf_min * 1.6) + 14 * 1440)
+            got, to, i = {}, end, 0
+            while to > start and len(got) < need + 2:
+                frm = max(to - chunk, start)
+                resp = yield self.api.get_trendbars(
+                    symbol_id=symbol_id, period=self.bar_period,
+                    count=int(chunk.total_seconds() // 60 // tf_min) + 10,
+                    from_timestamp=int(frm.timestamp() * 1000), to_timestamp=int(to.timestamp() * 1000),
+                    client_msg_id=f"kv4seed_{symbol_id}_{i}")
+                if self._stale(gen):
+                    return
+                for b in getattr(resp, "trendbar", []) or []:
+                    d = decode_trendbar(b, digits=digits)
+                    got[d["time"]] = d
+                to, i = frm, i + 1
+            data = self.hist_bars[symbol_id]             # may have been replaced meanwhile
+            last_closed = data.time[-2] if len(data.time) >= 2 else None
+            bars = [got[t] for t in sorted(got) if last_closed is None or t <= last_closed]
+            n = kin.seed(symbol_id, tf_min, bars)
+            ok = "ready" if n >= need else f"short of {need}, warm-up continues"
+            self._note(f"✅ Kinetic seeded [{name}]: {n} closed bars ({ok})")
+        except Exception as e:  # noqa: BLE001
+            if not self._stale(gen):
+                self._note(f"⚠️  Kinetic seed failed [{name}]: {e} — KineticV4 fills its history bar by bar")
 
     def on_historical_error(self, failure, symbol_id: int, gen: int = 0):
         if self._stale(gen):
@@ -1145,6 +1190,10 @@ class CTraderApp:
                     )
             if reason is None and self.strategies.active == STRAT_GUARD and trade_sig == SIG.CLOSE:
                 reason = self.strategies.guard_close_reason(sid)     # V1-T61
+            kin = self.strategies.kinetic if self.strategies.active == STRAT_KINETIC else None
+            if reason is None and kin is not None and pos_before in (SIG.BUY, SIG.SELL) and (
+                    trade_sig == SIG.CLOSE or (trade_sig in (SIG.BUY, SIG.SELL) and trade_sig != pos_before)):
+                reason = kin.close_reason(sid)                       # TASK 156
             if self.trade_log.enabled:
                 fw = self.strategies.last_fw.get(sid)
                 self.trade_log.on_decision(
@@ -1156,7 +1205,9 @@ class CTraderApp:
                     t_sig=t_sig,
                     active=self.strategies.active,
                     reason=reason,
-                    entry_note=f"fw {fw.short()}" if fw is not None else None,
+                    entry_note=("; ".join(x for x in (f"fw {fw.short()}" if fw is not None else None,
+                                                      kin.describe(sid) if kin is not None else None) if x)
+                                or None),
                 )
             self.executor.handle_signal(sid, trade_sig)
             self._sync_position_state(data, sid, trade_sig)

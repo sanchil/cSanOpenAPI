@@ -1885,5 +1885,1258 @@ ZigZAG_SPLIT
 
 I am leaning towards CR1 entry but having both in tool box for H4 and D1 may be a good thing.
 
+TASK 102:
+
+Approach for building signals and strategies: 
+
+- touch, zigzag_logit and touch_logit profiles for M1-H1
+- zigzag_split and candle_split for H4 and D1. 
+
+I suppose this is a good approach for now. In noisier frames we must focus on:
+- Increasing the trade count
+- Reducing losses
+  - Stuck trades
+  - Trade costs (spread+commision+swaps)
+
+TASK 103:
+
+What it shows:
+1. Trade count is suppressed by long-held trades. Only one position is allowed at a time, and on M1 just 24 trades fill 92 % of the year. All of the other ~540 trades fit into about 27 days. The bot makes about 2 trades a day, against about 23 optimal swings a day.
+2. Stuck trades:
+   - On M1 / M5 the long trades still end positive (+53 to +259): holding until they recover works, but it costs the time.
+   - On M15 / M30 they are the loss. Without them every profile there would be positive.
+3. Costs take 30–40 % of the gross on M1 / M5. Swap isn't in these numbers yet, and the long holds also pay it.
+
+Levers to test next (none built; replay first):
+1. Release long-held trades sooner, to free time for new trades. Use the deep, delayed split from TASK 100 (M30 6 ATR × 8 bars, H1 9 × 8), or the daily-range rule. M1 / M5 have no tested depth yet; the prediction is about one daily range after 4–8 hours. It gives up the +53 to +259 those trades eventually recover, so the test is whether the extra trades are worth more.
+2. Costs: a higher entry gate (above 0.6) to drop marginal entries, and avoiding wide-spread hours. The firewall's spread check already exists but is parked, so using it is your call.
+3. Model swap in the M1–H1 replays to see what the long trades really cost.
+
+A second position isn't an option under the current one-position-per-symbol policy.
+
+Like we devised a curve to fit in ATR values for exits, via observations and guesses ... we must eventually come up with a curve which fits values for the length of the exit GuardWindows - N.
+
+One Guard Window-BOTTOM for stuck trades exclusively to guard the BOTTOM end of hte trade. 
+There may be other guard windows bottom for (spread+commision+swap) with its own sensors.
+
+The size of the guard window comes from time frame. Ideally if a trade is stuck for a day in a M1 frame it is a waste of time even it reverts back.
+
+M1: If a trade does not recover in 20 minutes, cut it. N=16 bars.
+    Keep experimenting with other bar sizes but the general idea is more trades and not going for a single winner.
+
+M5: If a trade does not recover in 20 minutes, cut it. N=8 bars.
+
+M15: If a trade does not recover in 30 minutes , cut it. N=4 bars.
+
+M30: If a trade does not recover in 1 hour, cut it. N=2 bars.
+
+H1: If a trade does not recover in 2 hours, cut it. N=1 bars.
+
+N is roughly 0.5 as time frames increase. We can explore log log values as well. There may be others values which fit better for cutting stuck losses.
+
+The above is for cutting stuck trades only. Cutting trade costs may need another type of sensor .. or maybe not.
 
 
+TASK 104:
+
+A new CR version:
+
+Take trade on basis of main inner signal, peak_trough_sig_v2, in our case.
+TRADE(BUY/SELL): If it a trade moves 30 cents after costs CLOSE it.
+TRADE(BUY/SELL): If it a trade makes 1 USD loss after costs CLOSE it.
+
+VAriant: Add a a few cooling bars 3-5 after a loss <- optional upgrade to the prev signal if it fails.
+
+
+TASK 105:
+
+On guard profile for M15..H1
+- Cut any trade that lingers on in loss for upto 4-5 times the time frame 
+15-> 1-1.15 hours
+M30->2->2.5 hours
+etc ...
+
+TASK 106:
+
+Build the following indicators if not present:
+
+RSI,
+Stochastic
+OBV
+
+Have the values in inddata datastructure.
+
+TASK 107:
+
+Following are some trade points I collected.
+
+Review evaluate and Internalize the following points, if you agree. 
+If you feel incorrect make corrections and suggestions and then we internalize them.
+
+Timeframes: M1..H1
+
+Profiles: 
+    guard
+    touch
+    touch_logit
+    zigzag_logit
+
+
+- More trades is equal to more profit, so trade more and frequently for higher returns.
+- Noisy timeframes can do without a WindowGuard_BOTTOM, with minimal manual checks.  
+- The optimal trades and wins from oracle and zigzag metrics as reference values
+- A guard window that identifies and hunts down the stuck trades with a high degree of probability.
+- If you trade at optimal levels and points then you reduce the chances of a stuck trade.
+  Note: A stuck trade will still need a guard, manual or automated. For now we presume it is manual   
+   
+
+TASK 108:
+
+Using oracle, at each point of inflection where a trade was picked up.
+
+- How was the market breathing?  SD, variance of CP OP at the point.
+- How did its breathing progress after that for winners?
+- How did its breathing progress after that for stuck?
+- At each points of inflection where a trade was picked, what were other parameters such as OBV, RSI,
+  ATR, Stochastic, ADX +/- saying? 
+- What was the progression of these values after picking up a trade for winners and for stuck trades?
+
+A larger question to answer is how was the market breathing for winners and stuck trades and how was 
+the behavior of other market parameters?
+
+TASK 109:
+
+Measure the length of the breaths and compare it to the length of optimum turns.
+Objective: 
+
+At optimum turns the market is still continuing a trend and expanding or contracting.
+The turns happen well fairly in advance before the length of the run expires. The trade signals come in late maybe 4-5 bars later.
+
+The pattern to note for optimum turns say for BUY.
+- It may enter BUY even as the market is exhaling and has not finished its exhale completely.
+- Measure the length of the exhale and at what point in exhale does it enter a trade
+- It may then exit an expansion or an inhale. Measure the length of the inhale and at what point does it close a trade.
+- Measure the ratio of length of the entry point run/total length of the run, in bars or time
+- For example 
+(length of the point of entry or exit in a breath)/(total length of the point of entry or exit in a breath (inhale or exhale)).
+
+Similar ratios for other metrics such as rsi stochastic.
+
+The length of a trend will vary and the ratios will also vary. However with time some ratios will stand out as likely points of entry and exits depending on recent previous data.
+
+These points of entry and exit would represent the current market sentiment.
+
+In time all of these sentiments can be bucketted in groups and we can derive which market sentiment the market is currently undergoing depending on the trend or a run length and the ratios being observed.
+
+For example if prev a trade ratio of 0.6 was observed for entry and 0.8 for exit then the ratio following it will be in a similar pattern of range.
+
+This may be proxy fibonacci.
+
+For now w.r.t the current points of inflections on the curves measure the ratios M1..D1. Let us add these ratios as reference values along with previous profit and loss, number of trades values.
+
+Review and correct my logic where necessary ...
+
+
+REF 1:
+
+1. Our entries come late, the zigzag optimum's turns come early. Medians at the entry bar, with each indicator read in the trade's direction:
+┌──────────────────────────────────────────────┬─────────────┬──────────────────┬──────────────┐
+│                                              │ Bot winners │ Bot stuck trades │ zigzag turns │
+├──────────────────────────────────────────────┼─────────────┼──────────────────┼──────────────┤
+│ RSI                                          │ 63          │ 62               │ 33           │
+├──────────────────────────────────────────────┼─────────────┼──────────────────┼──────────────┤
+│ Stochastic %K                                │ 73          │ 66               │ 17           │
+├──────────────────────────────────────────────┼─────────────┼──────────────────┼──────────────┤
+│ DI+ − DI−                                    │ +11.5       │ +9.3             │ −15          │
+├──────────────────────────────────────────────┼─────────────┼──────────────────┼──────────────┤
+│ OBV change over 10 bars                      │ +0.24       │ +0.22            │ −0.35        │
+├──────────────────────────────────────────────┼─────────────┼──────────────────┼──────────────┤
+│ Breathing (5-bar change in the SD of closes) │ −4 %        │ −13 %            │ +21 %        │
+└──────────────────────────────────────────────┴─────────────┴──────────────────┴──────────────┘
+
+
+1. As a stuck-trade flag, breathing adds nothing to the Stochastic.
+
+┌─────────────────────────────────────────┬────────────────────────────────────────┬──────────────────────────────┐
+│        Rule at bar 5 after entry        │ Share of flagged trades that are stuck │ Share of stuck trades caught │
+├─────────────────────────────────────────┼────────────────────────────────────────┼──────────────────────────────┤
+│ %K < 30                                 │ 28 %                                   │ 55 %                         │
+├─────────────────────────────────────────┼────────────────────────────────────────┼──────────────────────────────┤
+│ %K < 30 and SD shrinking more than 10 % │ 27 %                                   │ 27 %                         │
+├─────────────────────────────────────────┼────────────────────────────────────────┼──────────────────────────────┤
+│ %K < 20 and SD shrinking more than 10 % │ 27 %                                   │ 16 %                         │
+└─────────────────────────────────────────┴────────────────────────────────────────┴──────────────────────────────┘
+
+In every rule, the flagged winners outnumber the flagged stuck trades about 2 to 1.
+
+2. As an exhaustion entry, it finds the turns but not the direction. The rule is: buy when %K ≤ 20 and the SD of closes is expanding, and sell on the mirror image. I measured the move after 5, 20 and 40 bars, minus the 1.41 p cost.
+- It lands near the zigzag optimum's turns 2–3 times more often than chance: 22–27 % of signals are within 3 bars of a matching turn. For all bars that share is 9–12 %, and for momentum bars like today's entries it's 6–9 %.
+- The move afterwards is still about zero before costs, so after costs it loses about the cost. Net pips 20 bars after the signal:
+
+┌─────────────┬────────────────────────┐
+│   Sample    │ Net pips after 20 bars │
+├─────────────┼────────────────────────┤
+│ M1          │ −1.3                   │
+├─────────────┼────────────────────────┤
+│ M5          │ −0.5 to −0.9           │
+├─────────────┼────────────────────────┤
+│ M15         │ −0.6 to −3.1           │
+├─────────────┼────────────────────────┤
+│ M30         │ −0.6 to −4.9           │
+├─────────────┼────────────────────────┤
+│ M15 2018–26 │ −1.6 to −1.9           │
+├─────────────┼────────────────────────┤
+│ H1 2011–26  │ −3.6 to −4.3           │
+└─────────────┴────────────────────────┘
+
+- Only H1 in the latest year is positive, +2 to +6.7 p from 125–775 signals. The 15-year H1 sample doesn't confirm it.
+- About three in four exhaustion bars are not turns: the trend simply carries on. Today's momentum-style entries also come out at about minus the cost.
+
+So the Stochastic plus breathing locate turns better than chance, but on M1–H1 they give no directional edge after costs, either as an entry or as a precise stuck flag. They're still useful as inputs alongside something that supplies direction. I added this to V1-T124.
+
+
+TASK 110:
+
+When a market inhales, it does so at different rate.
+Estimate the length of a inhale by the rate of its inhalation or exhalation.
+
+Market entry and exit at 10% of the estimated length of breath.
+AT 10% before the estimated length close trade and pick reverse position.
+
+Trade in the direction of the trend, say slope of the scatterplot of Cost Prices.
+Do not trade if slope is close to flat (+0.04,-0.04) or market is sideways or ATR is low.
+
+TASK 111:
+
+With touch profile for ENTRY amd EXIT on the upper side and 
+Breath EXIT on bottom side on 10% breath
+
+TF: M1..H1
+
+TASK 112:
+
+When the market breathes the SD of CP and OP differ. Their slope differ. The SD of SD differs.
+BAsed on the existing historical prices from inflection point (where trade are picked) to inflection point on curves, are the lengths related to the slopes, or differences in the slopes of the SD curves or SD of SD.
+
+In other words slow deep breaths should be longer and short gasps can have shorter lengths and steeper slopes
+
+TASK 113:
+
+Plot a table of RSI, ATR and Stochastic values during the breath swings. Understand the values of RSI,ATR,Stochastic during market breaths between inflection points.
+
+TASK 114:
+
+Based on RSI,Stochastic and ATR values and the breath come up with a heuristic value that will predict the number of candles a breath might last on a time frame
+
+TASK 115:
+
+Map the lengths or points of inflection on lengths of the breath swings. 
+Do theline ine accurately or is there an offset. 
+What are the offset values? Are they calculable. 
+Add teh offset values to the previous table and improve the heuristics model to pinpoint and predict the probability of an inflection point.
+
+TASK 116:
+
+As a bayes prob problem,
+
+Given the current values of SD(CP), SD(OP), RSI, ATR, Stochastic , what is the probability of the 
+trend continuation or turning.
+
+This should aid the tradability probabiity of a candle.
+
+Does this help in the direction of trade .... ????
+
+TASK 117:
+
+Create a new metric: BreathSwing
+
+Check and analyze the breathing of a market and predict its breath swings and patterns.
+
+The metric should merely return the numbers. The detailed breath patterns will be worked out by a signal
+in thte signal layer or a sensor in sensor layer.
+
+Metric should take SD (CP,OP), ATR, Stochastic, RSI, OBV, Prev candle count N.
+
+Candle counts N = {1000,500,250,100,50,20}
+Return should be the length of breath swing that is still remaining. 
+This length can be in bars or in time or both.
+The slopes of SD's or the SD of SD should be taken into account for the calculation of hte length of the breath swing
+
+Objective is to analyze the breath swings of the market and predict, probabilistically (bayes/logit), how much more energy is left in the breath.
+
+This metric should or can aid the tradeability metric of a single candle (Just a hunch)
+Evaluate and review the soundness of the idea.
+
+
+TASK 118:
+
+Create a new metric: InflectionTurn
+
+Based in the Breath Swing and the values of , ATR, Stochastic, RSI, OBV
+Predict the next turn point or inflection point on the curve. 
+The point where a trade is likely to make a turn.
+
+Make use of the heuristic model based on breath swing and the values of ATR, Stochastic, RSI and OBV
+
+Evaluate and review the soundness of the idea.
+
+TASK 119:
+
+Now that we have the metrics, we need a signal. 
+
+Let's try a signal first without any guard window first.
+
+The signal that uses the InflectionTurn metric, which uses the BreathSwing metric internally to arrive or predict the bar at which the trade turns. 
+
+Close previous trade if not in the direction of the turn 
+ELSE 
+Take a trade in the direction of the turn.  
+
+The objective is to always stay as close to the trend as possible.
+This should eliminate the possiblility of stuck trades.
+While chances of stuck trades will continue to exist they should be less 
+and easily dealt with a hard coded ATR based close.
+
+
+TASK 120:
+
+ReWork BreathSwing and InflectionTurn metrics with ADX , Di+,DI Minus inputs in place of OBV.
+
+Thinking:
+
+An answer and a relationship between the values does lie in the play of the values.
+Market breathes and exhales and its breath patterns can plan an important input to the final signal decision,
+as a metric, sensor or a signal. But before we go that way it is important that we get it as close as possible 
+as individual  metric/Signal/Sensor.
+
+Markets breath swings exist as do the Inflection turn points on the curves. If we get a model 
+as close as possible on historic data then there is a possibility but not guarantee that it works on future data.
+However, what it does give us back is a model that which we may further fine tune to reflect teh sentiments of the market in real time and get back accurate results.
+Even if it is able to identify the exact current state of the market (BUY/SELL/CLOSE) then we have a winner becaue then we merely follow hte trend instead of bothering to predict. 
+
+An insight:
+I believe an error I made with respect the breath pattern is the interpretation of the turning points.
+Inhale and exhale exist as do the InflectionTurn points. However those turns do not always indicate a turn in trade, but merely consolidation and expansion in same direction. You buy, then slow down, create a turn point and continue to buy/hold after the turn. 
+
+This is one part. The other being to improve the accuracy to the base core metrics to be able to reliably use them in other higher order setups.
+
+Please review and evaluate the idea and thinking.
+
+REF 2:
+
+What's missing is sharpness, not inputs. Three next steps worth testing:
+  a. Wait for a second confirmation, such as a lower high or higher low, or a 1.5–2 ATR pullback, before calling a reversal.
+  b. Use "probability of a pause" as a hold-or-close sensor for an open trade at each local turn, rather than as an entry. This fits your point 5 and the stuck-trade problem.
+  c. Use exits that match the label, since a pause can pull back almost 4 ATR.
+
+  TASK 121:
+
+All the following bits of points are interesting.
+
+- The momentum crosses do, at about 2.5 times the base rate, while catching three quarters of reversals.
+  (b) As a close on touch trades (close when a reversal against the trade is confirmed):
+- It removes every stuck trade: the longest is now 2–19 days, the worst about −300.
+- But each close frees a slot, and trades multiply 10–80 times. M1 goes from +646 to about −16,500.
+
+The two points interest me:
+
+- Keep the close, but also limit re-entries after it: the side lock plus a pause of about one day, so the freed time isn't refilled at once.
+- Momentum crosses catching three quarters of reversals
+
+TASK 122: 
+
+The gap between touch's 0.2p and arming of profit retention at 2.8p is unguarded and clearly a tunable parameter across time frames.
+
+Let's tune this for one time frame that is easy to test real quick H1 and then work backwards and forward in times.
+
+Let's match both touch sensor at 2.8p an profit at 2.8p. 
+For H1 slowly widen the gap between touch and profit by reduding touch's 2.8p iteratively.
+
+I am thinking that each time frame will have its own gap and the gap values would fit an ideal curve that 
+best summarizes and describes the nature of the time frames.
+
+TASK 123:
+
+ENTRY: ON touch profile and 
+EXIT: on BreathSwings or Inflection points.
+
+Let's see if this works.
+With the original gap and guard window settings
+Leave out M1. Testing on M5..D1 should be fine.
+
+TASK 124:
+
+Insight: For internalization
+
+Two prominient signal design structures:
+- Inner signal (peak_trough_sig_v2) + GUARD_WINDOW(Sensors)_{UPPER/LOWER}_COOLING(Optional)
+- Trend Huggers
+  - For now these will be individual signals.
+    But as the structure for trend huggers evolve, I will update this section for Trend Huggers
+
+TASK 125:
+
+Metrics:
+
+- Chaikin Oscillator Metric:
+  Input: Chaikin Oscillator
+  Output: [-1,0,1]. Closer to 1 is buy and closer to -1 is sell. Close to 0 is neutral
+  ALGO:
+    If the slope of Chaiking Oscillator is +ve then BUY. The +ve slope strength is mapped to 0,1 range
+        Keep the +ve value as it indicates the direction while the abs value is a proxy for probability
+    
+    If the slope of Chaiking Oscillator is -ve then SELL. The -ve slope strength is mapped to 0,-1 range
+        Keep the -ve value as it indicates the direction while the abs value is a proxy for probability
+
+- Chaikin MFI Metric:
+  Input: Chaikin MFI
+  Output: [-1,0,1]. Closer to 1 is buy and closer to -1 is sell. Close to 0 is neutral
+  ALGO:
+    If MFI is between 0,1 then BUY. The buy strength is between 0-1 and can act as a proxy for probability
+        Keep the +ve value as it indicates the direction while the abs value is a proxy for probability
+    If MFI is between 0,-1 then SELL. The sell strength is between 0-1 and can act as a proxy for probability.
+        Keep the -ve value as it indicates the direction while the abs value is a proxy for probability
+
+Review and evaluate the idea for the metrics
+
+SIGNAL: ChaikinSIG
+
+INPUTS: Oscillator probability and MFI probability
+OUTPUT: BUY/SELL/CLOSE/NOTRADE
+ALGO: IF abs values of oscillator and mfi are in acceptable range 
+      then issue a signal in the direction of their agreement
+   
+
+Review and evaluate the idea for the metrics
+
+
+
+TASK 126:
+
+Tree Hugging Signal/Sensor.
+
+Using the power of Statistics and may be probability:
+
+If take current closed bar at 
+t1 and bar at t3 can calulate the slope of IMA5  
+and calculate the next slope t2 and t4 and so on and forth.
+Collect a sequence of slopes 20,50,100.
+
+Using a gap G=2 for calculating slopes <- configuration
+
+For a sequence of 20 slope values 
+we then calculate one base slope value from, t1..t23 bar.
+Pick up random samples of 10 slope values from any where in 23 bar range can calculate the mean of each sample.
+Check the CLT mean. 
+If the CLT mean is above teh base mean it is still good to trade in the direction of the trade.
+Below mean indicates weakening but hold.
+Below a certain probability threshold look to exit.
+
+Review and evaluate.
+
+This, if it works is a sensor for exit after the guard window
+OR
+For Trend hugging Signals is another level of check to confirm their own exit.
+For exampl the kinetic v2 exit may be bad on its own. A statistical check of the slopes may indicating 
+which way the market's heart is beating.
+
+(Heart beat via slopes may be a nice addition to market breathing... )
+
+TASK 127:
+
+Insight: 
+ Internalize -> 
+  For profits, signals cannot have entry and exit on same logic.
+  True for so Trend huggers and for GuardWindow structure of signal
+
+  Either have two separate signals for entry and exit or 
+  have a simple logic for BUY /SELL/CLOSE/NOTRADE and then dampen and slow down the exits with additional criteria.
+
+  The exits with dampening need to then have entries only on signals which are not flashing close or exits
+
+
+Evaluate and review the insight and then if all appears sound, add it to the existing body of rules and knowledge on signal construction.
+
+TASK 128:
+
+So far breath, heart beat and now a correlation
+Metric: Correlation metric
+
+A metric that captures the correlation of a set of indicator values over a period N.
+
+Let's a first parameter is scatterplot slope of 3 bars for CP, (t1,t3) Gap=2
+Let's a second parameter is scatterplot slope of 5 bars for CP, (t1,t5) Gap=4
+stdevCP
+stdevOP
+atr,
+rsi,
+stochastic
+
+Let's calculate a rolling correlation value.
+Second step is to interpret and link it with market dynamics
+Or study its distribution mean and variance.
+
+TASK 129:
+
+Pairing breath with heartbeat and correlation of signals, bad correlation can signal a possible exit?? 
+As a sensor for window guard or as a second guess to a pure signal such as kinetic_V2. 
+When a slope droops it is exit. However it needs to be read with other parameters, since entry and exit cannot be the same.
+
+TASK 130:
+
+A new kinetic_v2: kinetic_v3
+
+Slopes of any two pairs of signals [ima5,ima15] or scatterPlot [(t1,t2,t3),(t1,t2,t3.t4.5)] in 3/5 pairs of bars [3 bars, 5 bars]
+
+Fast slope fs: 3 bar slope (ima5 or scatterPlot of CP)
+Slow slope ss: 5 bar slope (ima15 or scatterPlot of CP)
+
+TRADE_LEVEL: is a range of slope values above which in case of BUY and below which in case of SELL trade is possible. For example if value 0.4 then trade is possible above 0.4 and below -0.4, values inclusive
+FLAT_LEVEL:  is a range of slope values within which no trade is possible. It is a NOTRADE zone.
+Example value for 0.1, teh trade is not possible within [+0.1,-0.1] inclusive. 
+
+BUY 
+  IF slope of fs and ss is +ve AND ss is above TRADE_LEVEL slope
+SELL 
+  IF slope of fs and ss is -ve AND ss is below TRADE_LEVEL slope
+
+NOTRADE IF ss within FLAT_LEVEL 
+
+CLOSE IF NOTRADE and fs slope opposite that of existing trade.
+
+OR in case of Profit check
+
+CLOSE IF NOTRADE and fs slope opposite that of existing trade and (profit is -ve OR profit retention has detected a fall in profits)
+
+
+
+Hysteresis is an undefined zone between TRADE_LEVEL and FLAT_LEVEL.
+
+Slightly different from existing guard window behaviour which triggers an exit only on profit retention 
+signal to grab profits. Would slowing down this exit improve profits? That is a question worth looking into. However, there is little reason to forgo the existing profits and in fast moving signal immediate capture of profits always makes more sensed.
+
+Review and evaluate the signal. M1..D1.
+
+
+TASK 131:
+
+INSIGHT:
+
+- In trade the current state and a few bars into past make the maximum impact for adecision trade. 
+The previous history has very little input in the matters
+
+- Any decent pure Signal is good enough for an entry. Such an entry will give you profit not matter what as
+long as it is backed my manual exit strategy. Bot entry and manula exits get you the maximum profits close to optimal maximums.
+
+Review and evaluate the insights. If correct or has validity then update my trade rules, internalize and use it for signal designging.
+
+Also list out all the insights added so far and ensure that there are no obvious conflicts in trade rules and 
+signal algorithms discussed so far.
+
+REF 3:
+
+Rule index and conflict check: I listed all 15 rules and insights so far (I-1 to I-15) in docs/design_v1.txt V1-T154, from "pips not price" through TASKS 102, 107, 124, 127 and 131. Most apparent conflicts dissolve once stated, for example "more trades" vs the trade-count rule: KineticV3 trades more but with a positive edge per trade. Three need your decision:
+
+- T1, losing closes: the rule says no automatic bottom close on M1–H1 and no loss close. But touch (live) closes a trade that fails its 20-candle window, and KineticV3's flat-zone exit closes at any P/L. My reading: the rule forbids a depth or time stop for stuck trades, while a signal's own exit may close at a loss.
+- T2, trend side: "M1 noise first" rejects aligning trades with the trend direction. But trade point 5 says trading on the side of the new leg, using the D1 / H4 trend as a guide, lowers stuck risk. My reading: the no-alignment rule governs the firewall (TRADE / NOTRADE only), and trade point 5 is entry design inside a signal.
+- T3, profiles by timeframe: that rule lists only guard-window profiles for M15–H1. KineticV3 now has a walk-forward-tested lead on M15 / M30. Adding it would update the rule.
+
+
+TASK 132:
+
+INSIGHT: 
+Most rules and insights are general guidelines based on experience for best practices in suinal design but not hard rules. Signals may deviate from the proposed guidelines and risks may be taken freely in order to foster exploration of newer avenues and understanding of trades and trade rules. In time they may divulge more information and learning. Setting to rigid guidelines give you no new insights or increase the knowledge.
+
+T1: In general the no automatic bottom close or rule is a test of sorts for a signal to perform accurately. A signal with not automatic trade bottom close has to perform accurately to avoid losses. It is idealistic test of sorts for signals. However in practice signals will sport Trade UP and Trade Bottom closes. Trade UP is generally successful and depends a lot on the accuracy of the signal. Trade Bottom continues to be a challenge and the reasom why it is left unhandled is to measure and get a quantum on the losses and under stand the losses better so that an appropriate stretegy may be evolved to close losses conssitently. It is left unhandled to better study losses and its nature.
+
+T2: M1 and its allied noisy time frames have no clear defined trends and a trade taken in on trend may eventually turn and will become profitable. That is just a general guideline. A signal pursuing accuracy in trend hugging strategies may pursue trends even in noisy timelines. However from personal experience I believe trend huggers will be successul higher time frames and 50/50 chance signals have an equal chance in noisy time frames. But it is just a general understanding
+
+T3: KineticV3 can be where it thinks it makes the maximum impact. Some signals make more impact in noisier time lines and others make more impact in higher trendlines. But in general a signal is always the best where it makes the maximum impact.
+
+Some understandings such as absolutely no trading in wide spreads (I believe firewall) and no trading in choppy or sideways ... may eventually be in as hard guidelines and I believe in firewall. But currently I believe most are guidelines. The quest is to understand the nature of each signal better before claoking them behind other layers or rules and laws.
+
+Exploration is the key with the wisdom of experience in backdrop as guidelines to fallback on.
+
+TASK 133:
+
+Insights I follow: Largely from the existing body of insights
+- Trade is a 50/50 percent chance that can be enhanced abd biased towrds wins with information from indicators.
+  This is especially useful in noisy timelines M1..M30
+- Any decent signal give you a great ENTRY. EXIT needs to handled with care
+- ENTRY and EXIT criteria has to different.
+- Bot ENTRY and manual EXIT give you the best returns
+- Accurate signals eliminate stuck trades and the need to keep an eye on the bottom end of the trade
+
+Let's collect all the few players and actors we have on hand and focus only on them and understand their behavior and tuning.
+
+Pure Signals:
+
+KineticV3
+peak_trough_sig_v2
+
+Sensors:
+touch
+touch_logit
+zigzag_logit
+
+Metrics
+BreathSwing
+Inflection
+... and a few others
+
+
+Focus on pure signal KineticV3. 
+
+- This means focus only the entry and exits given out by this signal and tune it to optimal levels.
+
+- Test the signal without bottom trade guards to udnerstand the magnitude of losses genrated by this signal 
+on each time frame and aim to minimize them.
+
+- Test the signal on the top end of the trade and its abilities to capture profit and maximize it.
+
+- Add improvement steps iteratively to optimize profit and minimize losses making use of indicators or metrics or sensors
+
+The 4 steps mentioned are broad steps for improving the performance of any signal or sensor.
+
+With these in mind and memory. Let's focus on improving KineticV3.
+
+Let us aim to isolate the slope pairs that work best for a timeline. 
+If there exists a slope pair for each timeline then what curves do these values follow. So that a timeline may select an optimum slope pair.
+
+Slower slope pairs work best for noisiest time frames such as M1..M15
+
+Slope Alogorithm for Entry and Exit
+
+TRADE_LEVEL: Any +ve slope above TRADE_LEVEL and any -ve slope below TRADE_LEVEL is tradeable. Values inclusive
+NOTRADE_LEVEL: Any +ve slope below NOTRADE_LEVEL and any -ve slope above NOTRADE_LEVEL is non tradeable. Values inclusive
+
+TRADE_LEVEL is greater than NOTRADE_LEVEL for hysteresis support
+
+For eg 
+TRADE_LEVEL: 0.3
+NOTRADE_LEVEL: 0.1
+
+Slopes of fast/slow
+
+ima 5 for 5 bars
+ima 10 for 5 bars
+or
+ima 10 for 5 bars
+ima 15 for 5 bars
+
+
+BUY IF fast slope is +ve and slow slope is +ve AND slow slope is greater than or equal to +ve TRADE_LEVEL AND fast slope not inside NOTRADE_LEVEL zone
+
+SELL IF fast slope is -ve and slow slope is -ve AND slow slope is less than or equal to -ve TRADE_LEVEL AND fast slope not inside NOTRADE_LEVEL zone
+
+CLOSE IF fast slope and slow slope both inside NOTRADE_LEVEL
+
+TRADE is possible only if slow slope is equal and above or below TRADE_LEVELS AND fast slope is not inside NOTRADE_LEVEL
+
+The above is a simple algorithm for the signal
+
+
+Tunable parameters:
+
+No of bars for slopes
+Speed of signals, 5/10, 10/15... 120/250 etc
+TRADE_LEVEL and NOTRADE_LEVEL values
+
+The gap between TRADE_LEVEL and NOTRADE_LEVEL is a type of hysteresis. However from experience we know that 
+EXITs need more and so to add more intelligence to hysterisis we need inputs for other metrics and indicators.
+
+A EXIT from the signal triggers other checks.
+
+BreathSwing check
+Heatbeat check
+Atr check. 
+
+If all three agree with with teh singals EXIT then trigger a close.
+
+BreathSwing, Heartbeats and ATR need finetuning as well, we will do that later.
+With regards to Heatbeat check the distribution of the slopes. If it is skewed towards large values more +ve then it would be a BUY. If skewed towards lower +ve values then it represents weakening of BUY trend. Likewise for SELL.
+
+
+Review and evaluate the heartbeat logic and finetune it.
+Review and evaluate the idea fine tune KineticV3.
+
+
+
+REF 4:
+
+One rule behind both. Trade on the timeframe where a leg pays the cost several times over: M30 legs for an M1 bot, H4 legs for a D1 trend. Read the trend from the level above, and let the exit belong to where the leg lives. Applied to KineticV3, that gives:
+- M1 / M5: M1 dip entries, held until the M30 trend ends.
+- M15–H1: unchanged.
+- H4 / D1: D1 trend, H4 dip entries, with the quick profit lock or the H4 slope-turn exit.
+
+TASK 134:
+
+Random signalling for M1 USDJPY and EURUSD. 
+- ENTRY at random for M1
+- EXIT  at random for M1 (3,5,10,15,25,30,60,120) bars
+
+Since trades are closed there will be no stuck trades 
+
+Distribution of losses each bar stacks up. 
+What is the shape of the distribution so the losses.
+Mean and StdDev of the losses.
+Mean and StdDev of the profits.
+
+TASK 135:
+
+FOR M1:
+
+Based on the previous results of the shape of profits and losses for random ENTRY and EXIT for random number of bars,
+it is clear that for each bar the percentages of profits and losses on each bar for USDJPY and EURUSD is similar.
+
+Roughly 30-40 percent profits and roughly 70-60 percent losses.
+
+Objective then is to flip the fortunes and make profits more than losses.
+One way is to draw a relationship beween number of bars at entry and number of bars at exit and the profit and loss percentages.
+
+Supposing let's have a fixed ratio of 5 bar entry and 10 bar exit. Look into the profit/loss ratio.
+would then reducing the entry bar and increasing the exit bar have an impact on profit/loss ratio.
+If so then which direction ?
+For both USDJYP and EURUSD for TF M1
+
+TASK 136:
+
+Metric: Boosted:
+
+Design a boosted metric that gives back a probability for trade and a direction of trade.
+
+Direction can be up,down and sideways
+Probability and be used for Trade,NoTrade decision
+
+Boosted Metric based on a forex indicators from each type and category
+such ima(5,15,30,60,120) StdDev (OP,CP), RSI,Stochastic, Volume(OBV,MFI), Oscillators etc
+
+Pick up a set of indicators in each category which provide maximum information input and avoid repititive indicators.
+Build up a boosted tree for (5, 10, 100 and 1000 bars).
+
+Fast time frames (M1..M30) will use a larger number of bars and large timeframes (H1..D1) will use less bars.
+This depends on the application of the boosted metric and not a functioanlity of the metric itself.
+
+No of metrics and number of bars can be ts input and optionally a timeframe .. if that is useful....
+
+TASK 137:
+
+For fast TF: M1..M5
+
+Random Signal + Bias:
+
+ENTRY: ENTER on a Random coin toss+some bias
+
+EXIT: EXIT after number of bars (5,10,15,20,30,100,250,500,1000)
+
+Plot a distribution of profits and lossed for each bar.
+
+How does the distribution change across number of bars with a change in bias.
+
+Bias:
+
+The Bias is to flip the profits with losses and losses with profit figures. 
+Traditionally the losses have been 10-25% higher than profits. 
+The idea is then to introduce a bias which will flip this equation.
+Example is that of a touch. A touch increases the probability.
+
+Some biases for entry to used: touch, atr, breathswing, boosted.
+Figure out which bias has the max impact and how the change in bias changes the distribuition.
+What lessosn can one draw from change in bias and number of bars exited.
+
+TASK 138:
+
+For fast TF: M1..M5
+
+Random Signal + Bias:
+
+Bias: 
+
+- touch
+- breathswing
+- direction of dominant long trend
+- atr
+- touch_logit
+- zizag_logit
+
+Ficticious place holder bias that shifts random to winning trades. 
+Theoretically a bias should switch losing trades into winning trades and so let's make an assumption 
+that such a bias exists even if we are not able to figure it out in current noise and short Timeframes.
+
+ENTRY: 
+
+ENTER in direction of bias (direction of dominant trend signal, for eg slope of slow trend signal for past 15 bars)
+
+HOLD: HOLD until EXIT
+
+EXIT: 
+IF TRADE IN LOSS THEN EXIT after number of bars (5,10,15)
+IF TRADE IN PROFIT THEN EXIT after a fall in profit eg closeOnLossPercentageSIG or exhaustion of profits
+IF TRADE IN PROFIT THEN LOSS THEN EXIT after number of bars (5,10,15) FROM the new LOSS point
+
+TASK 139:
+
+ENTRY: 
+ENTRY on KineticV3:
+
+EXIT:
+EXIT after 5-10 bars of continous losses  
+ELSE hold
+
+TASK 140:
+
+EURUSD: ATR 2.29 
+USDJPY: ATR 2.11
+
+With Random entry and exit
+
+For M1:
+
+ENTRY: Random
+EXIT: After 2.11 atr for USDJPY and 2.29 atr for EURUSD.
+
+
+TASK 141:
+
+EURUSD: ATR 2.29 
+USDJPY: ATR 2.11
+
+With right side entry and atr movement exit
+
+For M1:
+
+ENTRY: Right side entry or bias.
+EXIT: After 2.11 atr for USDJPY and 2.29 atr for EURUSD.
+
+Right side bias: 
+
+Boosted tree <- has a small bias for M1 
+slope of a signal(ima5) for five bars 
+atr 
+
+TASK 142:
+
+EURUSD: ATR 2.29 
+USDJPY: ATR 2.11
+
+With right side entry and atr movement exit
+
+For M1:
+
+ENTRY: Right side entry or bias.
+EXIT: After 2.11 atr for USDJPY and 2.29 atr for EURUSD.
+
+Right side bias: 
+
+slope of a signal (IMA2,IMA3, IMA5) for five bars 
+
+TASK 143:
+
+I can look at a trend curve an know when it is turning and when it stays course generally by instinct 
+and with some rules. Visual cues forms the basis for my peaks and troughs.
+
+- Trends result in higher peaks in BUY and lower troughs in SELL.
+- Fast markets have a noticiable oscillation that form a trend on higher timelines.
+  Within a zone they oscillate and so it is possible to know when they peaked withing a zone and when they will start to reverse.
+- Also watch out for breakouts out of the zone, which also happen and which is how trends are formed on larger time frames.
+- They oscillate gently in gentle curves. This a larger curve on which the smaller trubulent ziga patterns forms.
+- The larger oscillations and its frequencies is captured by slower IMA signals.
+
+Can this formalized into an algorithm and then implemented and tested?
+Review and evaluate the idea
+
+TASK 144:
+FOR M1:
+
+ENTER: On KineticV3. Slopes of IMA2 and IMA5 for 3 bars. NOTRADE LEVELS are wider and TRADE LEVELS higher 
+EXIT: 
+After candle moves a few atr pips in favor (1.5-3)
+OR
+After candle moves against 3 times costs and WAIT or COOL DOWN 3 bars before ENTER (CAtch your breath)
+
+
+Tune on NOTRADE LEVEL and TRADE LEVELS
+Tune on IMA 2/5, 5/10 .. 3 bars 5 bars
+
+TASK 145:
+
+ENTRY: On KineticV3 
+EXIT: Cancel KineticV3 exit on flat with NOEXIT. EXIT only Manual. Instead use your hindsight vision to close exits with manual intervention.
+
+Report the profits and losses
+
+
+TASK 146:
+
+Entry may probably be improved with TRADE adn NOTRADELEVELS. However exits on flats is still a coin toss.
+
+Investigate all the hindsight flats that KineticV3 would have flagged as EXITs but were actually winners, FALSE NEGATIVE
+Investigate all the hindsight flats that KineticV3 would have flagged as EXITs and were actually losers, TRUE NEGATIVE
+
+Study the ATR, breathswing, slope swings (heartbeats), RSI, Stochastic and Tick Volume around those regions.
+
+Is there anything in the behaviour to suggest that the two types of exits may be different, even probabilistically. 
+I am curious about the breathswings and heartbeats of slopes around this time
+
+TASK 147:
+
+Update a new entry for KineticV3
+
+ENTRY: 
+Entry (for context):
+- BUY: ss ≥ TL and fs > 0 and |fs| > FL.
+- SELL: the mirror.
+
+- When ss >= TL and ss*fs=-1. ENTER in direction of fs. 
+
+
+EXIT: 
+Ignore prev exit on FLATS.
+EXIT on opposite trades only
+Wait for a bar after EXIT
+
+
+TASK 148:
+
+Entry update for KineticV3.
+
+ENTRY: 
+Entry (for context):
+- TRADE: |ss| ≥ |TL| and |fs| > 0 and |fs| > FL.
+- NOTRADE: IF NOT TRADE
+- BUY: TRADE AND fs > 0 and |fs| > FL.
+- SELL: TRADE AND fs < 0 and |fs| > FL.
+
+EXIT: 
+Ignore prev exit on FLATS.
+EXIT on opposite trades only
+Wait for a bar after EXIT
+
+Review and evaluate this algorithm. This should be more or less same as prvious one but stated cleanly and better.
+Effectively take trades only on the direction of the fast signal and if has a sufficient slope.
+Ensure that the market is tradeable via a check on slope of ss and if it sufficiently tilted.
+Close only on reverse trade signal.
+
+Run this for M1..D1 EURUSD and USDJPY. List out the profits.
+
+
+TASK 149:
+
+Entry update for KineticV3.
+
+COND: Wait for a bar after EXIT before the next trade.
+
+ENTRY: 
+Entry (for context):
+- TRADE: |ss| ≥ |TL| and |fs| > 0 and |fs| > FL.
+- NOTRADE: IF NOT TRADE
+- BUY: TRADE AND fs > 0 and |fs| > FL.
+- SELL: TRADE AND fs < 0 and |fs| > FL.
+
+EXIT: 
+CLOSE:  when both slopes are flat (|fs| ≤ FL and |ss| ≤ FL), 
+CLOSE:  On Opposite Signals.
+CLOSE:  (|fs| ≤ FL and |ss| < TL), 
+
+
+TF: M1..D1. USDJPY and EURUSD
+
+Review and evaluate this algorithm.
+
+
+TASK 150:
+
+Entry update for KineticV3.
+
+COND: Wait for a bar after EXIT before the next trade.
+
+ENTRY: 
+Entry (for context):
+- TRADE: |ss| ≥ |TL| and |fs| > 0 and |fs| > FL.
+- NOTRADE: IF NOT TRADE
+- BUY: TRADE AND fs > 0 and |fs| > FL.
+- SELL: TRADE AND fs < 0 and |fs| > FL.
+
+EXIT: 
+CLOSE:  when both slopes are flat (|fs| ≤ FL and |ss| ≤ FL), 
+CLOSE:  On Opposite Signals.
+
+TF: M1..D1. USDJPY and EURUSD
+
+Review and evaluate this algorithm.
+
+Note: 
+This is very close to t133 with one minor difference of an ability to open trade on both sides 
+irrespective of the direction of the ss slope
+
+
+
+
+TASK 151:
+
+Revert Entry update for KineticV3 to t133
+
+COND: Wait for a bar after EXIT before the next trade.
+
+ENTRY: 
+Entry (for context):
+- TRADE: |ss| ≥ |TL| and |fs| > 0 and |fs| > FL.
+- NOTRADE: IF NOT TRADE
+- BUY: TRADE AND ss > TL AND fs > 0 AND |fs| > FL.
+- SELL: TRADE AND ss < TL AND fs < 0 and |fs| > FL.
+
+EXIT: 
+CLOSE:  when both slopes are flat (|fs| ≤ FL and |ss| ≤ FL), 
+CLOSE:  On Opposite Signals.
+
+TF: M1..D1. USDJPY and EURUSD
+
+Review and evaluate this algorithm.
+
+Note: 
+This is slightly different statement but essentially should be same as t133.
+
+Please confirm the revertion of this algorithm.
+
+TASK 152:
+
+Restate the prev algorithm cleanly and add it to algo.txt designa and CLAUDE.
+Ensure that the current version of KineticV3 matches this behaviour,
+
+TASK 153:
+
+Cond: With EXIT strategy switched to Manual exit.
+Cond: Using hindsight vision.
+
+Trade in USDJPY and EURUSD using KineticV3 with the latest updated algorithm
+Use KineticV3 for entries and manual exits.
+
+A new behaviour to test is variable TRADE and NOTRADE levels instead of the fixed levels.
+The variable levels presumed as tunable and learnable. 
+For now relate it to ATR for varying the levels.
+
+Objective to test:
+Being able to tune TRADE NOTRADE slope values with respect to current market conditions 
+should give us better returns.
+
+
+
+TASK 154:
+
+
+Signals: 
+fs: IMA3
+ss: IMA5
+base signal (bs) : IMA500
+
+
+COND: Wait for a bar after EXIT before the next trade.
+
+ENTRY: 
+Entry (for context):
+- TRADE: |ss| ≥ |TL| and |fs| > 0 and |fs| > FL and |bs| > FL.
+- NOTRADE: IF NOT TRADE
+- BUY: TRADE AND ss > TL AND fs > 0 AND |fs| > FL.
+- SELL: TRADE AND ss < TL AND fs < 0 and |fs| > FL.
+
+EXIT: 
+CLOSE:  when both slopes are flat (|fs| ≤ FL and |ss| ≤ FL and |bs| <= FL), 
+CLOSE:  On Opposite Signals.
+
+TF: M1..D1. USDJPY and EURUSD
+
+Review and evaluate this signal if this signal encompasses all that was discussed.
+If it does not fit make changes.
+
+Match the relationships between the signal speeds and across number of bars as discussed
+
+fs and ss is for quick and accurate entries to be as close as possible to Oracle
+bs is for holding trades long enough consistently.
+
+Get this into KineticV4
+
+
+
+TASK 155:
+
+KineticV4: corrected version of TASK 154 (as built in capp/signals/kinetic_v4.py, KineticV4Sig;
+algo.txt §18; design_v1.txt V1-T187).
+
+Signals (SMMA "IMA" slopes, in ATR21 units per bar, slope = (ma[t] - ma[t - bars + 1]) / (bars - 1)):
+fs: IMA3 over 3 bars      (entry timing)
+ss: IMA5 over 3 bars      (entry trigger)
+bs: IMA of about 8 hours of bars over 5 bars (base signal: side and holding)
+    M1 IMA480, M5 IMA96, M15 IMA32, M30 IMA16, H1 IMA8 (floor 5 bars on H4 / D1).
+    When the base is less than 4 times slower than ss: ss = max(3, base // 4), fs = ss - 1 (min 2),
+    so M30 = 3 / 4 / 16, H1 = 2 / 3 / 8, H4 / D1 = 2 / 3 / 5.
+    (The base is constant in time, about 8 h, so its period in bars shrinks as the timeframe grows.)
+
+Levels:
+TL  : trade level of ss = the 0.9 quantile of |ss| over the last 10 trading days (bars before this one).
+FL  : flat level of fs and ss = 0.05 ATR.
+TLb : base level = the 0.8 quantile of |bs| over the same 10 days.
+FLb : base flat level = TLb / 6.
+g   : base gate = 0.75.
+
+COND: Wait for a bar after EXIT before the next trade.
+
+ENTRY:
+- BUY : ss >= +TL AND fs > +FL AND bs >= +g * TLb.
+- SELL: ss <= -TL AND fs < -FL AND bs <= -g * TLb.
+- NOTRADE: IF NOT BUY OR SELL.
+
+EXIT:
+CLOSE: when all three slopes are flat (|fs| <= FL and |ss| <= FL and |bs| <= FLb).
+CLOSE: on the opposite signal (close only, no reversal in the same cycle).
+
+Corrections to TASK 154 and why:
+1. TASK 154 gated the base on |bs| > FL, so its direction was free: a BUY could open against a falling base,
+   and the fast pair's opposite signal closed trades within minutes (UJ M1 -53 k, hold 0.4 h).
+   Now bs must be on the trade's side.
+2. TASK 154 entered and exited the base at the same level (FL). Now the base enters beyond g * TLb and
+   closes inside FLb = TLb / 6 (entry / exit hysteresis, TASK 127), so bs holds the trade.
+3. One FL for three slopes of very different size: the base now has its own adaptive levels.
+4. Speeds as discussed: the base about 8 h in every timeframe, the fast pair kept faster than it.
+
+Results (USDJPY 2021-26, EURUSD 2024-26, with swap, net USD):
+USDJPY M1 +1009, M5 +1921, M15 +3692, M30 +2785, H1 +2209, H4 +962, D1 -408 (34 trades).
+EURUSD negative M1-H4.
+Entry point about 0.4-0.55 into a leg, the same as the single-slope 8 h rule: a looser base gate
+(g 0.1-0.25) enters at 0.2-0.35 but loses on M1-M15. Defaults picked in sample; not walk-forward tested;
+not wired into the bot.
+
+TASK 156:
+
+Create a profile for KineticV4 with defaults and with tunable options. 
+Amongst the option, an option to switch to manual exit fro default exit.
+
+Update this task the startup command and all the options listed under here.
+  --- Done 2026-12-22 (V1-T188): startup commands and options ---
+
+  Profiles (Strategy_4 "kinetic", KineticV4Sig, TASK 154 / 155):
+    kinetic          defaults; exit when fs, ss and bs are all flat, or on the opposite signal
+    kinetic_manual   same entries; no automatic exit (close by hand in cTrader); after each exit a new
+                     entry needs a fresh signal (= kinetic --kv4-exit manual --kv4-reentry fresh)
+
+  Startup:
+    python main.py --dry-run --timeframe M15 --profile kinetic        # try first with simulated orders
+    python main.py --timeframe M15 --profile kinetic                  # live (demo account in .env)
+    python main.py --timeframe M15 --profile kinetic --kv4-exit manual          # manual exit
+    python main.py --timeframe M15 --profile kinetic_manual                     # manual exit + fresh re-entry
+    systemd-inhibit --what=sleep:idle --why="cTrader bot" python main.py --timeframe M15 --profile kinetic
+    python main.py --list-profiles                                    # shows the resolved settings
+    or in .env: CTRADER_PROFILE=kinetic  CTRADER_TIMEFRAME=M15  CTRADER_KV4_EXIT=manual
+
+  Options (flag > env > profile default):
+    --kv4-exit signal|manual      CTRADER_KV4_EXIT         signal = the KineticV4 exit (all three slopes
+                                                           flat, or the opposite signal); manual = no
+                                                           automatic exit                   [signal]
+    --kv4-reentry any|fresh       CTRADER_KV4_REENTRY      after an exit: any = wait --kv4-wait bars;
+                                                           fresh = the signal must leave the trade zone
+                                                           once before a new entry          [any]
+    --kv4-trade-q Q               CTRADER_KV4_TRADE_Q      adaptive trade level TL = Q quantile of |ss|
+                                                           over the window                  [0.9]
+    --kv4-trade-level X           CTRADER_KV4_TRADE_LEVEL  fixed TL in ATR per bar; 0 = adaptive [0]
+    --kv4-flat X                  CTRADER_KV4_FLAT         flat level FL of fs / ss, ATR per bar [0.05]
+    --kv4-base-q Q                CTRADER_KV4_BASE_Q       base level TLb = Q quantile of |bs|;
+                                                           base flat FLb = TLb / 6          [0.8]
+    --kv4-gate G                  CTRADER_KV4_GATE         entry needs bs beyond G x TLb on the
+                                                           trade's side                     [0.75]
+    --kv4-window-days D           CTRADER_KV4_WINDOW_DAYS  days of bars for the adaptive levels [10]
+    --kv4-wait N                  CTRADER_KV4_WAIT         bars without entries after an exit [1]
+    --kv4-base-hours H            CTRADER_KV4_BASE_HOURS   base SMMA lookback in hours (M1 480 bars,
+                                                           M5 96, M15 32, M30 16, H1 8)    [8]
+  Other profile switches still apply: --firewall, --firewall-policy, --dry-run, --log-level, --timeframe.
+
+  Notes: the adaptive levels need 10 days of slopes, so at start the bot fetches a separate history seed
+  (M1 ≈ 14 100 bars, M5 ≈ 2 830, M15 ≈ 950; log "✅ Kinetic seeded") and opens nothing before it lands.
+  Replay (V1-T187, in sample): USDJPY M1–H4 positive, best M15–H1; EURUSD negative. The live default
+  profile stays guard.
+
+TASK 157:
+
+Theory of 2 slopes of smma that are relatively very close pairs 5/8, 8/10,10/12,10/15
+speeds of fast and slow signals.
+
+
+That difference is what gives you strength. Suppose price rises 1 pip per bar for a long time and then goes flat:
+
+Bars after flattening	SMMA 10 slope	SMMA 15 slope	Product
+
+0	1.00	1.00	positive
+5	0.59	0.71	positive
+10	0.35	0.50	positive
+
+The trend has completely stopped, yet the product stays positive. 
+The warning sign is that the fast slope has dropped below the slow one.
+
+So, with d10 and d15 as the two slopes:
+
+Condition	Reading
+Same sign, |d10| > |d15|	Trend strengthening
+Same sign, |d10| ≈ |d15|	Steady
+Same sign, |d10| < |d15|	Trend weakening
+Opposite signs (product < 0)	Possible reversal or choppy market
+
+In real data the two will rarely be exactly equal, 
+so define "≈" with a tolerance band. For example, 
+treat the ratio |d10| / |d15| between 0.9 and 1.1 as steady, 
+then tune and test that band. The ratio gets unstable when d15 is near zero, 
+so also require a minimum slope before calling anything a trend.
+
+These readings describe what price has been doing. 
+
+Slope of N bars (N=5)
+
+
+Return Value:  
+It is a strength of trend and not a direction.
+
+Trend strength is a range of values -> [+1,0,-1]
++1 is very strong trend and growing in strength
+0 is a Steady trend Steady UP, Steady DOWN or Steady sideways
+-1 Weakening Trend
+
+Review and evaluate the logic.
+Can we have a double slope metric?
+
+TASK 158:
+
+Trend state: strength, health and persistence (calculation, not prediction).
+
+Purpose:
+While a trade is open, answer one question from what is known now:
+based on the current strength and health of this trend, do I hold the trade or exit?
+
+Principle:
+No prediction. Prediction is a pointless and wasteful exercise for any piece of information.
+What matters is the information available now, built in layers:
+  basic       closes, highs, lows (bars)
+  calculated  moving averages, slopes, ATR, R², efficiency ratio
+  derived     states built from the calculated values
+
+Direction is known from the trend's slope. Three states describe the rest of the trend:
+
+  1. Strength (a state): how hard the trend pushes now.
+     Calculated from speed (slope / ATR), cleanness (efficiency ratio) and straightness (R²).
+  2. Health (a state): whether that push is being kept up or is fading now.
+     Calculated from acceleration (double slope, TASK 157), pullback depth and agreement of a faster
+     and a slower trend with it.
+  3. Persistence (a derived state): the probability that the trend, as it reads now, is still in
+     place a short while from now. Derived from strength and health (and the trend's age).
+     It is a probabilistic reading of the present condition, not a forecast of price.
+     (Earlier name: longevity. Renamed because it is not a prediction.)
+
+Strength and health are two separate metrics; persistence is a third metric derived from them.
+
+Use:
+A hold / exit reading for an open trade:
+  HOLD      while the trend is on the trade's side and strength or health is fine
+  EXIT      when the trend turns against the trade, or both strength and health read weak
+  NO TREND  when there is no trend state (the trade's own rule decides)
+
+Steps:
+  - Review the concept and its possible flaws.
+  - Add the three metrics.
+  - Judge the hold / exit reading on real trades against the trade's own exit and a random exit
+    with the same number of exits.

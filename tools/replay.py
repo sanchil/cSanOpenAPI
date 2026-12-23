@@ -175,6 +175,27 @@ def load_bars(paths: List[str]) -> List[dict]:
     return [bars[m] for m in sorted(bars)]
 
 
+def load_gate(path: str) -> Dict[datetime, bool]:
+    """Entry gate (V1-T165): CSV time,allow (closed-bar time, 1 = entries allowed). Missing bars allow."""
+    out: Dict[datetime, bool] = {}
+    with open(path, newline="") as f:
+        for r in csv.DictReader(f):
+            out[datetime.fromisoformat(r["time"])] = r["allow"].strip() not in ("0", "False", "false")
+    return out
+
+
+def write_trades(path: str, variants, pip: float, spread: float, commission: float, usd_per_pip: float) -> None:
+    """Closed trades of every variant → CSV (entry_time, side, exit_time, ... ; tools/random_benchmark.py compare reads it)."""
+    with open(path, "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["profile", "entry_time", "side", "exit_time", "entry", "exit", "pips", "net_usd", "bars", "mfe", "mae", "reason"])
+        for v in variants:
+            for tr in v.trades:
+                w.writerow([v.name, tr.entry_time.isoformat(), tr.side.name, tr.exit_time.isoformat(), tr.entry, tr.exit,
+                            round(tr.pips(tr.exit, pip), 2), round(_net_usd(tr, pip, spread, commission, usd_per_pip), 3),
+                            tr.bars, round(tr.mfe, 2), round(tr.mae, 2), tr.reason])
+
+
 # ------------------------------------------------------------------ replay
 @dataclass
 class Trade:
@@ -247,6 +268,7 @@ def replay(bars: List[dict], *, pip: float, digits: int, symbol_id: int, warm: i
            profiles=REPLAY_PROFILES,
            regime_trend: Tuple[int, float, int] = (REG_TREND_EMA, REG_TREND_MIN, REG_TREND_SPAN),
            tod_seed: Optional[List[dict]] = None,
+           gate: Optional[Dict[datetime, bool]] = None,
            ) -> List[Variant]:
     variants = default_variants(profiles)
     modes = sorted({v.pt_mode for v in variants})
@@ -272,6 +294,7 @@ def replay(bars: List[dict], *, pip: float, digits: int, symbol_id: int, warm: i
         t_sigs = {m: s.init_sig(ind, shift=1) for m, s in signals.items()}
         prev_h, prev_l, prev_c = ind.high[-2], ind.low[-2], ind.close[-2]
         prev_atr = ind.atr[-2] if len(ind.atr) >= 2 else NAN
+        gate_ok = True if gate is None else gate.get(bars[k - 1]["time"], True)   # read on the closed bar
 
         for v in variants:
             float_usd = v.pos.pips(prev_c, pip) * usd_per_pip if v.pos else 0.0
@@ -291,6 +314,8 @@ def replay(bars: List[dict], *, pip: float, digits: int, symbol_id: int, warm: i
                 )
                 if v.profit_trail.last_fired.get(symbol_id):
                     reason = "TRAIL"
+            if not gate_ok and v.pos is None and sig in (SIG.BUY, SIG.SELL):
+                sig = SIG.NOSIG             # gate blocks entries only, like the firewall (V1-T165)
             _execute(v, sig, reason, o, b["time"], pip)
 
         ind.update_last_bar(o, b["high"], b["low"], b["close"], b["volume"], b["time"])
@@ -407,6 +432,9 @@ def main() -> None:
     ap.add_argument("--resample", type=int, default=1, metavar="MIN",
                     help="aggregate the M1 CSVs to MIN-minute bars (5 = M5); use --warm >= 600")
     ap.add_argument("--window", nargs=2, metavar=("FROM", "TO"), help="UTC ISO times, e.g. 2026-10-20T01:00")
+    ap.add_argument("--gate", default=None, help="entry gate CSV time,allow (closed-bar time; 0 blocks new entries, V1-T165)")
+    ap.add_argument("--trades-out", default=None, help="write closed trades of every profile to this CSV")
+    ap.add_argument("--quiet", action="store_true", help="skip the per-day report")
     a = ap.parse_args()
     if a.list_profiles:
         for p in PROFILES.values():
@@ -435,7 +463,17 @@ def main() -> None:
                       usd_per_pip=a.usd_per_pip, period_s=60 * max(a.resample, 1),
                       regime_er=tuple(a.regime_er), regime_policy=a.regime_policy,
                       profiles=tuple(a.profiles),
-                      regime_trend=(a.trend_ema, a.trend_min, a.trend_span), tod_seed=tod_seed)
+                      regime_trend=(a.trend_ema, a.trend_min, a.trend_span), tod_seed=tod_seed,
+                      gate=load_gate(a.gate) if a.gate else None)
+    if a.trades_out:
+        write_trades(a.trades_out, variants, a.pip, a.spread, a.commission, a.usd_per_pip)
+        print(f"trades → {a.trades_out}")
+    if a.quiet:
+        for v in variants:
+            usd = sum(_net_usd(tr, a.pip, a.spread, a.commission, a.usd_per_pip) for tr in v.trades)
+            print(f"{v.name:<28} trades {len(v.trades):5d} net {usd:+9.2f} USD"
+                  + (f"  open {v.pos.side.name} since {v.pos.entry_time:%Y-%m-%d}" if v.pos else ""))
+        return
     window = (datetime.fromisoformat(a.window[0]), datetime.fromisoformat(a.window[1])) if a.window else None
     report(variants, pip=a.pip, spread=a.spread, commission=a.commission,
            usd_per_pip=a.usd_per_pip, window=window)

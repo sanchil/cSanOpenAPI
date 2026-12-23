@@ -23,6 +23,9 @@ Sections
  14. Sensor models and input parameters; tunable parameters and the armed question;
      StdDev CP / OP and the body-balance sensor                                          TASK 65 / 66
  15. Successful sensors and profiles (windows, sensors, results by timeframe)          TASK 67
+ 16. Breath swing and inflection turn: heuristic models                              TASKS 109–120
+ 17. KineticV3 (rule t133): the trend-hugger algorithm, clean statement   capp/signals/kinetic_v3.py   V1-T158 / T183 / T184
+ 18. KineticV4: three slopes (fast entry pair + 8 h base)                  capp/signals/kinetic_v4.py   TASK 154 / V1-T187; profile §18.5 (TASK 156 / V1-T188)
 
 
 0. CONVENTIONS
@@ -533,6 +536,16 @@ Execution policy (all strategies)
           (optional): the structure of this section; UPPER = profit sensors, LOWER = loss sensors.
       (2) Trend huggers: signals that stay with the trend's side. For now individual signals,
           each with its own logic; the user will update their structure as it evolves.
+    Entry and exit must not share one logic (user, TASK 127, 2026-12-15; design_v1 V1-T150), for
+    both families: either two signals (entry, exit), or one simple BUY / SELL / CLOSE / NOTRADE
+    logic whose exits are damped and slowed by extra criteria; with damped exits, enter only when
+    the signal is not flashing CLOSE / an exit (entry condition stricter than the exit condition,
+    hysteresis). Price of damping: stuck trades, so the stuck-trade guard stays (manual today).
+    Exit on the legs of mid timeframes (user insight 2026-12-20; design_v1 V1-T162), a guideline:
+    a trend hugger's entry and exit state is read on M15–H1 and its exit rides that leg (hours,
+    ≈ 4–12 h); faster bars only time the fill. Faster exits pay the cost, slower legs (H4 / D1) give
+    it back. Confirmed on USDJPY (KineticV3); not on EURUSD (mean reverting there); the candle
+    vote + guard on M1 / M5 keeps fast capture.
 
     Recommended by the user as a general structure for signal and exit work (2026-12-06). It is
     a guideline, not a hard rule: a signal may follow it, part of it, or none of it. Not a module
@@ -1321,4 +1334,100 @@ closed bars only. Distances are in pips; lengths are in bars (the same on every 
   bars, DI sign 64–69 %, causal 4-ATR zigzag 62–66 % (it confirms 12–18 bars late), EMA200 slope
   55–64 %. A zz4 leg is ≈ 7.4 ATR (median) on every timeframe; costs are 0.83 ATR on M1, 0.33 M5,
   0.19 M15, 0.09 H1, 0.04 H4.
+
+
+================================================================================
+17. KINETICV3 (RULE t133): THE TREND-HUGGER ALGORITHM (TASKS 133 / 151 / 152, 2026-12-22)
+================================================================================
+Code: capp/signals/kinetic_v3.py, KineticV3Sig(trade_level=TL, flat_level=FL, unit="atr", rule="t133")
+(wait_bars defaults to 1 for t133). Replay: tools/kv3_replay.py (--rule t133, the default). Not wired
+into the live bot. Specs and results: docs/design_v1.txt V1-T158 (rule), V1-T183 (TASK 151 check),
+V1-T184 (TASK 152, this statement and the code alignment).
+
+17.1 Inputs (per closed bar, oldest → newest; pips, levels scaled by ATR)
+  fast MA   = SMMA(close, fast_period)           slow MA = SMMA(close, slow_period)
+  fs        = (fastMA[t] − fastMA[t − fb + 1]) / (fb − 1)        fast slope, pips / bar
+  ss        = (slowMA[t] − slowMA[t − sb + 1]) / (sb − 1)        slow slope, pips / bar
+  ATR       = 21-bar ATR in pips
+  TL        = trade_level × ATR       (the slow slope must be at least this tilted to trade)
+  FL        = flat_level  × ATR       (inside ±FL a slope counts as flat; 0 <= FL < TL)
+  No signal while a slope or the ATR is missing, or the ATR is 0 (frozen feed).
+
+17.2 The rule
+  WAIT    after an exit, no new entry on the next bar (one bar wait).
+  TRADE   |ss| >= TL and |fs| > FL                               (tilted market, fast slope not flat)
+  BUY     TRADE and ss >= +TL and fs > 0                         (both slopes up)
+  SELL    TRADE and ss <= −TL and fs < 0                         (both slopes down)
+  NOTRADE otherwise                                              (no entry)
+  CLOSE   |fs| <= FL and |ss| <= FL                              (both slopes flat)
+  CLOSE   the opposite signal (a SELL while long, a BUY while short); it only closes, the
+          next trade may open after the wait (one position, no reversal on the same bar).
+  Nothing else closes a trade: no stop, no target, no time exit (an open bottom, TASK 132).
+
+  Equivalent wordings (TASK 151): "SELL when ss < TL" together with TRADE (|ss| >= TL) is ss <= −TL;
+  "|fs| > 0" is implied by |fs| > FL. ss exactly at ±TL counts as tilted (inclusive).
+
+17.3 Timing (bar t is the last closed bar)
+  The decision is taken on bar t and filled at the open of bar t + 1. After an exit decided on bar t
+  (filled at t + 1) bar t + 1 cannot open a trade; the earliest new entry is decided on bar t + 2 and
+  filled at t + 3. In the class the wait counts from the first update that sees the book flat again.
+
+17.4 Why it is shaped this way
+  Hysteresis (TASK 127): the entry needs |ss| >= TL, the flat close needs |ss| <= FL < TL, so a
+  trade never opens where the same rule would close it. The fast slope times the entry (no entry on
+  a flat fast MA) and the slow slope says the market is tradeable. The both-flat close is slow on
+  purpose: trend huggers make their money on the mid-timeframe leg (hours on M15–H1) and give back
+  less by waiting for a real flat than by exiting on pullbacks (TASK 131 point 3, V1-T162).
+
+17.5 Settings and results (USDJPY 2021–26 / EURUSD 2024–26 from the M1 files, one bar wait, net USD
+  after 0.3 p + 0.70 USD per round turn, no swap; V1-T183)
+  TF    pair  bars  TL / FL      USDJPY            EURUSD
+  M15   15/30 5/5   0.12 / 0.02  +3642 (6 / 6 yr)  −822
+  M30   10/15 3/5   0.12 / 0.02  +3010 (6 / 6)     −575
+  H1    2/5   5/5   0.20 / 0.02  +2583 (6 / 6)     −474
+  M1 / M5 lose the cost on every setting; H4 ≈ 0 and D1 +1794 on 45 trades (small samples).
+  Variants tried and rejected (V1-T179..T182): counter entries on the fast side against ss (rare,
+  win 0.22), the opposite signal as the only exit (longer holds, below t133 on the best settings;
+  with a 30–50 × cost disaster stop it is competitive on UJ, V1-T177 follow-up 4), an earlier flat
+  exit at |fs| <= FL and |ss| < TL (halves the holds, loses on M1–M30).
+
+
+18. KINETICV4: THREE SLOPES, FAST ENTRY PAIR + 8 H BASE (TASK 154, 2026-12-22)
+
+18.1 Inputs (per closed bar; slopes in ATR21 units per bar, slope = (ma[t] − ma[t − bars + 1]) / (bars − 1))
+  fs  SMMA 3 over 3 bars (entry timing)        ss  SMMA 5 over 3 bars (entry trigger)
+  bs  SMMA ≈ 8 h of bars over 5 bars (side and holding): M1 480, M5 96, M15 32, M30 16, H1 8 (floor 5)
+  When the base is less than 4 × slower than ss: ss = max(3, base // 4), fs = ss − 1 (min 2): M30 3 / 4 / 16,
+  H1 2 / 3 / 8, H4 / D1 2 / 3 / 5. Constant-time rule (V1-T185 follow-ups 7 / 9).
+  TL = the 0.9 quantile of |ss| over the last 10 trading days (bars before this one); FL = 0.05;
+  TLb = the 0.8 quantile of |bs| over the same window; FLb = TLb / 6; gate g = 0.75.
+
+18.2 The rule (one position; close only, no reversal in the same cycle)
+  WAIT   no entry on the first bar after an exit
+  BUY    ss >= +TL and fs > +FL and bs >= +g × TLb
+  SELL   ss <= −TL and fs < −FL and bs <= −g × TLb
+  CLOSE  |fs| <= FL and |ss| <= FL and |bs| <= FLb (all three flat), or the opposite BUY / SELL
+
+18.3 What changed from the TASK 154 draft and why
+  The draft gated on |bs| > FL (base direction free) and entered / exited the base at the same level, so
+  trades opened against or barely with the base and the fast pair's opposite signals closed them within
+  minutes (UJ M1 −53 k, hold 0.4 h). The base must now be on the trade's side beyond g × TLb to enter and
+  inside FLb to close (hysteresis), with its own adaptive levels.
+
+18.4 Results (UJ 2021–26, EU 2024–26, swap included, net USD; entry point = median position of the first
+  same-side entry inside zigzag legs at the M30 scale, 0 = turn)
+  UJ  M1 +1009 (8 h rule +2594), M5 +1921 (+2202), M15 +3692 (+2570), M30 +2785 (+1943), H1 +2209 (+2047),
+      H4 +962 (−1357), D1 −408 (+978, 34 trades); entry point 0.41–0.55, the same as the 8 h rule.
+  EU  negative M1–H4 (M1 −2390 … M30 −851), D1 +408 on 14 trades.
+  Gate trade-off (UJ): g 0.1–0.25 enters 0.2–0.38 into a leg but loses on M1–M15 (−6.7 k … −0.2 k); g 0.5–1
+  enters 0.37–0.56 and is positive. An earlier entry needs a looser base gate, and that costs more than it
+  gains below H1. Defaults picked on the same data (in sample).
+
+18.5 Profile (TASK 156, V1-T188)
+  Strategy_4 "kinetic" runs this rule bar by bar (capp/strategies/kinetic.py). Profiles: kinetic (the rule as above) and
+  kinetic_manual (no automatic exit; after each exit a new entry needs the signal to leave the trade zone once).
+  Options (flag --kv4-<name>, env CTRADER_KV4_<NAME>): exit signal | manual, reentry any | fresh, trade-q 0.9,
+  trade-level 0 (adaptive), flat 0.05, base-q 0.8, gate 0.75, window-days 10, wait 1, base-hours 8.
+  The levels need 10 days of slopes: the bot fetches a separate history seed (M1 ≈ 14 100 bars) and opens nothing before.
+  Start: python main.py --dry-run --timeframe M15 --profile kinetic
 
