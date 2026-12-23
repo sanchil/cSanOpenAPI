@@ -39,3 +39,62 @@ backgrounded · 5786a9f3
   claude attach 5786a9f3    open in this terminal
   claude logs 5786a9f3      show recent output
   claude stop 5786a9f3      stop this session
+
+
+┌───────────┬─────────────┬──────────────┬──────────────────┬──────────────────┬──────────────┬────────────┬────────────────┐
+│ Timeframe │ touch_logit │ zigzag_logit │   candle_split   │   zigzag_split   │ touch (live) │   guard    │ Optimal (zz4)  │
+├───────────┼─────────────┼──────────────┼──────────────────┼──────────────────┼──────────────┼────────────┼────────────────┤
+│ M1        │ +894 (576)  │ +942 (517)   │ −19,538 (21,866) │ −19,580 (21,923) │ +826 (565)   │ +893 (469) │ 87,820 (8,285) │
+├───────────┼─────────────┼──────────────┼──────────────────┼──────────────────┼──────────────┼────────────┼────────────────┤
+│ M5        │ +985 (370)  │ +1,137 (505) │ −6,455 (5,497)   │ −6,520 (5,511)   │ +870 (354)   │ +657 (282) │ 39,622 (1,417) │
+├───────────┼─────────────┼──────────────┼──────────────────┼──────────────────┼──────────────┼────────────┼────────────────┤
+│ M15       │ −38 (130)   │ +394 (189)   │ −2,156 (1,963)   │ −2,195 (1,967)   │ −47 (132)    │ +161 (117) │ 22,422 (440)   │
+├───────────┼─────────────┼──────────────┼──────────────────┼──────────────────┼──────────────┼────────────┼────────────────┤
+│ M30       │ +804 (158)  │ −314 (41)    │ −548 (1,001)     │ −548 (1,001)     │ −256 (42)    │ −399 (20)  │ 16,113 (208)   │
+├───────────┼─────────────┼──────────────┼──────────────────┼──────────────────┼──────────────┼────────────┼────────────────┤
+│ H1        │ +295 (100)  │ +270 (102)   │ −240 (498)       │ −240 (498)       │ +295 (100)   │ +295 (100) │ 11,266 (101)   │
+├───────────┼─────────────┼──────────────┼──────────────────┼──────────────────┼──────────────┼────────────┼────────────────┤
+│ H4        │ −337 (0)    │ −337 (0)     │ +185 (118)       │ +367 (122)       │ −337 (0)     │ −337 (0)   │ 5,668 (24)     │
+├───────────┼─────────────┼──────────────┼──────────────────┼──────────────────┼──────────────┼────────────┼────────────────┤
+│ D1        │ −349 (0)    │ +218 (19)    │ −223 (24)        │ −223 (24)        │ −349 (0)     │ −349 (0)   │ 2,631 (6)      │
+└───────────┴─────────────┴──────────────┴──────────────────┴──────────────────┴──────────────┴────────────┴────────────────┘
+
+
+python main.py --timeframe H4 --profile candle_split
+
+systemd-inhibit --what=sleep:idle --why="cTrader bot" python main.py --dry-run --profile zigzag_logit
+
+python main.py --list-profiles lists all the profile names.
+
+systemd-inhibit --what=sleep:idle --why="cTrader bot" python main.py --profile touch --timeframe M1
+
+The command has two parts: a wrapper that keeps the computer awake, and the bot command inside it.
+
+systemd-inhibit --what=sleep:idle --why="cTrader bot" python main.py --profile touch --timeframe M1
+
+
+systemd-inhibit --what=sleep:idle --why="cTrader bot" python main.py --timeframe M1 --profile kinetic_manual
+systemd-inhibit --what=sleep:idle --why="cTrader bot" python main.py --timeframe M1 --profile kinetic --kv4-exit manual
+
+The wrapper: systemd-inhibit
+- systemd-inhibit is a Linux (systemd) tool. It runs another command and, while that command runs, holds a "lock" that stops the system from doing certain things.
+- --what=sleep:idle says what to block:
+  - sleep: suspend or hibernate, for example from the lid or power settings;
+  - idle: the automatic sleep that happens after the machine has been idle.
+- --why="cTrader bot" is just a label. It shows up when you list active locks with systemd-inhibit --list, so you can see who is holding them.
+- The lock is released as soon as the command it wraps exits, whether you stop the bot with Ctrl+C or it crashes. Nothing is left changed.
+
+The command inside: python main.py …
+- python main.py starts the trading bot from the repo root.
+  - It connects to cTrader using the credentials in .env.
+  - It loads bar history, then trades on every closed bar.
+- --profile touch picks the strategy bundle: the entry signal, the exit rules, the guard window and the firewall. touch is the candle-vote entry with profit-retention exits plus the touch guard window.
+- --timeframe M1 sets the bar size. M1 is the default, so here it's only explicit.
+- Optional extras:
+  - --dry-run simulates orders instead of sending them.
+  - --log-level debug writes more detail to the log.
+  - --list-profiles shows all the profile names and exits.
+
+Why the wrapper matters for this bot. On a laptop, the machine sleeping drops the connection to cTrader. The bot does reconnect by itself, but it can't trade while the machine is asleep, so it can miss exits. The wrapper prevents that sleep only for as long as the bot runs.
+
+It doesn't keep the bot alive after you close the terminal. For that, use the systemd service described in CLAUDE.md (deploy/ctrader-bot.service), which also restarts the bot if it stops.
