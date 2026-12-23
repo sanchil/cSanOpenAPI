@@ -3053,6 +3053,23 @@ Update this task the startup command and all the options listed under here.
   Replay (V1-T187, in sample): USDJPY M1–H4 positive, best M15–H1; EURUSD negative. The live default
   profile stays guard.
 
+  Examples from TASK 159 (V1-T192: entry tuned towards the zigzag, switches only; test years USDJPY 2024–26,
+  EURUSD 2025–26; position = median fraction of a zz4 leg done at entry, 0 = at the turn):
+    Worth running (earlier entries that keep or beat the default):
+    python main.py --dry-run --timeframe H1 --profile kinetic --kv4-trade-q 0.6 --kv4-base-q 0.7 --kv4-gate 0 --kv4-base-hours 12
+                                  # USDJPY H1: position 0.52 (default 0.64), legs 92 % (66 %), net +1646 (+1401)
+    python main.py --dry-run --timeframe H1 --profile kinetic --kv4-trade-q 0.7 --kv4-base-q 0.7 --kv4-gate 0.5 --kv4-flat 0.02
+                                  # EURUSD H1: position 0.54 (0.67), legs 84 % (66 %), net +903 (−284); a lead
+                                  #   (its pick year 2024 lost −659); needs fxpair_arr = [1]
+    Closest to the zigzag (studies; they lose against the default):
+    python main.py --dry-run --timeframe M1  --profile kinetic --kv4-trade-q 0.6 --kv4-base-q 0.9 --kv4-gate 0 --kv4-base-hours 4
+    python main.py --dry-run --timeframe M5  --profile kinetic --kv4-trade-q 0.6 --kv4-gate 0 --kv4-base-hours 4
+    python main.py --dry-run --timeframe M15 --profile kinetic --kv4-trade-q 0.6 --kv4-gate 0 --kv4-base-hours 6
+    python main.py --dry-run --timeframe M30 --profile kinetic --kv4-trade-q 0.8 --kv4-base-q 0.9 --kv4-gate 0 --kv4-base-hours 12 --kv4-flat 0.2 --kv4-wait 0
+    python main.py --dry-run --timeframe H1  --profile kinetic --kv4-trade-q 0.7 --kv4-gate 0 --kv4-base-hours 12 --kv4-flat 0.1 --kv4-window-days 20
+    On M1–M30 keep the defaults for money. --kv4-flat also moves the exit's flat level; --kv4-window-days 20
+    doubles the history seed.
+
 TASK 157:
 
 Theory of 2 slopes of smma that are relatively very close pairs 5/8, 8/10,10/12,10/15
@@ -3140,3 +3157,55 @@ Steps:
   - Add the three metrics.
   - Judge the hold / exit reading on real trades against the trade's own exit and a random exit
     with the same number of exits.
+
+TASK 159:
+
+So the current latest KineticV4 stays as is. 
+The question I would like to answer then is ... what must I do to bring KineticV4's ENTRY behaviour 
+as close as possible to Oracle or ZigZag. 
+
+Note: 
+Only for ENTRY and using the current structure and behavior of KineticV4 resorting to only 
+finetuning all possible combinations and values.
+
+  --- Done 2026-12-23 (V1-T192): result and switch values ---
+
+  What moves the entry (values only, structure unchanged; ≈ 17 000 settings, USDJPY and EURUSD M1–H1,
+  picked on early years, reported on later years; reference = zz4 zigzag legs):
+    1. --kv4-gate 0 … 0.5 (default 0.75): the main lever
+    2. --kv4-trade-q 0.6 … 0.7 (default 0.9): the second lever
+    3. --kv4-base-hours 4 … 6 below H1, 12 on M30 / H1 (default 8); flat 0 … 0.1; wait 0
+    The fs / ss periods, their slope bars and the base slope bars (no switches) barely matter (±0.02 of a leg).
+
+  Limits:
+    - The entry cannot get nearer than about half a zz4 leg: an entry needs the base slope already on the
+      trade's side (the gate cannot go below 0). Tuned: from ≈ 0.64–0.78 to ≈ 0.52–0.62 of a leg; legs
+      entered from 4–66 % to 33–92 %.
+    - On M1 / M5 the zz4 legs are minutes to an hour long, shorter than KineticV4's hours-long base: even tuned
+      it enters only a third of the M1 legs.
+    - Closer entries mean 2–12 × the trades with the unchanged exit: they lose on M1–M15 and pay only on H1.
+
+  Switch values (test years; position = median fraction of a zz4 leg done at entry, default in brackets):
+
+    Closest to the zigzag (studies; USDJPY net vs the default):
+      M1   --kv4-trade-q 0.6 --kv4-base-q 0.9 --kv4-gate 0 --kv4-base-hours 4
+           position 0.60 (0.77), legs 33 % (4 %), net −15741 (+632)
+      M5   --kv4-trade-q 0.6 --kv4-gate 0 --kv4-base-hours 4
+           position 0.56 (0.74), legs 65 % (16 %), net −4744 (+1260)
+      M15  --kv4-trade-q 0.6 --kv4-gate 0 --kv4-base-hours 6
+           position 0.54 (0.68), legs 82 % (37 %), net −666 (+2034)
+      M30  --kv4-trade-q 0.8 --kv4-base-q 0.9 --kv4-gate 0 --kv4-base-hours 12 --kv4-flat 0.2 --kv4-wait 0
+           position 0.58 (0.66), legs 82 % (53 %), net +243 (+1167)
+      H1   --kv4-trade-q 0.7 --kv4-gate 0 --kv4-base-hours 12 --kv4-flat 0.1 --kv4-window-days 20
+           position 0.55 (0.64), legs 91 % (66 %), net +1198 (+1401)
+
+    Worth running (earlier entries that keep or beat the default):
+      USDJPY H1  --kv4-trade-q 0.6 --kv4-base-q 0.7 --kv4-gate 0 --kv4-base-hours 12
+                 position 0.52 (0.64), legs 92 % (66 %), net +1646 (+1401); picked for earliness, not profit
+      EURUSD H1  --kv4-trade-q 0.7 --kv4-base-q 0.7 --kv4-gate 0.5 --kv4-flat 0.02
+                 position 0.54 (0.67), legs 84 % (66 %), net +903 (−284); a lead: its pick year lost −659
+      M1–M30     keep the defaults; every closer setting cost money there.
+
+  Notes: --kv4-flat also moves the exit's flat level; --kv4-window-days 20 doubles the history seed.
+  Entering nearer the turn needs an entry that does not require the base on the side already: a structural
+  change, outside this task. Details: docs/design_v1.txt V1-T192.

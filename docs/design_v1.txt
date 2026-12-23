@@ -870,6 +870,7 @@ Out of scope (unless a task explicitly reopens them):
   V1-T189 DONE       TASK 157: double-slope trend strength (two close SMMAs), metric built, no price forecast (2026-12-23)
   V1-T190 DONE       exit bench: thin exit layers judged against a matched random exit (2026-12-23)
   V1-T191 DONE       trend strength, health and persistence metrics (TASK 158, 2026-12-23)
+  V1-T192 DONE       KineticV4 entry tuning towards zigzag / oracle entries (TASK 159, 2026-12-23)
   V1-T77..T83 PLANNED  architecture refactor roadmap (TASK 68): BarContext + metrics consolidation, incremental indicators, shared engine + Broker, StateStore keyed by position_id, Signal contract + SignalSet, profiles as data, legacy quarantine; review docs/task68_architecture_review.md (2026-12-08)
   V1-T76 PLANNED     sensor parameters per timeframe (TASK 65 / 66): tunable list + armed-flip experiments E1–E4 (docs/algo.txt §14.10–14.11); notes only, no code (2026-12-07)
   V1-T75 BUILT       logit pass in the touch window (TASK 63 + w follow-up): LogitSensor OR-ed with touch, w = min(1, 30 / TF minutes) (logit_w_for_tf); opt-in profile s10_touch_logit (2026-12-07)
@@ -10876,6 +10877,56 @@ TASK V1-T191:  [B+R 2026-12-23; capp/physics/trend_health.py] Trend strength, tr
     layer: a little better than the rule's own exit and a coin-toss exit on USDJPY, unreliable on EURUSD. Persistence
     stays a context reading, not the decision. In sample thresholds, 2–3 test years, one base rule. Not wired.
 
+TASK V1-T192:  [R 2026-12-23; scratch t272/tune.py] KineticV4 entry tuned towards zigzag / oracle entries (TASK 159)
+  Request (TASK 159, user, 2026-12-23): KineticV4 stays as is; what must be done to bring its ENTRY behaviour as close as
+  possible to the oracle or the zigzag, only by fine-tuning the values of the current structure (all combinations).
+  Reference and measures (USDJPY train 2021–23 / test 2024–26, EURUSD train 2024 / test 2025–26, M1–H1, costs 0.3 p +
+  0.70 USD, swap; zz4 = hindsight zigzag of 4 × ATR21 per timeframe, V1-T104; per entry on a zz4 leg):
+    cap4    Σ (side × (close at min(the leg's end, the next entry) − entry fill) − cost) / zz4 ceiling (Σ leg − cost):
+            the share of the zigzag ceiling the entries make available with a hindsight exit at the leg's end (side,
+            earliness, coverage and the cost of extra trades in one number; zigzag entries = 1)
+    pos4    median price fraction of the leg already done at a right-side entry (zigzag = 0)
+    early4  share of zz4 legs with a right-side entry in the first third; legs4 share entered at all; right4 side right
+    net     the real result with KineticV4's own exit (unchanged structure), to show what the entry change costs
+  Grid (values only; the simulation = KineticV4Sig trade for trade, UJ H1 585 / 586): stage A fs / ss SMMA 2/3, 3/5, 3/8,
+  5/10 × slope bars 2 / 3 × base 4 / 6 / 8 / 12 h × trade_q 0.6–0.95 × base_gate 0–1 × base_q 0.7 / 0.8 / 0.9 (451–2401
+  per cell); stage B around the five best (train cap4): flat level 0–0.2, wait 0 / 1 / 2, window 5 / 10 / 20 days, base
+  slope bars 3 / 5. Picked on the train years, reported on the test years.
+  Results (test years; default → tuned (train-best cap4)):
+                cap4            pos4          early4         legs4          trades         net USD
+    UJ M1   0.014 → 0.129   0.77 → 0.62   0.002 → 0.045  0.04 → 0.33   1220 → 11884   +632 → −13770
+    UJ M5   0.071 → 0.281   0.74 → 0.56   0.012 → 0.127  0.16 → 0.70    802 → 4520   +1260 → −6137
+    UJ M15  0.167 → 0.327   0.68 → 0.55   0.040 → 0.202  0.37 → 0.83    591 → 2038   +2034 → −1404
+    UJ M30  0.257 → 0.364   0.66 → 0.53   0.081 → 0.234  0.53 → 0.87    455 → 957    +1167 → +56
+    UJ H1   0.303 → 0.373   0.64 → 0.58   0.111 → 0.266  0.66 → 0.90    296 → 546    +1401 → +703
+    EU M1   0.010 → 0.124   0.78 → 0.64   0.002 → 0.044  0.04 → 0.34    807 → 9284   −1207 → −12430
+    EU M5   0.073 → 0.309   0.74 → 0.55   0.009 → 0.150  0.18 → 0.73    561 → 2938   −1125 → −3607
+    EU M15  0.169 → 0.325   0.65 → 0.53   0.046 → 0.235  0.38 → 0.86    396 → 1590    −382 → −1107
+    EU M30  0.199 → 0.295   0.66 → 0.52   0.065 → 0.253  0.53 → 0.86    321 → 751     −159 → −1181
+    EU H1   0.274 → 0.358   0.67 → 0.54   0.103 → 0.222  0.66 → 0.84    211 → 306     −284 → +903
+  Tuned settings share a direction: base_gate 0–0.5 (the main lever: median pos4 0.57–0.66 at gate 0 vs 0.67–0.79 at
+  1), trade_q 0.6–0.7 (second), base 4–6 h below H1 (8–12 h on H1), base slope bars 3, flat 0–0.05, wait 0; fs / ss
+  pair, slope bars and the level window hardly matter (pos4 within ±0.02).
+  * The structure has an entry floor: the earliest any of the ≈ 17 000 settings enters is ≈ 0.51–0.58 of a zz4 leg
+    (median), at most 25–38 % of legs entered in their first third, because an entry needs the base slope (>= 4 h SMMA)
+    already on the trade's side (gate 0 still requires bs on the side; the gate cannot go below 0). Fine-tuning moves
+    KineticV4 from ≈ 2/3 into a leg to ≈ 1/2, not to the turn.
+  * On M1 / M5 the zz4 legs are minutes to an hour long, below KineticV4's hours-scale base, so even tuned it enters
+    only a third of M1 legs (cap4 ≈ 0.12–0.13); the zigzag of the execution timeframe is not reachable there.
+  * Closer entries cost the real result on M1–M15 (5–10 × the trades, each paying the cost with the unchanged exit):
+    the closer to the zigzag, the worse the net, except on H1. Middle settings keep the net on M30 / H1: UJ H1 trade_q
+    0.7 / base_q 0.7 / gate 0.25 / base 12 h cap4 0.36, pos4 0.57, legs 0.87, net +1232 (default +1401); UJ H1 trade_q
+    0.6 / gate 0 / base 12 h pos4 0.52, legs 0.92, net +1646 (picked on train pos4); UJ M30 trade_q 0.8 / base_q 0.9 /
+    gate 0.25 cap4 0.34, pos4 0.58, net +1113 (+1167); EU H1 tuned +903 (default −284).
+    The oracle side (cost-optimal hindsight trades) agrees with KineticV4 entries 0.47–0.64 of the time, default or
+    tuned: the oracle's swings are cost-sized, far below KineticV4's scale.
+  Conclusion: within the current structure the entry can be brought from ≈ 2/3 to ≈ 1/2 of a zigzag leg, the share of
+  legs entered from 4–66 % to 33–90 %, and the zz4 ceiling made available roughly doubled, by lowering the base gate
+  (0–0.5) and the trade quantile (0.6–0.7) and shortening the base below H1; no setting gets nearer the turn than about
+  half a leg (the base-on-side condition), and the gain in entry closeness pays only on M30 / H1 (EU H1 tuned positive,
+  UJ H1 / M30 middle settings ≈ the default net with 1.3–2 × the legs entered). Nearer the turn needs a structural change
+  (an entry not tied to the base being on the side), outside this task. KineticV4 unchanged; nothing wired.
+
 ================================================================================
 10. TASK STATUS BOARD (update as work lands)
 ================================================================================
@@ -10935,6 +10986,7 @@ TASK V1-T191:  [B+R 2026-12-23; capp/physics/trend_health.py] Trend strength, tr
   V1-T189  B+R     DONE        TASK 157: double-slope trend strength capp/physics/double_slope.py (bounded S, FLAT state): slopes corr 0.97–0.996, states flicker 2–7 bars, reads the MA's acceleration (AUC 0.59–0.67) but not the price (0.49–0.53); as an exit loses on M1–M15; fu1: a damped profit exit (k bars weakening, scaled pair) beats a matched random exit, boosted gains nothing; not wired
   V1-T190  B+R     DONE        exit bench tools/exit_bench.py (sensors vs a matched causal random exit, walk-forward, votes): on the 8 h rule most layers beat random on USDJPY, only the double slope beats the base exit broadly; strict votes add on UJ / EU M15; guard: profit side already taken, loss side loses; not wired
   V1-T191  B+R     DONE        trend strength / health / persistence capp/physics/trend_health.py (TASK 158): strength [0,1] and health [−1,1] separate; persistence P(trend state alive in 2 h) AUC 0.77–0.93, health adds beyond speed + age; price after it a coin (circular); as an exit ≈ random; not wired; fu1: renamed persistence, hold_or_exit (exit when strength < 0.3 and health < 0 for 3 bars or the trend turns): beats the 8 h rule's exit on USDJPY M1–H1 (walk-forward +129 … +448 on 4 / 5), EURUSD mixed; per bar no reading separates holding from exiting (AUC 0.43–0.51)
+  V1-T192  R       DONE        KineticV4 entry tuned towards zz4 (TASK 159, values only): base gate 0–0.5 + trade_q 0.6–0.7 move entries from ≈ 2/3 to ≈ 1/2 of a leg, legs entered up to 0.84–0.90, zz4 share ≈ 2 ×; floor ≈ 0.5 (base on side); pays only on M30 / H1; KineticV4 unchanged
   V1-T135  B+A     DONE        InflectionTurn metric capp/physics/inflection.py (TASK 118): P(turn next 5) AUC 0.63–0.66, breath inputs add nothing, no direction edge; not wired
   V1-T134  B+A     DONE        BreathSwing metric capp/physics/breath.py (TASK 117): bars left ±2.2–2.7 (constant 4.0), mostly spotting ended breaths; not wired
   V1-T133  B+R     DONE        TurnZoneSig (self-tuning P(turn next 5 bars), capp/signals/turn_zone.py) + replay as entry gate / close on touch: no consistent gain, not wired
