@@ -11376,6 +11376,52 @@ TASK V1-T197:  [B+R 2026-12-24; TASK 160; capp/physics/ml/candle_transformer.py;
   exit layer on the 8 h rule (beats random 6 / 10, z >= 1 in 4, median +247 USD), unlike the single readings of V1-T191
   follow-up 1 (AUC 0.43–0.51), and the hand entry filter lifts the 8 h rule's trades in 8 / 10 cells: both leads, in
   sample of one split. Not wired; trained weights stay in the scratch folder (not in the repo).
+Follow-up 1 (user, 2026-12-24): "What if we download a tiny encoder (1–5 million parameters) off the shelf from
+  Hugging Face, update and fine-tune its weights using QLoRA and run it locally? There are some GGUF files locally in
+  /home/azure/llm_models/gguf/." Then: "download Kronos-mini and TTM and run it". Scratch t281/ (raw.py feat.py ev2.py
+  ft.py; downloads in t281/hf, granite-tsfm and einops in t281/pylib, nothing installed into genai).
+  Review of the idea: the local GGUF files are text chat LLMs (SmolLM2 135M … 32B) quantized for llama.cpp inference:
+    they cannot be trained (QLoRA needs the original weights), read numbers as text tokens and are 27 × the size
+    asked for. QLoRA saves memory on billion-parameter models; a 1–5M model trains in full on the iGPU, so full
+    fine-tuning (LoRA as an option) was used. Pretrained series models of that size were taken instead.
+  Models: Kronos-mini (NeoQuasar, decoder-only, pretrained on 12 billion candles from 45 exchanges incl. ≈ 1000 FX
+    pairs; 4.11M parameters + a 3.96M tokenizer that turns z-scored OHLCV + amount into two-level tokens) and IBM
+    Tiny Time Mixers granite-timeseries-ttm-r2 (main = 512-96, 0.81M parameters, univariate close forecaster, not a
+    transformer). Leakage guard: Kronos's pretraining data runs to June 2024 (paper arXiv 2508.02739), so every
+    test row here is from 2024-07-01 on (UJ 2024 H2–2026, EU 2025–26; ≤ 30 k rows per cell). Rows: train ≤ 30 k
+    per cell from UJ 2021–23 / EU 2024 before validation, val ≤ 10 k, the V1-T197 targets and bins.
+  Three uses, all on the same rows: (1) zero-shot (no training): Kronos's next candle (top-8 first tokens ×
+    greedy second token, decoded, probability weighted) and TTM's step-1 / mean of 5-step forecast; (2) frozen
+    features: Kronos's last hidden state + mean of the last 16 positions (512) over 256 bars, TTM's backbone (last
+    patch + mean, 384) + its forecast, into boosted trees alone or with the hand features (32 PCA components);
+    (3) fine-tuned: the backbone trained with the V1-T197 heads (+ timeframe one-hot) pooled over the 10 cells,
+    ≈ 130 k train windows (15 k per cell), best validation epoch kept: Kronos 4 epochs lr 1e-4 over 128 bars
+    (tokenizer frozen; best val 2.060 at epoch 2, then overfits), TTM 8 epochs lr 3e-4 (best 2.087).
+  Test (ranges over the 10 cells, test rows from 2024-07):
+                         hand       IT v2      transformer  Kronos frozen  Kronos fine-tuned  TTM fine-tuned
+    next log loss        1.558–1.605  –        1.544–1.600  1.571–1.610    1.548–1.608        1.599–1.610
+    next direction AUC   0.50–0.53    –        0.51–0.53    0.50–0.51      0.50–0.52          0.51–0.52
+    next size AUC        0.55–0.70    –        0.57–0.69    0.54–0.69      0.56–0.70          0.53–0.59
+    turn5 AUC            0.62–0.71  0.67–0.72  0.59–0.66    0.53–0.61      0.61–0.67          0.61–0.64
+    recent AUC           0.89–0.91  0.88–0.91  0.72–0.79    0.63–0.71      0.79–0.82          0.78–0.81
+    (prior log loss 1.609). Zero-shot: direction AUC 0.49–0.52 for both models; size Kronos 0.53–0.66, TTM 0.51–0.54.
+    Frozen TTM reads almost nothing (turn5 0.52–0.59, size 0.51–0.57). Frozen features added to the hand features
+    change them by ±0.01 (no gain).
+  - Pretraining helps over the small V1-T197 transformer only on the turn heads (fine-tuned Kronos turn5 +0.01 …
+    +0.03, recent +0.03 … +0.08); on the next candle it ties it and the hand features (size up to 0.70, a volatility
+    reading), direction stays a coin for every model.
+  - The zigzag state still wins: hand features with boosted trees and InflectionTurn v2 stay 0.03–0.10 above every
+    deep model on the turn heads, and the frozen embeddings add nothing to them.
+  - TTM trails Kronos (it sees the close only, Kronos the whole candle).
+  - Not run: the exit / entry filters with these models (the state readings do not clear the hand features, the
+    V1-T197 transformer at a similar level added nothing as a filter, and readings on every in-trade bar would cost
+    hours of GPU time on M1).
+  - Practical notes: the iGPU trains Kronos fastest at 64 windows × 128 bars (≈ 4 ms per window; 128 × 256 ≈ 13 ms);
+    a first fine-tune run was discarded (a batching bug split batches by cell into ≈ 13 rows and ended the learning
+    rate schedule early in epoch 1).
+  Review: an off-the-shelf pretrained candle model does not change the V1-T197 verdict. Kronos-mini fine-tuned is the
+  best deep reading of the turn state but stays below the hand-made zigzag features, and nothing reads the next
+  candle's side. Nothing built; weights and results stay in the scratch folder (not in the repo).
 
 ================================================================================
 10. TASK STATUS BOARD (update as work lands)
@@ -11441,7 +11487,7 @@ TASK V1-T197:  [B+R 2026-12-24; TASK 160; capp/physics/ml/candle_transformer.py;
   V1-T194  R+B     DONE        exit ensemble of 8 weak profit-gated layers (ds, retention, heartbeat, coherence, rsi_fade, trend, SD-peak leg, inflection), picked / fitted on train: weighed together it beats a matched random exit more often and further than single layers (z 2–3 vs < 1); 8 h rule + vote >= 2 beats its exit in 7 / 10 cells (M15–H1, EURUSD), KineticV4's exit mostly wins (3–5 / 10); OR vote flat; built as capp/physics/ml/exit_ensemble.py (new ml layer, with boosted.py moved there), not wired
   V1-T195  R+B     DONE        InflectionTurn v2 (default; model="v1" kept, pinned in InflectionTurnSig / exit ensemble / exit_bench): causal zz4 leg state + p_turned / leg_now; test UJ 2024–26 / EU 2025–26 M1–H1: p_next5 AUC .64–.72 (v1 .61–.64), p_recent .87–.91 (.83–.85), p_turned .73–.77, leg right 69–73 % (65–68 %), bars rank rho .15–.31 (.08–.16) but count ≈ constant; not wired; follow-up 1: p_turned against the trade as a profit-gated exit layer loses to a matched random exit (beats it 3 / 10 on the 8 h rule, 2 / 10 on KineticV4, z >= 1 in 0), a deep-pullback flag (Jaccard 0.79 with pullback depth); the confirmed zz4 leg against the trade is a thin vote (5–6 / 10); its value as an input to other metrics untested there; follow-up 2: as an input to trend persistence (V1-T191, ends within 2 h) p_turned adds +0.004 … +0.006 AUC on M30 / H1 of both pairs (every test year, Brier −2 … −4 %), ≈ 0 on M1 / M5 (zz4 legs far shorter than the 8 h trend), and age + speed + p_turned ≈ the full strength / health model on M15–H1; nothing built
   V1-T196  R+B     DONE        correlation metric tuned (192 variants vs a hindsight present-state truth, ER t±10 / t±25): best = direction block, levels, N 50, recency weighted (trend_coherence_series, weighting="ew"): rho 0.14–0.19 vs default 0.05–0.09, = past ER20, adds +0.00 to past ER / ADX (+0.01–0.03 at t±25); as an exit layer a thin coin like the default and past ER (beats random 4–7 / 10); defaults unchanged; not wired
-  V1-T197  B+R     DONE        TASK 160 candle transformer (capp/physics/ml/candle_transformer.py: causal candle tokens, 3-layer encoder d 64, heads next candle / zz4 turn next 5 / last 3, one pooled model M1–H1): next candle = size not side (direction AUC ≤ 0.53), log loss ties boosted on UJ, beats it on EU M15–H1; turn heads below InflectionTurn v2 / boosted (turn5 0.59–0.66, recent 0.72–0.79 vs 0.90–0.92), stacking adds 0; 192-candle window worse; as exit / entry filter ties or trails boosted on hand features (hand exit filter on the 8 h rule beats random 6 / 10, z >= 1 4, +247; hand entry filter 8 / 10); not wired
+  V1-T197  B+R     DONE        TASK 160 candle transformer (capp/physics/ml/candle_transformer.py: causal candle tokens, 3-layer encoder d 64, heads next candle / zz4 turn next 5 / last 3, one pooled model M1–H1): next candle = size not side (direction AUC ≤ 0.53), log loss ties boosted on UJ, beats it on EU M15–H1; turn heads below InflectionTurn v2 / boosted (turn5 0.59–0.66, recent 0.72–0.79 vs 0.90–0.92), stacking adds 0; 192-candle window worse; as exit / entry filter ties or trails boosted on hand features (hand exit filter on the 8 h rule beats random 6 / 10, z >= 1 4, +247; hand entry filter 8 / 10); not wired; follow-up 1: pretrained Kronos-mini (4.1M) / TTM r2 (0.8M) zero-shot, frozen and fine-tuned, test from 2024-07 (after Kronos's pretraining): fine-tuned Kronos best deep turn reading (turn5 0.61–0.67, recent 0.79–0.82) but below hand / InflectionTurn v2, next candle ties (size not side), frozen adds 0 to hand; nothing built
   V1-T135  B+A     DONE        InflectionTurn metric capp/physics/inflection.py (TASK 118): P(turn next 5) AUC 0.63–0.66, breath inputs add nothing, no direction edge; not wired
   V1-T134  B+A     DONE        BreathSwing metric capp/physics/breath.py (TASK 117): bars left ±2.2–2.7 (constant 4.0), mostly spotting ended breaths; not wired
   V1-T133  B+R     DONE        TurnZoneSig (self-tuning P(turn next 5 bars), capp/signals/turn_zone.py) + replay as entry gate / close on touch: no consistent gain, not wired
