@@ -11224,6 +11224,38 @@ Follow-up 1 (user, 2026-12-23): "try p_turned against the trade's side as a laye
   metric's state (trend persistence V1-T191, KineticV4's base slope going flat, the double-slope state
   V1-T189, BreathSwing's breath end V1-T193), judged walk-forward on that metric's own target before any
   combination goes to the matched random exit. A failed exit test is not a verdict on the metric.
+Follow-up 2 (user, 2026-12-23): "test p_turned as an input to trend persistence". Scratch t279/tp.py.
+  Target as V1-T191: the 8 h trend state ends within m = slow / 4 bars (≈ 2 h), in-trend bars; logistic per
+  cell fitted on the train years (UJ 2021–23, EU 2024), tested on UJ 2024–26 / EU 2025–26 (the base model
+  reproduces V1-T191, UJ M30 0.874). p_turned as in follow-up 1, signed to the trend's side: P(the zz4 leg
+  reads the trend's side now), the leg on the trend's side (0 / 1), p_turned while it is. Comparison: the
+  raw zz4 state (side, pullback, bars since the extreme, leg size).
+  Test AUC (base = strength, health, age, speed; deltas over base; last column without strength / health):
+                base    +p_turned  +raw zz4  +both    age+speed+p_turned
+    UJ M1       0.770   −0.000     −0.001    −0.001   0.735
+    UJ M5       0.793   −0.000     −0.000    +0.001   0.778
+    UJ M15      0.826   +0.002     +0.003    +0.007   0.821
+    UJ M30      0.874   +0.005     +0.007    +0.006   0.877
+    UJ H1       0.932   +0.006     +0.007    +0.009   0.930
+    EU M1       0.766   −0.000     −0.000    −0.000   0.759
+    EU M5       0.784   −0.001     −0.001    +0.000   0.780
+    EU M15      0.818   +0.001     +0.001    +0.008   0.817
+    EU M30      0.849   +0.006     −0.002    +0.006   0.854
+    EU H1       0.921   +0.004     +0.005    +0.007   0.917
+  - M30 / H1 on both pairs: +0.003 … +0.007 in every test year, Brier −2 … −4 %, boosted trees agree
+    (+0.003 … +0.004); the size of what health added over speed + age in V1-T191 (+0.005 … +0.038).
+  - On M15–H1 age + speed + p_turned ≈ the full base: p_turned carries much of what strength and health read.
+    While the leg is on the trend's side the 2 h end rate rises from 1–3 % (lowest p_turned third) to
+    30–33 % (highest); most of that the base already knows.
+  - M1 / M5 nothing: scale mismatch; a zz4 leg (≈ 45–60 bars, ≈ 1 h on M1) is far shorter than the 8 h
+    trend (480 bars on M1) and lies on the trend's side only 52–55 % of M1 bars. A zigzag scaled to the
+    trend (larger k on M1 / M5) is untested.
+  - p_turned is a compression of the zz4 state: the raw state adds about as much, both together a little
+    more on M15 (+0.007 … +0.008).
+  - Caveat: it sharpens a reading of the slope's life, which does not forecast the price (V1-T191, AUC
+    0.48–0.53).
+  Review: a modest, consistent lower-layer input to trend persistence on M30 / H1 (the use the user's scope
+  note describes), though it fails as a direct exit trigger. Nothing built; TrendPersistence unchanged.
 
 TASK V1-T196:  [R+B 2026-12-23; scratch t277/corr.py ev.py exitl.py sum.py]  Correlation metric fine-tuned and tested
   on USDJPY / EURUSD M1–H1
@@ -11343,7 +11375,7 @@ TASK V1-T196:  [R+B 2026-12-23; scratch t277/corr.py ev.py exitl.py sum.py]  Cor
   V1-T192  R       DONE        KineticV4 entry tuned towards zz4 (TASK 159, values only): base gate 0–0.5 + trade_q 0.6–0.7 move entries from ≈ 2/3 to ≈ 1/2 of a leg, legs entered up to 0.84–0.90, zz4 share ≈ 2 ×; floor ≈ 0.5 (base on side); pays only on M30 / H1; KineticV4 unchanged
   V1-T193  B+A     DONE        BreathSwing fine-tuned (model v2, default; v1 kept for InflectionTurn): p_ended AUC 0.85–0.88, kind read right 82–84 % (v1 72–75 %), p_end_next calibrated (0.33–0.35 vs observed 0.32–0.37; v1 0.10), error 2.3–2.6 bars, rho 0.52–0.60; one fit for M1–H1, USDJPY and EURUSD; not wired; follow-up 1: price turns sit ≈ 1 bar before SD peaks (zz4 within ±2 bars 33–40 % vs 19–22 % chance), not troughs; offset / side guessed from tick volume + RSI (AUC 0.72–0.85), turn probability = InflectionTurn level (next 5 AUC 0.59–0.66), breath adds ≈ 0; follow-up 2 (breath ends / turns as checkpoints to re-toss a biased coin): side a little more readable there (AUC 0.54–0.62 vs 0.47–0.52 random; pullback after a breath, resumption after a turn), but re-tossing loses after costs (0–4 of 10 cells positive) and an exit re-check does not beat the base exit (1–6 of 10); SD peaks beat random re-check bars (7–9 of 10)
   V1-T194  R+B     DONE        exit ensemble of 8 weak profit-gated layers (ds, retention, heartbeat, coherence, rsi_fade, trend, SD-peak leg, inflection), picked / fitted on train: weighed together it beats a matched random exit more often and further than single layers (z 2–3 vs < 1); 8 h rule + vote >= 2 beats its exit in 7 / 10 cells (M15–H1, EURUSD), KineticV4's exit mostly wins (3–5 / 10); OR vote flat; built as capp/physics/ml/exit_ensemble.py (new ml layer, with boosted.py moved there), not wired
-  V1-T195  R+B     DONE        InflectionTurn v2 (default; model="v1" kept, pinned in InflectionTurnSig / exit ensemble / exit_bench): causal zz4 leg state + p_turned / leg_now; test UJ 2024–26 / EU 2025–26 M1–H1: p_next5 AUC .64–.72 (v1 .61–.64), p_recent .87–.91 (.83–.85), p_turned .73–.77, leg right 69–73 % (65–68 %), bars rank rho .15–.31 (.08–.16) but count ≈ constant; not wired; follow-up 1: p_turned against the trade as a profit-gated exit layer loses to a matched random exit (beats it 3 / 10 on the 8 h rule, 2 / 10 on KineticV4, z >= 1 in 0), a deep-pullback flag (Jaccard 0.79 with pullback depth); the confirmed zz4 leg against the trade is a thin vote (5–6 / 10); its value as an input to other metrics (trend persistence, KineticV4 base slope, double slope, breath end) untested
+  V1-T195  R+B     DONE        InflectionTurn v2 (default; model="v1" kept, pinned in InflectionTurnSig / exit ensemble / exit_bench): causal zz4 leg state + p_turned / leg_now; test UJ 2024–26 / EU 2025–26 M1–H1: p_next5 AUC .64–.72 (v1 .61–.64), p_recent .87–.91 (.83–.85), p_turned .73–.77, leg right 69–73 % (65–68 %), bars rank rho .15–.31 (.08–.16) but count ≈ constant; not wired; follow-up 1: p_turned against the trade as a profit-gated exit layer loses to a matched random exit (beats it 3 / 10 on the 8 h rule, 2 / 10 on KineticV4, z >= 1 in 0), a deep-pullback flag (Jaccard 0.79 with pullback depth); the confirmed zz4 leg against the trade is a thin vote (5–6 / 10); its value as an input to other metrics untested there; follow-up 2: as an input to trend persistence (V1-T191, ends within 2 h) p_turned adds +0.004 … +0.006 AUC on M30 / H1 of both pairs (every test year, Brier −2 … −4 %), ≈ 0 on M1 / M5 (zz4 legs far shorter than the 8 h trend), and age + speed + p_turned ≈ the full strength / health model on M15–H1; nothing built
   V1-T196  R+B     DONE        correlation metric tuned (192 variants vs a hindsight present-state truth, ER t±10 / t±25): best = direction block, levels, N 50, recency weighted (trend_coherence_series, weighting="ew"): rho 0.14–0.19 vs default 0.05–0.09, = past ER20, adds +0.00 to past ER / ADX (+0.01–0.03 at t±25); as an exit layer a thin coin like the default and past ER (beats random 4–7 / 10); defaults unchanged; not wired
   V1-T135  B+A     DONE        InflectionTurn metric capp/physics/inflection.py (TASK 118): P(turn next 5) AUC 0.63–0.66, breath inputs add nothing, no direction edge; not wired
   V1-T134  B+A     DONE        BreathSwing metric capp/physics/breath.py (TASK 117): bars left ±2.2–2.7 (constant 4.0), mostly spotting ended breaths; not wired
