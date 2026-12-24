@@ -874,6 +874,7 @@ Out of scope (unless a task explicitly reopens them):
   V1-T193 DONE       BreathSwing fine-tuned and tested on USDJPY / EURUSD M1–H1: model v2 (p_ended, kind_now, calibrated p_end_next) (2026-12-23)
   V1-T194 DONE       exit ensemble: weak exit layers combined (vote / weighted / logistic) on the 8 h rule and KineticV4, USDJPY / EURUSD M1–H1 (2026-12-23)
   V1-T195 DONE       InflectionTurn fine-tuned (model v2: causal zz4 leg state, p_turned, leg_now), USDJPY / EURUSD M1–H1 (2026-12-23)
+  V1-T196 DONE       correlation metric fine-tuned (recency-weighted direction-block trend coherence) and tested, USDJPY / EURUSD M1–H1 (2026-12-23)
   V1-T77..T83 PLANNED  architecture refactor roadmap (TASK 68): BarContext + metrics consolidation, incremental indicators, shared engine + Broker, StateStore keyed by position_id, Signal contract + SignalSet, profiles as data, legacy quarantine; review docs/task68_architecture_review.md (2026-12-08)
   V1-T76 PLANNED     sensor parameters per timeframe (TASK 65 / 66): tunable list + armed-flip experiments E1–E4 (docs/algo.txt §14.10–14.11); notes only, no code (2026-12-07)
   V1-T75 BUILT       logit pass in the touch window (TASK 63 + w follow-up): LogitSensor OR-ed with touch, w = min(1, 30 / TF minutes) (logit_w_for_tf); opt-in profile s10_touch_logit (2026-12-07)
@@ -11193,6 +11194,62 @@ TASK V1-T195:  [R+B 2026-12-23; scratch t276/ev.py fit.py fit2.py final.py win.p
   turn (V1-T135 / T137: trading turn_side after a turn loses the cost). Not wired; a candidate input
   for the exit ensemble (p_turned against the trade's side) or for KineticV4's re-check points.
 
+TASK V1-T196:  [R+B 2026-12-23; scratch t277/corr.py ev.py exitl.py sum.py]  Correlation metric fine-tuned and tested
+  on USDJPY / EURUSD M1–H1
+  Request (user, 2026-12-23): "Fine tune the correlation metric next and test its accuracy" (after BreathSwing
+  V1-T193 and InflectionTurn V1-T195).
+  What "accuracy" means here: the metric forecasts nothing (V1-T151), so it was judged (1) as a present-state
+  reading against a hindsight truth of the present, the efficiency ratio of the closes around the bar
+  (ER over t−10 … t+10 and t−25 … t+25), next to the past-only readings it competes with (ER over the
+  last 10 / 20 bars, ADX, |slope5| / ATR, ATR / median), and (2) in its one use, the exit ensemble's
+  coherence layer, against a matched random exit (exit_bench Bench, 10 seeds; 8 h rule and KineticV4).
+  Data and split as V1-T193 / T195 (train UJ 2021–23 + EU 2024, test UJ 2024–26 / EU 2025–26; 17 k–223 k
+  sampled bars per cell).
+  Variants (192): column set (all 7, direction block slope3 / slope5 / RSI / %K, its 3 without slope3,
+  volatility block std_cp / std_op / ATR) × N 10 / 20 / 50 / 100 × levels / bar-to-bar changes × flat /
+  exponential weights (half-life N / 3, TASK 131 recency) × statistic (coherence mean |r|, mean r,
+  absorption); picked on the train years by the Spearman with the truth, averaged over cells.
+  (1) Present-state reading (test Spearman with the truth, range over the 10 cells):
+                                        ER t±10        ER t±25        ER next 20 bars
+    tuned: direction block, levels,     0.14–0.19      0.03–0.08      |rho| ≤ 0.06
+      N 50, exponential weights
+    default: all 7, levels, N 50, flat  0.05–0.09      0.08–0.15      |rho| ≤ 0.04
+    best for t±25: volatility block     –              0.09–0.14
+      changes, N 20, absorption
+    past ER 20 bars                     0.14–0.19      0.25–0.30      ≈ 0
+    past ER 10 bars                     0.35–0.39      0.09–0.14      ≈ 0
+    ADX / |slope5|/ATR / ATR rel.       ≤ 0.11         ≤ 0.16         ≈ 0
+    fitted, baselines only              0.35–0.39      0.25–0.29
+    fitted, baselines + all 192         +0.00          +0.01 … +0.03 (10 / 10 cells)
+  - Recency weighting wins (6 of the 8 best variants are exponential); the direction block carries
+    the trend reading, the volatility block's changes the wider window; N 10 / 20 levels are noisy
+    (V1-T151). The tuned reading doubles the default but is the past 20-bar efficiency ratio in another
+    form: it adds nothing to it at t±10, and it is a short-scale reading (at t±25 the flat default
+    and the volatility block read more, 0.08–0.15). All variants together add a sliver at t±25. Nothing
+    for the bars ahead.
+  (2) As a profit-gated exit layer (variant and threshold, train quantile 5 / 10 / 20 % and k 1 / 3,
+  picked on train; test):          8 h rule                            KineticV4
+                                   beats random  z≥1  median  > base    beats random  z≥1  median  > base
+    default coherence < 0.4        7 / 10        2    +86     5 / 10    6 / 10        3    +87     3 / 10
+    tuned trend coherence low      6 / 10        3    +178    6 / 10    6 / 10        2    +89     5 / 10
+    volatility-change absorption   4 / 10        1    −170    6 / 10    6 / 10        1    +68     5 / 10
+    past ER 10 low                 4 / 10        0    −61     3 / 10    5 / 10        2    +54     5 / 10
+    past ER 20 low                 5 / 10        3    +32     6 / 10    6 / 10        2    +100    5 / 10
+    (median = test gain over the random exit, USD; the default coherence row reproduces V1-T194 exactly.)
+    All are thin coins of the same order, the past efficiency ratio included; the tuned reading has the
+    best median on the 8 h rule (EU M30 z 4.8, EU M1 1.6) but fails UJ M1 / M5 / M30. The layers fire
+    on different bars (Jaccard 0.04–0.18), so they stay separate ensemble members, not substitutes.
+  Built: capp/physics/correlation.py: ew_corr(x, y, halflife) (exponentially weighted Pearson r =
+  pandas ewm corr), correlation_pairs(..., weighting="flat" | "ew") (ew = half-life n / 3),
+  correlation_reading(..., weighting="ew") (one bar, weights over the whole panel passed in; equals the
+  series' last bar), DIR_COLUMNS and trend_coherence_series(panel, n=50) (the tuned reading). The defaults
+  (all 7 columns, flat, N 50) are unchanged, so the exit ensemble's coherence layer (V1-T194) and every
+  recorded result stay as they were.
+  Review: the correlation metric is a second-hand reading of trend efficiency: tuned, it is as good as
+  the past 20-bar efficiency ratio and no better; it does not see the bars ahead. Its worth is as one
+  more weak, differently timed vote in the exit ensemble (a candidate swap: trend coherence for the
+  default coherence layer, to be judged in the ensemble). Not wired.
+
 ================================================================================
 10. TASK STATUS BOARD (update as work lands)
 ================================================================================
@@ -11256,6 +11313,7 @@ TASK V1-T195:  [R+B 2026-12-23; scratch t276/ev.py fit.py fit2.py final.py win.p
   V1-T193  B+A     DONE        BreathSwing fine-tuned (model v2, default; v1 kept for InflectionTurn): p_ended AUC 0.85–0.88, kind read right 82–84 % (v1 72–75 %), p_end_next calibrated (0.33–0.35 vs observed 0.32–0.37; v1 0.10), error 2.3–2.6 bars, rho 0.52–0.60; one fit for M1–H1, USDJPY and EURUSD; not wired; follow-up 1: price turns sit ≈ 1 bar before SD peaks (zz4 within ±2 bars 33–40 % vs 19–22 % chance), not troughs; offset / side guessed from tick volume + RSI (AUC 0.72–0.85), turn probability = InflectionTurn level (next 5 AUC 0.59–0.66), breath adds ≈ 0; follow-up 2 (breath ends / turns as checkpoints to re-toss a biased coin): side a little more readable there (AUC 0.54–0.62 vs 0.47–0.52 random; pullback after a breath, resumption after a turn), but re-tossing loses after costs (0–4 of 10 cells positive) and an exit re-check does not beat the base exit (1–6 of 10); SD peaks beat random re-check bars (7–9 of 10)
   V1-T194  R+B     DONE        exit ensemble of 8 weak profit-gated layers (ds, retention, heartbeat, coherence, rsi_fade, trend, SD-peak leg, inflection), picked / fitted on train: weighed together it beats a matched random exit more often and further than single layers (z 2–3 vs < 1); 8 h rule + vote >= 2 beats its exit in 7 / 10 cells (M15–H1, EURUSD), KineticV4's exit mostly wins (3–5 / 10); OR vote flat; built as capp/physics/ml/exit_ensemble.py (new ml layer, with boosted.py moved there), not wired
   V1-T195  R+B     DONE        InflectionTurn v2 (default; model="v1" kept, pinned in InflectionTurnSig / exit ensemble / exit_bench): causal zz4 leg state + p_turned / leg_now; test UJ 2024–26 / EU 2025–26 M1–H1: p_next5 AUC .64–.72 (v1 .61–.64), p_recent .87–.91 (.83–.85), p_turned .73–.77, leg right 69–73 % (65–68 %), bars rank rho .15–.31 (.08–.16) but count ≈ constant; not wired
+  V1-T196  R+B     DONE        correlation metric tuned (192 variants vs a hindsight present-state truth, ER t±10 / t±25): best = direction block, levels, N 50, recency weighted (trend_coherence_series, weighting="ew"): rho 0.14–0.19 vs default 0.05–0.09, = past ER20, adds +0.00 to past ER / ADX (+0.01–0.03 at t±25); as an exit layer a thin coin like the default and past ER (beats random 4–7 / 10); defaults unchanged; not wired
   V1-T135  B+A     DONE        InflectionTurn metric capp/physics/inflection.py (TASK 118): P(turn next 5) AUC 0.63–0.66, breath inputs add nothing, no direction edge; not wired
   V1-T134  B+A     DONE        BreathSwing metric capp/physics/breath.py (TASK 117): bars left ±2.2–2.7 (constant 4.0), mostly spotting ended breaths; not wired
   V1-T133  B+R     DONE        TurnZoneSig (self-tuning P(turn next 5 bars), capp/signals/turn_zone.py) + replay as entry gate / close on touch: no consistent gain, not wired
