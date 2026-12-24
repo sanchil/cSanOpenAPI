@@ -72,7 +72,7 @@ def load(path, tf, pip):
     df = pd.read_csv(path)
     df["time"] = pd.to_datetime(df["time"])
     if TF_MIN[tf] > 1:
-        from capp.physics.boosted import resample_ohlcv
+        from capp.physics.ml.boosted import resample_ohlcv
         df = resample_ohlcv(df, tf)
         df["time"] = pd.to_datetime(df["time"])
     df = df.reset_index(drop=True)

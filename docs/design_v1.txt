@@ -871,6 +871,8 @@ Out of scope (unless a task explicitly reopens them):
   V1-T190 DONE       exit bench: thin exit layers judged against a matched random exit (2026-12-23)
   V1-T191 DONE       trend strength, health and persistence metrics (TASK 158, 2026-12-23)
   V1-T192 DONE       KineticV4 entry tuning towards zigzag / oracle entries (TASK 159, 2026-12-23)
+  V1-T193 DONE       BreathSwing fine-tuned and tested on USDJPY / EURUSD M1–H1: model v2 (p_ended, kind_now, calibrated p_end_next) (2026-12-23)
+  V1-T194 DONE       exit ensemble: weak exit layers combined (vote / weighted / logistic) on the 8 h rule and KineticV4, USDJPY / EURUSD M1–H1 (2026-12-23)
   V1-T77..T83 PLANNED  architecture refactor roadmap (TASK 68): BarContext + metrics consolidation, incremental indicators, shared engine + Broker, StateStore keyed by position_id, Signal contract + SignalSet, profiles as data, legacy quarantine; review docs/task68_architecture_review.md (2026-12-08)
   V1-T76 PLANNED     sensor parameters per timeframe (TASK 65 / 66): tunable list + armed-flip experiments E1–E4 (docs/algo.txt §14.10–14.11); notes only, no code (2026-12-07)
   V1-T75 BUILT       logit pass in the touch window (TASK 63 + w follow-up): LogitSensor OR-ed with touch, w = min(1, 30 / TF minutes) (logit_w_for_tf); opt-in profile s10_touch_logit (2026-12-07)
@@ -10927,6 +10929,217 @@ TASK V1-T192:  [R 2026-12-23; scratch t272/tune.py] KineticV4 entry tuned toward
   UJ H1 / M30 middle settings ≈ the default net with 1.3–2 × the legs entered). Nearer the turn needs a structural change
   (an entry not tied to the base being on the side), outside this task. KineticV4 unchanged; nothing wired.
 
+TASK V1-T193:  [B+A 2026-12-23; scratch t273/prep.py ev.py fit.py fit2.py fit3.py final.py check.py]  BreathSwing fine-tuned and tested (model v2)
+
+Request (user, 2026-12-23): "fine some of the metrics and test its accuracy ... start with BreathSwing"
+  (KineticV4 in the market: deferred by the user, the live touch bot stays as is).
+Data: USDJPY M1 2020-12 … 2026-12 and EURUSD M1 2023-12 … 2026-12, resampled to M1 / M5 / M15 / M30 / H1;
+  indicators from csys.cindicators with the app's defaults (SD 21 EMA-centred, ATR 21 SMA, ADX / DI 21,
+  RSI 21 weighted, %K 5/3/3), in pips. ≈ 40 000 sampled bars per cell (H1 all bars), n 250. Truth =
+  bars from now to the real end (next SD extreme) of the breath the metric is in; <= 0 when the extreme
+  is already behind and the 10 % reversal not yet in. Walk-forward: train USDJPY 2021–23 + EURUSD 2024,
+  test USDJPY 2024–26 / EURUSD 2025–26. EURUSD had never been tested before.
+What v1 (V1-T134) reads well and badly (test years, both pairs, M1–H1):
+  - Bars left: median |error| 2.3–2.8 (constant 3–5, survival alone 4–5), Spearman 0.44–0.52: as recorded.
+  - The breath kind it reports (the last confirmed pivot) is right only 72–75 % of bars: 25–28 % sit in a
+    breath that has already ended.
+  - Its p_end_next does not rank 'already ended' (AUC 0.50–0.53) and runs low (mean 0.10–0.11 vs 0.32–0.36).
+Fine-tuning:
+  1. Hysteresis rev 0.05 / 0.10 / 0.15 / 0.20: changes the breath definition, not the reading's quality
+     (kind read right ≈ 0.82–0.83 after correction at every rev; ended AUC 0.83 → 0.88 as rev grows,
+     because more bars are 'ended'); kept 0.10.
+  2. Per-timeframe vs one pooled fit: pooled equal or better on every cell → one coefficient set for
+     M1–H1 and both pairs (the breathing is the same in bars on every timeframe, V1-T131).
+  3. Model v2 (capp/physics/breath.py, default; model="v1" keeps V1-T134): inputs = the 14 readings +
+     log(1 + age) + log(survival median), NaN as 0; per kind:
+     a. p_ended = logistic P(the breath has already ended | now)          (V2_ENDED)
+     b. kind_now = −kind when p_ended > 0.5, else kind
+     c. bars left if still running: OLS log(bars / survival median) → ra, residual σ 0.79 / 0.86
+        (V2_ALIVE, V2_SIGMA); remaining = median of the mixture (mass p_ended at 0, rest lognormal(ra, σ)),
+        so 0 means 'most likely already over'; q25 / q75 the same way
+     d. p_end_next = logistic P(bars left <= 1) (V2_END1); p_more5 = (1 − p_ended) · P(lognormal >= 5)
+     New fields p_ended, kind_now, model (defaults keep old callers working). InflectionTurn pinned to
+     model="v1" (its coefficients were fit on v1 readings), so it is unchanged. ≈ 100 µs per call.
+Result (module called fresh on the test years, every 3rd sample; v2 vs v1):
+                 p_ended AUC  kind right     median |err|  Spearman   p_end_next mean (observed)
+    UJ M1        0.853        0.820 / 0.725  2.53 / 2.48   0.517      0.348 (0.358)
+    UJ M5        0.868        0.827 / 0.732  2.59 / 2.67   0.526      0.351 (0.348)
+    UJ M15       0.861        0.836 / 0.751  2.55 / 2.76   0.532      0.336 (0.322)
+    UJ M30       0.859        0.828 / 0.728  2.48 / 2.59   0.527      0.348 (0.350)
+    UJ H1        0.861        0.825 / 0.736  2.49 / 2.51   0.538      0.343 (0.344)
+    EU M1        0.850        0.811 / 0.714  2.56 / 2.53   0.515      0.355 (0.367)
+    EU M5        0.860        0.824 / 0.726  2.58 / 2.64   0.538      0.347 (0.347)
+    EU M15       0.867        0.838 / 0.747  2.59 / 2.78   0.556      0.337 (0.328)
+    EU M30       0.872        0.838 / 0.752  2.64 / 2.76   0.545      0.334 (0.318)
+    EU H1        0.877        0.843 / 0.731  2.30 / 2.29   0.595      0.339 (0.349)
+  v1 Spearman 0.44–0.52; mean |error| v2 3.4–4.3 vs v1 3.8–4.7 bars; breaths still running: median
+  |error| ≈ 2.9–3.1 vs v1 3.1–3.5 vs survival 3.6–4.0.
+  Calibration left: the q25–q75 band covers 58–63 % (nominal 50 %, a little wide); p_more5 0.40–0.42 vs
+  observed 0.43–0.49 (a little low).
+  What reads 'already ended' (single-reading AUC, test): inhale: SD lead (SD(CP) − SD(OP)) 0.84,
+  SD pullback 0.81, slope difference 0.77; exhale: pullback 0.74, SD lead 0.74, slope difference 0.71;
+  full 0.88 / 0.82. RSI / %K / ADX / DI add ≈ 0.005; age and survival ≈ 0.
+Review:
+  - The gain is in reading the present, not in forecasting: v2 says which breath the market is in now
+    (inhale or exhale) right ≈ 83 % of the time instead of ≈ 73 %, and gives a calibrated P(it has
+    already turned). The bars-left count improves a little (≈ ±2.5 bars on breaths of ≈ 10–13), still rough.
+  - Same accuracy on USDJPY and EURUSD and on M1–H1: a market-independent reading of the volatility
+    cycle. It still has no price direction (V1-T124 / T125 / T132).
+  - Use: as a state input (kind_now, p_ended) for sensors or ensembles; tradeability unchanged from V1-T134.
+Not wired.
+Follow-up 1 (user, 2026-12-23): "InflectionPoint is effectively BreathSwing that is offset by a little.
+  Either a little farther away or within BreathSwing. This offset may be computed by tick volume,
+  stochastic, rsi, atr, adx and guessed probabilistically." Scratch t273/prepv.py (tick volume: bar /
+  mean of the last 20 bars, bar / the same time slot over the last 5 days), infl.py, abl.py; same data
+  and walk-forward split; turns = zigzag pivots of the closes at 1 / 2 / 4 ATR (zz1 / zz2 / zz4).
+  1. Alignment (hindsight): turns sit at the end of an inhale (SD peak), not of an exhale.
+     zz4 turns within ±2 bars of an SD peak 33–40 % vs 19–22 % for random bars (≈ 1.8 ×), median
+     |offset| 4–5 vs 6–8 bars, signed median −1 (the turn ≈ 1 bar before the SD peak, inside the
+     breath: price turns, the 21-bar SD peaks after it); zz2 29–33 % vs 19–22 %; near SD troughs at
+     chance or below (16–23 % vs 18–23 %, those turns ≈ +2 bars after). From the breath side: a zz4 leg
+     holds 3.6–5 breaths, so only 14–22 % of SD peaks have a zz4 turn within ±2 (chance 7–12 %); zz1
+     turns are as frequent as breaths (0.56–0.71 breaths per turn), 57–71 % of SD peaks have one
+     (chance 47–58 %). Same on both pairs and every timeframe.
+  2. The offset at a breath end (boosted trees on tick volume, %K, RSI, ATR, ADX / DI, SD lead, the
+     breath kind; read at the SD extreme / at its confirmation, the live point):
+                         turn within ±4 bars       offset |error| (bars)     turn after the extreme
+                         rate      AUC             constant  model           AUC (ext / conf)
+       zz1               0.73–0.81 0.62–0.70       1.7–1.8   1.5–1.7         0.65–0.70 / 0.59–0.65
+       zz2               0.44–0.55 0.58–0.68       1.9–2.1   1.5–1.8         0.73–0.80 / 0.69–0.76
+       zz4               0.17–0.25 0.58–0.69       2.0–2.2   1.4–1.7         0.72–0.85 / 0.71–0.84
+     Once a turn is near a breath end the readings place it (≈ 30 % less error on zz4) and say well
+     whether it is before or after the SD extreme.
+  3. As a bar-level probability (AUC, test years, M1–H1):
+                                   zz4 next 5 bars   zz4 last 3 bars   zz2 next 5   zz2 last 3
+       BreathSwing v2 alone        0.50–0.59         0.61–0.69         0.52–0.57    0.59–0.64
+       tick vol + %K / RSI / ATR / ADX   0.59–0.66   0.72–0.78         0.55–0.62    0.61–0.70
+       breath + those              0.58–0.66         0.73–0.79         0.54–0.62    0.63–0.71
+       price structure (bars since the 20-bar extreme, pullback, leg, RSI side; InflectionTurn's kind)
+                                   0.62–0.66         0.86–0.88         0.55–0.58    0.77–0.81
+       all                         0.61–0.67         0.86–0.88         0.56–0.63    0.77–0.81
+     The breath adds ≈ 0 over the indicators; for the next turn the indicators alone match the price
+     structure (= InflectionTurn's 0.63–0.66, V1-T135) without reading price; together +0.01.
+  4. Which inputs (zz4 next 5, UJ M5 / M15, EU M15 / M30): tick volume alone 0.58–0.59 and the largest
+     unique part (without it −0.01 … −0.025), RSI alone 0.62–0.63 (without −0.01 … −0.03), ADX 0.57–0.60
+     and %K 0.55–0.57 redundant, ATR nothing (0.49–0.53).
+  Review: half right. A price turn ≈ the end of an inhale − 1 bar ± a few, and the offset and its side
+  can be guessed from tick volume and RSI; but most breath ends are not turns of any size that pays,
+  and as a live turn probability it reaches InflectionTurn's level, not beyond. A timing input with
+  no side; the turn's side does not pay after costs (V1-T135 / T136). Nothing built.
+Follow-up 2 (user, 2026-12-23): "Breath ends do not automatically mean turn points. Often times it is
+  consolidating before running up the same hill with renewed vigor. However at breath ends and near
+  inflection turn points one must revisit and reanalyze the market to take a biased coin toss once
+  again." Tested as checkpoints (scratch t274/ck.py, sum.py, summary.txt; kv4h.py = the TASK 159
+  KineticV4 harness, defaults). USDJPY / EURUSD M1–H1, test years UJ 2024–26 / EU 2025–26, learned
+  readings trained on UJ 2021–23 / EU 2024. Checkpoints (the bar whose close triggers the re-read, all
+  causal): breath_end = confirmed SD pivots (both kinds), sd_peak = confirmed SD peaks only, v2_ended =
+  first bar with BreathSwing v2 p_ended > 0.5, turn = first bar with InflectionTurn p_recent >= 0.2,
+  breath|turn; controls: random bars with the breath_end count (3–5 seeds), a fixed interval, every bar.
+  Test 1 (exit checkpoint) on the 8 h rule's and KineticV4's trades (exit_bench Bench: costs, swap,
+  matched random exit, 10 seeds). Re-reads at a checkpoint: leg = price 0.5 ATR against the trade over
+  12 bars; fast = the 8 h rule's fast slope against the trade; learned = boosted P(holding to the base
+  exit pays | tick volume, RSI, %K, ADX / DI, SD lead, breath v2, slopes, 12-bar move, p_recent,
+  unrealised, bars held) < 0.5 / 0.45; each at any P/L or only in profit.
+  - vs the base exit: no checkpoint type is better broadly (1–6 of 10 cells).
+  - vs the same re-read at random bars: sd_peak is the best checkpoint (leg: 7–9 of 10 cells, median
+    +162 … +286 USD over the test years; fast in profit 6–7 of 10, +67 … +215); breath_end and v2_ended
+    3–9 of 10 depending on the re-read; every bar the worst (2–7 of 10).
+  - Learned re-read: AUC 0.53–0.55 at every checkpoint type = random bars and every bar (0.54–0.55):
+    at a breath end the market is not easier to read for hold / exit.
+  Test 2 (re-toss the side at each checkpoint, hold to the next; runs of the same side are one trade).
+  Biases: leg (continue the last segment), fade, the 8 h slope's side, learned side (boosted, ±0.05
+  margin or always), coin.
+  - Everything loses: the coin at breath ends 0 of 10 cells positive, the biases 0–4 of 10 (median net
+    −300 … −4050 USD); segments are 12 bars between breath ends and 24–29 between turn checkpoints, too
+    short for the cost.
+  - The side is a little more readable at the checkpoints: learned side AUC breath_end 0.54–0.59 on
+    M1–M15 (≈ 0.49–0.54 on M30 / H1), turn 0.54–0.62, sd_peak / v2_ended 0.47–0.53, random / fixed
+    0.47–0.52. P(the next segment continues the last): breath_end 0.46–0.48 (a slight pullback after a
+    breath, the user's consolidation), turn 0.54–0.59 (after a turn just past the earlier move resumes,
+    the same hill), random 0.47–0.50. Fade at breath ends and leg at turns beat random checkpoints in
+    8–9 of 10 cells but stay negative.
+  Review: the picture holds as a description: breath ends and turn points are where the biased coin is
+  a little less fair (AUC +0.05 … +0.10 over random times), consolidation after a breath and resumption
+  after a turn. But a bias that weak re-tossed every 12–28 bars cannot carry the cost, and as an exit
+  re-check it does not beat the strategies' own exits. The one thin layer worth keeping: re-check at SD
+  peaks (leg against the trade, in profit), better than the same re-read at random bars, not yet better
+  than the base exit. Nothing built.
+
+TASK V1-T194:  [R+B 2026-12-23; scratch t275/ens.py sum.py summary.txt check_mod.py]  Exit ensemble: several weak exit layers combined
+
+Request (user, 2026-12-23): "Every tiny micro advantage is a push out of the random coin toss zone. On its
+  own may be weak .. but with several weak insights a strong ensemble for an EXIT may be designed ..."
+Setup: base trades = the 8 h rule (exit_bench base_rule8h) and KineticV4 defaults (TASK 159 harness,
+  t274/kv4h.py); USDJPY / EURUSD M1–H1; costs and swap as exit_bench; every layer and ensemble only exits
+  in profit (no loss close); judged against the base exit and a matched random exit (same number of early
+  exits, profit-gated, 10 seeds). Each layer's variant and each ensemble's weights / threshold are picked
+  on the train years (UJ 2021–23, EU 2024); results are the test years (UJ 2024–26, EU 2025–26).
+Layers (grid → pick on train by gain over random):
+  ds          double slope weakening / against (V1-T189), k 3 / 5 / 10
+  retention   ATR profit retention (V1-T190), arm 1 / 2 ATR, keep 0.5 / 0.7
+  heartbeat   slope heartbeat (V1-T149), p 0.2 / 0.35, k 3 / 5
+  coherence   bad correlation < 0.4 (V1-T151), k 1 / 3
+  rsi_fade    RSI peaked on the side then back (65 / 55, 70 / 50)
+  trend       hold_or_exit EXIT (V1-T191), k 1 / 3 / 5
+  sdpeak_leg  at a confirmed SD peak, 12-bar move against the trade > 0.25 / 0.5 / 1 ATR (V1-T193 fu 2)
+  inflection  InflectionTurn turn just past against the trade, p_recent >= 0.2 / 0.3, k 1 / 3 (V1-T135)
+Ensembles: strict vote (>= 1 / 2 / 3 of the layers passing on train: gain > 0, z >= 0.5); weighted vote
+  (weights = train gain, threshold picked on train); logistic on the layers' 0/1 outputs and 'fired in the
+  last 5 bars' (target: holding to the base exit pays, gross; exit below a train-picked quantile of P);
+  forward addition (layers in train-gain order, logistic and OR vote with the first m).
+Results (test years, 10 cells per base):
+  - Overlap: median Jaccard of firing rows 0.12–0.23 for most pairs; heartbeat ~ rsi_fade 0.41,
+    retention ~ rsi_fade 0.35: the layers mostly fire at different times.
+  - Single layers do not carry: the train-best layer beats random in 5 / 10 test cells (both bases).
+                                   8 h rule                   KineticV4
+                                   > random   > base          > random   > base
+      best single layer            5          6               5          4
+      OR vote (>= 1)               6          3               5          4
+      vote >= 2                    6          7               7          3
+      weighted vote                6          6               6          5
+      logistic on the layers       7          6               6          5
+  - 8 h rule: vote >= 2 beats its exit in 7 / 10 (UJ M15 +1472 vs +1297, M30 +1527 vs +1103, H1 +309 vs
+    +164, EU M1 −1378 vs −2064, M15 +987 vs +707, M30 +512 vs +438, H1 +248 vs −391); on UJ M1 / M5 it cuts
+    the trend profit (−599 vs +1733, −71 vs +1094).
+  - KineticV4: vote >= 2 / weighted far ahead of random on UJ M1–M30 (gain +389 … +1005, z 1.9–3.2;
+    single layers mostly z < 1) but the base exit still earns more on UJ M5 / M15 / H1; only the weighted
+    vote beats it on UJ M1 (+1087 vs +632) and M30 (+1193 vs +1167). EURUSD bases stay negative on M1 / M5.
+  - Forward addition, median test gain over random: 8 h rule logistic 0 → +78 (3 layers) → +228 (5) →
+    +268 (8): each weak layer adds a little when they are weighed together; the OR vote stays flat
+    (+54 … +139) because the first layer to fire cuts the trade. KineticV4 logistic −24 → +107, noisy.
+  - Logistic AUC for 'holding pays' 0.45–0.55 per bar: the gain comes from where the exits land, not from
+    a per-bar forecast.
+Review:
+  - The user's view holds in part: weak layers combined push further from the coin than any one of them
+    (z 2–3 on several cells against z < 1), provided they are weighed together (vote >= 2, weights,
+    logistic), not OR-ed.
+  - Better than a random early exit is not the same as better than holding: the ensemble improves the
+    8 h rule's flat exit (gives back more) on M15–H1 and EURUSD, but KineticV4's exit holds better and
+    mostly wins. Fast frames (UJ M1 / M5) lose with any earlier exit on the 8 h rule (V1-T162 point 1).
+  - Candidate: the 8 h rule + a vote >= 2 (or the logistic) on M15–H1. Fitted weights belong to one base
+    strategy's trades.
+  - Not wired.
+Built (user, 2026-12-23: "group these models under an ml layer under physics"): a new ml layer
+  capp/physics/ml/ (L2; trained / fitted models stacked on the bars and on other metrics):
+  - capp/physics/ml/boosted.py: BoostedMetric (V1-T164), moved from capp/physics/boosted.py (that path is now
+    a shim re-exporting it; tools/boosted_eval.py and tools/exit_bench.py import the new path).
+  - capp/physics/ml/exit_ensemble.py: ExitEnsemble(method vote | weighted | logit, members, k, weights,
+    theta, variants, base_hours, coef); bar_readings(o, h, l, c, tf_minutes, base_hours=8, slow=True, idx)
+    → BarReadings (ATR, double-slope state, heartbeat P, coherence, RSI, trend state / strength / health,
+    SD-peak confirmations, InflectionTurn p_recent / turn side); trade_rows(trades) → TradeRows;
+    layer_fires(br, rows, o, c, cost, variants) → profit-gated 0/1 per layer + unrealised / peak / gate;
+    ExitEnsemble.score / exits / fit_logit (P(holding pays), theta from a quantile) / reading(...) (live:
+    the newest bar of one open trade). LAYERS, DEFAULT_VARIANTS (most frequent train picks on the 8 h
+    rule: ds k3, retention arm 1 keep 0.7, heartbeat p 0.2 k5, coherence 0.4 k1, rsi_fade 65 / 55,
+    trend k3, sdpeak_leg 0.25 ATR, inflection p 0.3 k1), default vote k 2 over the eight.
+  - Metrics with frozen fitted coefficients (breath, inflection, trend_health persistence) stay in
+    capp/physics.
+  Verified (scratch t275/check_mod.py, EU H1 and UJ M30, 8 h rule): every layer's firing rows identical to
+  the exit_bench sensors used in V1-T194; the vote >= 2 of the train-passing members reproduces the
+  recorded test results exactly (EU H1 +247.6 / gain −67.7, UJ M30 +1527.4 / +354.7); the live reading on a
+  mid-trade bar equals the offline row. Picking variants / members / weights against a matched random
+  exit stays in the tools (exit_bench Bench, L6).
+
 ================================================================================
 10. TASK STATUS BOARD (update as work lands)
 ================================================================================
@@ -10987,6 +11200,8 @@ TASK V1-T192:  [R 2026-12-23; scratch t272/tune.py] KineticV4 entry tuned toward
   V1-T190  B+R     DONE        exit bench tools/exit_bench.py (sensors vs a matched causal random exit, walk-forward, votes): on the 8 h rule most layers beat random on USDJPY, only the double slope beats the base exit broadly; strict votes add on UJ / EU M15; guard: profit side already taken, loss side loses; not wired
   V1-T191  B+R     DONE        trend strength / health / persistence capp/physics/trend_health.py (TASK 158): strength [0,1] and health [−1,1] separate; persistence P(trend state alive in 2 h) AUC 0.77–0.93, health adds beyond speed + age; price after it a coin (circular); as an exit ≈ random; not wired; fu1: renamed persistence, hold_or_exit (exit when strength < 0.3 and health < 0 for 3 bars or the trend turns): beats the 8 h rule's exit on USDJPY M1–H1 (walk-forward +129 … +448 on 4 / 5), EURUSD mixed; per bar no reading separates holding from exiting (AUC 0.43–0.51)
   V1-T192  R       DONE        KineticV4 entry tuned towards zz4 (TASK 159, values only): base gate 0–0.5 + trade_q 0.6–0.7 move entries from ≈ 2/3 to ≈ 1/2 of a leg, legs entered up to 0.84–0.90, zz4 share ≈ 2 ×; floor ≈ 0.5 (base on side); pays only on M30 / H1; KineticV4 unchanged
+  V1-T193  B+A     DONE        BreathSwing fine-tuned (model v2, default; v1 kept for InflectionTurn): p_ended AUC 0.85–0.88, kind read right 82–84 % (v1 72–75 %), p_end_next calibrated (0.33–0.35 vs observed 0.32–0.37; v1 0.10), error 2.3–2.6 bars, rho 0.52–0.60; one fit for M1–H1, USDJPY and EURUSD; not wired; follow-up 1: price turns sit ≈ 1 bar before SD peaks (zz4 within ±2 bars 33–40 % vs 19–22 % chance), not troughs; offset / side guessed from tick volume + RSI (AUC 0.72–0.85), turn probability = InflectionTurn level (next 5 AUC 0.59–0.66), breath adds ≈ 0; follow-up 2 (breath ends / turns as checkpoints to re-toss a biased coin): side a little more readable there (AUC 0.54–0.62 vs 0.47–0.52 random; pullback after a breath, resumption after a turn), but re-tossing loses after costs (0–4 of 10 cells positive) and an exit re-check does not beat the base exit (1–6 of 10); SD peaks beat random re-check bars (7–9 of 10)
+  V1-T194  R+B     DONE        exit ensemble of 8 weak profit-gated layers (ds, retention, heartbeat, coherence, rsi_fade, trend, SD-peak leg, inflection), picked / fitted on train: weighed together it beats a matched random exit more often and further than single layers (z 2–3 vs < 1); 8 h rule + vote >= 2 beats its exit in 7 / 10 cells (M15–H1, EURUSD), KineticV4's exit mostly wins (3–5 / 10); OR vote flat; built as capp/physics/ml/exit_ensemble.py (new ml layer, with boosted.py moved there), not wired
   V1-T135  B+A     DONE        InflectionTurn metric capp/physics/inflection.py (TASK 118): P(turn next 5) AUC 0.63–0.66, breath inputs add nothing, no direction edge; not wired
   V1-T134  B+A     DONE        BreathSwing metric capp/physics/breath.py (TASK 117): bars left ±2.2–2.7 (constant 4.0), mostly spotting ended breaths; not wired
   V1-T133  B+R     DONE        TurnZoneSig (self-tuning P(turn next 5 bars), capp/signals/turn_zone.py) + replay as entry gate / close on touch: no consistent gain, not wired

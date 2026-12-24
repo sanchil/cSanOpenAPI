@@ -89,7 +89,7 @@ def inflection_turn(close: Sequence[float], sd_close: Sequence[float], sd_open: 
     m = min(len(close), len(sd_close), len(sd_open), len(atr), len(stoch_k), len(rsi), len(adx), len(di_plus), len(di_minus))
     if m < ext_len + 5:
         return _EMPTY
-    br = breath_swing(sd_close[:m], sd_open[:m], atr[:m], stoch_k[:m], rsi[:m], adx[:m], di_plus[:m], di_minus[:m], n=n)
+    br = breath_swing(sd_close[:m], sd_open[:m], atr[:m], stoch_k[:m], rsi[:m], adx[:m], di_plus[:m], di_minus[:m], n=n, model="v1")  # v1: its coefficients were fit on v1 readings
     c = np.asarray(close[m - ext_len:m], float)
     a = float(atr[m - 1]); r = float(rsi[m - 1]); k = float(stoch_k[m - 1])
     if not (a > 0) or not np.isfinite(c).all():

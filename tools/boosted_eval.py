@@ -1,6 +1,6 @@
 """Walk-forward evaluation of the boosted metric (TASK 136 / design_v1 V1-T164).
 
-For each test year: fit capp.physics.boosted.BoostedMetric on all earlier bars (from --train-start),
+For each test year: fit capp.physics.ml.boosted.BoostedMetric on all earlier bars (from --train-start),
 predict the test year, and report
   skill      1 − log-loss / log-loss of the training class rates (> 0 = better than base rates)
   auc_up     AUC of p_up for "up" vs rest;  auc_dn  the same for p_down / "down"
@@ -27,7 +27,7 @@ import numpy as np
 import pandas as pd
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from capp.physics.boosted import (BoostedMetric, DEFAULT_CATEGORIES, compute_features,  # noqa: E402
+from capp.physics.ml.boosted import (BoostedMetric, DEFAULT_CATEGORIES, compute_features,  # noqa: E402
                                   make_labels, resample_ohlcv)
 
 PAIRS = {"4": ("USDJPY", 0.01, 1.41), "1": ("EURUSD", 0.0001, 1.00)}   # pip, round-turn cost in pips (10 k)
