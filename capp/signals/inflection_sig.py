@@ -55,7 +55,7 @@ class InflectionTurnSig:
                position_side: SIG = SIG.NOSIG, entry_price: float = float("nan"),
                entry_atr: float = float("nan")) -> InflectionSigReading:
         """Feed the closed-bar series (pips, oldest → newest); returns the action for the next bar."""
-        r = inflection_turn(close, sd_close, sd_open, atr, stoch_k, rsi, adx, di_plus, di_minus, n=self.n)
+        r = inflection_turn(close, sd_close, sd_open, atr, stoch_k, rsi, adx, di_plus, di_minus, n=self.n, model="v1")  # V1-T136 thresholds were set on v1
         p = r.p_recent if self.use == "recent" else r.p_next5
         ok = r.leg_dir != 0 and p == p
         fire = ok and p >= self.p_min                # entry bar

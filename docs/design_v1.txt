@@ -873,6 +873,7 @@ Out of scope (unless a task explicitly reopens them):
   V1-T192 DONE       KineticV4 entry tuning towards zigzag / oracle entries (TASK 159, 2026-12-23)
   V1-T193 DONE       BreathSwing fine-tuned and tested on USDJPY / EURUSD M1–H1: model v2 (p_ended, kind_now, calibrated p_end_next) (2026-12-23)
   V1-T194 DONE       exit ensemble: weak exit layers combined (vote / weighted / logistic) on the 8 h rule and KineticV4, USDJPY / EURUSD M1–H1 (2026-12-23)
+  V1-T195 DONE       InflectionTurn fine-tuned (model v2: causal zz4 leg state, p_turned, leg_now), USDJPY / EURUSD M1–H1 (2026-12-23)
   V1-T77..T83 PLANNED  architecture refactor roadmap (TASK 68): BarContext + metrics consolidation, incremental indicators, shared engine + Broker, StateStore keyed by position_id, Signal contract + SignalSet, profiles as data, legacy quarantine; review docs/task68_architecture_review.md (2026-12-08)
   V1-T76 PLANNED     sensor parameters per timeframe (TASK 65 / 66): tunable list + armed-flip experiments E1–E4 (docs/algo.txt §14.10–14.11); notes only, no code (2026-12-07)
   V1-T75 BUILT       logit pass in the touch window (TASK 63 + w follow-up): LogitSensor OR-ed with touch, w = min(1, 30 / TF minutes) (logit_w_for_tf); opt-in profile s10_touch_logit (2026-12-07)
@@ -11140,6 +11141,58 @@ Built (user, 2026-12-23: "group these models under an ml layer under physics"): 
   mid-trade bar equals the offline row. Picking variants / members / weights against a matched random
   exit stays in the tools (exit_bench Bench, L6).
 
+TASK V1-T195:  [R+B 2026-12-23; scratch t276/ev.py fit.py fit2.py final.py win.py check.py check2.py]  InflectionTurn fine-tuned
+  and tested on USDJPY / EURUSD M1–H1 (model v2)
+  Request (user, 2026-12-23): "Fine tune InflectionTurn next and test its accuracy" (after BreathSwing, V1-T193).
+  Data: USDJPY M1 2020-12 … 2026-12 and EURUSD M1 2023-12 … 2026-12 resampled to M5 / M15 / M30 / H1
+  (csys defaults); train UJ 2021–23 + EU 2024, test UJ 2024–26 / EU 2025–26; 17 k–223 k sampled bars per
+  cell, the module called on a 300-bar window. Truth: the hindsight zz4 pivots (zigzag_trades, k 4).
+  Readings judged: p_next5 (a pivot in t+1 … t+5), p_recent (a pivot in t−2 … t), the leg (side of the
+  zz4 leg that holds the bar) and bars_to_turn; base rates 8–12 % / 5–7 %, a turn every ≈ 45–60 bars.
+  Diagnosis of v1: its leg comes from the later extreme of the last 20 closes, right 65–67 % of bars;
+  its inputs mostly read that 20-bar window and BreathSwing (≈ 0, V1-T193 follow-up 1).
+  Model v2: the same rule as the truth, run causally: a zz4 zigzag over the closes passed in gives the
+  confirmed leg, its running extreme and the last pivot. On 34–37 % of bars that extreme is already
+  the turn but not yet confirmed (the pullback is still under 4 ATR), so v2 adds p_turned = P(the leg's
+  extreme is already the turn) and leg_now (the leg flipped when p_turned > 0.5), like BreathSwing's
+  p_ended / kind_now. Inputs (14): bars since the extreme (log, at_ext), pullback from it in ATR and its
+  square, leg size and length, ATR now / at the extreme, RSI / %K / DI spread and its 5-bar change signed
+  to the leg, ADX level and slope, ATR / its median. Logistic for the p_*, least squares on log bars
+  with train residual quantiles for the band; one pooled set, cells weighted equally.
+  Test results (module called fresh on 6000 test bars per cell; v1 → v2):
+                        UJ M1   M5     M15    M30    H1     EU M1  M5     M15    M30    H1
+    p_next5 AUC         .62→.66 .63→.72 .64→.68 .61→.68 .63→.64 .62→.68 .62→.72 .64→.72 .63→.72 .64→.69
+    p_recent AUC        .83→.87 .84→.89 .84→.90 .84→.89 .83→.88 .83→.87 .85→.90 .84→.91 .84→.90 .84→.90
+    p_turned AUC (new)  .76     .76    .77    .77    .76    .75    .77    .76    .73    .73
+    leg right           .66→.73 .65→.72 .66→.73 .67→.72 .68→.72 .65→.72 .65→.72 .66→.71 .65→.69 .67→.71
+    bars rho            .14→.18 .16→.29 .12→.20 .11→.16 .14→.17 .12→.20 .13→.31 .12→.27 .10→.21 .08→.15
+  - Calibration: mean p_next5 0.08–0.10 vs observed 0.08–0.11 (M1 low: 0.10 vs 0.11; M15–H1 slightly
+    high); top decile predicted 0.20–0.22 vs realised 0.14–0.21 (over on M30 / H1); p_recent top decile
+    0.26–0.31 vs 0.24–0.31; p_turned top decile 0.76 vs 0.72–0.80. A timeframe term fixes the M1 mean
+    but over-predicts its top decile, so it was left out.
+  - bars_to_turn: the rank improves (rho 0.15–0.31 vs 0.08–0.16) but the count does not: median error
+    19–24 bars for v1 and v2, 17–26 for a constant (the constant is best on M1); the q25–q75 band covers
+    49–52 % (nominal 50 %). A rough "soon / later", not a count.
+  - Ablation (logistic AUC on the test years): the zigzag state alone gives most of it (p_next5
+    0.65–0.71, p_recent 0.88–0.91, p_turned 0.73–0.78); the oscillators add ≈ 0.01, tick volume
+    (rv20 / time-of-day RVOL) ≈ 0.01 on EURUSD and nothing consistent on USDJPY, BreathSwing v2 nothing, the v1
+    20-bar window nothing; boosted trees on all inputs equal the logistic (p_recent +0.02), so the
+    frozen logistic stays. Volume and breath are not inputs of v2 (signature unchanged).
+  - Window: the causal zz4 on a 300-bar window equals the full-history state on 99.6–100 % of bars
+    (M1 200 bars 99.3 %); the module reads the last zz_len = 500 closes passed in; module vs offline
+    differ on 0.1–0.7 % of bars, all from that window. v1 reproduces exactly; v2 ≈ 65 µs per call
+    (v1 ≈ 105 µs, it also ran BreathSwing).
+  Built: capp/physics/inflection.py inflection_turn(..., model="v2", zz_len=500) default; model="v1" (or
+  coef) keeps V1-T135 / T138; new reading fields p_turned, leg_now, bars_q25, bars_q75, model (v1 fills
+  leg_now = leg_dir); zz_state(close, atr, k=4) helper; V2_FEATURES, V2_COEF, V2_BARS_Q. Pinned to v1
+  where results were recorded on it: InflectionTurnSig (V1-T136), the exit ensemble's inflection layer
+  (V1-T194) and tools/exit_bench.py (V1-T190 / T194). docs/algo.txt §16.6 gained the v2 paragraph.
+  Review: v2 is a better present-state reading of where the bar sits in a zz4 leg; most of the lift is
+  the zigzag's own first-passage logic (how far the pullback has gone towards 4 ATR, and how fresh the
+  extreme is), not the oscillators. It reads timing and the leg, not where price goes next after the
+  turn (V1-T135 / T137: trading turn_side after a turn loses the cost). Not wired; a candidate input
+  for the exit ensemble (p_turned against the trade's side) or for KineticV4's re-check points.
+
 ================================================================================
 10. TASK STATUS BOARD (update as work lands)
 ================================================================================
@@ -11202,6 +11255,7 @@ Built (user, 2026-12-23: "group these models under an ml layer under physics"): 
   V1-T192  R       DONE        KineticV4 entry tuned towards zz4 (TASK 159, values only): base gate 0–0.5 + trade_q 0.6–0.7 move entries from ≈ 2/3 to ≈ 1/2 of a leg, legs entered up to 0.84–0.90, zz4 share ≈ 2 ×; floor ≈ 0.5 (base on side); pays only on M30 / H1; KineticV4 unchanged
   V1-T193  B+A     DONE        BreathSwing fine-tuned (model v2, default; v1 kept for InflectionTurn): p_ended AUC 0.85–0.88, kind read right 82–84 % (v1 72–75 %), p_end_next calibrated (0.33–0.35 vs observed 0.32–0.37; v1 0.10), error 2.3–2.6 bars, rho 0.52–0.60; one fit for M1–H1, USDJPY and EURUSD; not wired; follow-up 1: price turns sit ≈ 1 bar before SD peaks (zz4 within ±2 bars 33–40 % vs 19–22 % chance), not troughs; offset / side guessed from tick volume + RSI (AUC 0.72–0.85), turn probability = InflectionTurn level (next 5 AUC 0.59–0.66), breath adds ≈ 0; follow-up 2 (breath ends / turns as checkpoints to re-toss a biased coin): side a little more readable there (AUC 0.54–0.62 vs 0.47–0.52 random; pullback after a breath, resumption after a turn), but re-tossing loses after costs (0–4 of 10 cells positive) and an exit re-check does not beat the base exit (1–6 of 10); SD peaks beat random re-check bars (7–9 of 10)
   V1-T194  R+B     DONE        exit ensemble of 8 weak profit-gated layers (ds, retention, heartbeat, coherence, rsi_fade, trend, SD-peak leg, inflection), picked / fitted on train: weighed together it beats a matched random exit more often and further than single layers (z 2–3 vs < 1); 8 h rule + vote >= 2 beats its exit in 7 / 10 cells (M15–H1, EURUSD), KineticV4's exit mostly wins (3–5 / 10); OR vote flat; built as capp/physics/ml/exit_ensemble.py (new ml layer, with boosted.py moved there), not wired
+  V1-T195  R+B     DONE        InflectionTurn v2 (default; model="v1" kept, pinned in InflectionTurnSig / exit ensemble / exit_bench): causal zz4 leg state + p_turned / leg_now; test UJ 2024–26 / EU 2025–26 M1–H1: p_next5 AUC .64–.72 (v1 .61–.64), p_recent .87–.91 (.83–.85), p_turned .73–.77, leg right 69–73 % (65–68 %), bars rank rho .15–.31 (.08–.16) but count ≈ constant; not wired
   V1-T135  B+A     DONE        InflectionTurn metric capp/physics/inflection.py (TASK 118): P(turn next 5) AUC 0.63–0.66, breath inputs add nothing, no direction edge; not wired
   V1-T134  B+A     DONE        BreathSwing metric capp/physics/breath.py (TASK 117): bars left ±2.2–2.7 (constant 4.0), mostly spotting ended breaths; not wired
   V1-T133  B+R     DONE        TurnZoneSig (self-tuning P(turn next 5 bars), capp/signals/turn_zone.py) + replay as entry gate / close on touch: no consistent gain, not wired

@@ -1299,6 +1299,15 @@ closed bars only. Distances are in pips; lengths are in bars (the same on every 
     The breath inputs carry ≈ 0 (the model without them scores the same).
   Quality: p_next5 AUC 0.63–0.66 (top 10 %: 2 × base); p_recent AUC 0.83–0.85 (top 10 %: 3–4 ×);
   bars to turn ±20–25 (constant ±24–28); trading turn_side after p_recent loses the cost.
+  Model v2 (V1-T195, the default since 2026-12-23; model="v1" keeps the above): the leg comes from a
+  causal zz4 zigzag over the closes passed in (zigzag_trades' rule, k 4, ATR at the extreme): the
+  confirmed leg up, its running extreme e and the last pivot p. Inputs: log(1 + bars since e), at_ext,
+  pull = leg × (close_e − close) / ATR_e and pull² / 4, log(|close_e − close_p| / ATR_e), log(1 + e − p),
+  log(ATR / ATR_e), rsi_side, k_side, di_side, its 5-bar change, log(ADX / 25), ADX 5-bar slope / 10,
+  log(ATR / median). Logistic: p_next5, p_recent, p_turned = P(e is already the turn); least squares:
+  log bars, median = exp(fit + 0.133), band q25 / q75 = exp(fit − 0.685 / + 0.807). leg_now = −leg when
+  p_turned > 0.5. Pooled M1–H1, USDJPY 2021–23 + EURUSD 2024. Test: p_next5 AUC 0.64–0.72, p_recent
+  0.87–0.91, p_turned 0.73–0.77, leg right 69–73 % (v1 65–68 %); bars count ≈ a constant (±20).
 
 16.7 Summary
     model                     predicts                       best result                      in code

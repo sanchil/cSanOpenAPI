@@ -319,7 +319,7 @@ def turn_readings(b, mk, lookback=300):
         if t < lookback:
             continue
         sl = slice(t - lookback + 1, t + 1)
-        r = inflection_turn(*[x[sl] for x in cols])
+        r = inflection_turn(*[x[sl] for x in cols], model="v1")  # V1-T190 / T194 results are on v1
         br = r.breath
         out[i] = (r.p_recent, r.turn_side, br.kind if br else 0, br.age if br else np.nan, br.total if br else np.nan)
     mk._cache["turn"] = (b, out)

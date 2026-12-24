@@ -154,7 +154,7 @@ def bar_readings(o: Sequence[float], h: Sequence[float], l: Sequence[float], c: 
             if t < lookback:
                 continue
             sl = slice(t - lookback + 1, t + 1)
-            it = inflection_turn(*[x[sl] for x in cols])
+            it = inflection_turn(*[x[sl] for x in cols], model="v1")  # V1-T194 layer was tuned on v1
             prec[t], tside[t] = it.p_recent, it.turn_side
     return BarReadings(atr, st, s_, pup, np.asarray(coh, float), r, tr.state.direction, tr.strength.strength,
                        tr.health.health, peak, prec, tside)
