@@ -875,6 +875,7 @@ Out of scope (unless a task explicitly reopens them):
   V1-T194 DONE       exit ensemble: weak exit layers combined (vote / weighted / logistic) on the 8 h rule and KineticV4, USDJPY / EURUSD M1–H1 (2026-12-23)
   V1-T195 DONE       InflectionTurn fine-tuned (model v2: causal zz4 leg state, p_turned, leg_now), USDJPY / EURUSD M1–H1 (2026-12-23)
   V1-T196 DONE       correlation metric fine-tuned (recency-weighted direction-block trend coherence) and tested, USDJPY / EURUSD M1–H1 (2026-12-23)
+  V1-T197 DONE       TASK 160 candle transformer (candles as tokens, small encoder, heads) vs boosted trees on hand features, USDJPY / EURUSD M1–H1 (2026-12-24)
   V1-T77..T83 PLANNED  architecture refactor roadmap (TASK 68): BarContext + metrics consolidation, incremental indicators, shared engine + Broker, StateStore keyed by position_id, Signal contract + SignalSet, profiles as data, legacy quarantine; review docs/task68_architecture_review.md (2026-12-08)
   V1-T76 PLANNED     sensor parameters per timeframe (TASK 65 / 66): tunable list + armed-flip experiments E1–E4 (docs/algo.txt §14.10–14.11); notes only, no code (2026-12-07)
   V1-T75 BUILT       logit pass in the touch window (TASK 63 + w follow-up): LogitSensor OR-ed with touch, w = min(1, 30 / TF minutes) (logit_w_for_tf); opt-in profile s10_touch_logit (2026-12-07)
@@ -11313,6 +11314,69 @@ TASK V1-T196:  [R+B 2026-12-23; scratch t277/corr.py ev.py exitl.py sum.py]  Cor
   more weak, differently timed vote in the exit ensemble (a candidate swap: trend coherence for the
   default coherence layer, to be judged in the ensemble). Not wired.
 
+TASK V1-T197:  [B+R 2026-12-24; TASK 160; capp/physics/ml/candle_transformer.py; scratch t280/prep.py train.py ev.py exitf.py]
+  Candle transformer: candles as tokens for a small transformer encoder, judged as a present-state reading and as a filter
+  Request (TASK 160, user): view candle sequences as tokens for a small transformer encoder / decoder that predicts the
+  next token; read a predicted token as the probability that the current state holds, changes or turns; mainly for EXITs.
+  Start with the signal filter (meta-labeling) and compare against gradient boosting on hand-made features; guard against
+  leakage, test on later periods against "no change", include costs.
+  Review of the concept (flaws, each handled):
+    1. Leakage: every token scale ends before the candle (ATR at t − 1, trailing medians shifted), the class edges come
+       from the train years, labels use later bars only, the window holds closed candles only. Check: tokens built from
+       data cut at bar t equal the full-history tokens on 50 / 50 random bars.
+    2. Noise: candles carry far less signal than words; a rich representation is not a predictable price. Judged on
+       targets with a known ceiling (InflectionTurn v2, V1-T195) and on the side of the next candle separately from its size.
+    3. Evaluation: train UJ 2021–23 H1 + EU 2024 Q1–Q3, validation UJ 2023 H2 / EU 2024 Q4 (later than train), test UJ
+       2024–26 / EU 2025–26; baselines "no change" (class prior; the previous candle's class → next, a transition matrix),
+       InflectionTurn v2 and boosted trees on hand features (returns 1–50 bars, candle shape, RSI, %K, ADX, DI, SMMA slopes,
+       causal zz4 state, InflectionTurn v2 readings, hour); the filters through the exit bench with costs and swap.
+    4. Encoder vs decoder: the encoder looks both ways only inside the closed window, so it sees what a decoder-only
+       causal model sees at its last position; Kronos (pretrained tokenizer + decoder) was not used: the question here is
+       narrower and the data is ours.
+  Built: capp/physics/ml/candle_transformer.py (L2 ml layer, not wired; torch imported lazily, not in the deploy pins):
+    candle_tokens(o, h, l, c, volume, time)  8 causal features per candle: open / high / low / close − previous close in
+                     ATR(21) at t − 1, log(volume / trailing median 100), log(ATR / trailing median 500), hour sin / cos
+    CandleTransformer  linear embedding + learned position + timeframe embedding + CLS, 3 pre-norm encoder layers
+                     (d 64, 4 heads, ff 128, dropout 0.1; ≈ 106 k parameters), CLS output = context vector (64); heads
+                     next (next close change / ATR in 5 train-quantile classes per timeframe), turn5 (zz4 pivot within the
+                     next 5 bars), recent (zz4 pivot within the last 3 bars); fit (joint loss, AdamW, one-cycle, best epoch
+                     on validation), predict (context, p_next, p_turn5, p_recent); windows(X, idx, w)
+    One pooled model for USDJPY / EURUSD M1–H1 (783 k training windows of 64 candles, 6 epochs, ≈ 15 min on the ROCm GPU).
+  Results (test years; ranges over the 10 cells):
+    Next candle (log loss; prior ln 5 = 1.609):
+      persistence 1.600–1.608; boosted trees (hand) 1.556–1.600; transformer 1.544–1.599: ties boosted on USDJPY (worse by
+      0.001–0.006), better on EURUSD (M15 / M30 / H1 1.566 / 1.544 / 1.557 vs 1.578 / 1.556 / 1.583); at best 4 % below
+      the prior. It is size, not side: direction AUC (next up vs down) transformer 0.510–0.531, boosted 0.497–0.530,
+      persistence 0.497–0.521; size AUC (an extreme class) 0.566–0.694 for both, the volatility reading of V1-T164.
+    State heads (AUC):
+                       InflectionTurn v2   boosted (hand)   transformer   stack (boosted + transformer, fitted on validation)
+      turn5            0.649–0.715         0.609–0.714      0.593–0.657   0.617–0.712 (= boosted)
+      recent           0.878–0.905         0.896–0.918      0.720–0.789   = boosted
+      The transformer does not find the zigzag state the hand features hand it (how far the pullback has gone towards
+      4 ATR, how fresh the extreme is), and adds nothing on top of it.
+    Longer window: 192 candles (557 k windows, 6 epochs, ≈ 38 min): worse everywhere (validation loss 2.117 vs 2.088;
+      turn5 0.56–0.62, recent 0.60–0.70); the 64-candle model is the reference.
+    Exit filter (on in-trade bars of the 8 h rule and KineticV4 trades: P(holding to the base exit beats exiting at the
+      next open), boosted trees on trade inputs (profit so far, give-back from the peak, age, side) plus hand features,
+      or transformer readings (context, next-candle side signed to the trade, size, turn5, recent), or both; then a
+      profit-gated exit layer when P < the train 0.1 / 0.2 / 0.3 quantile, k 1 / 3, picked on train, vs a matched random
+      exit, 10 seeds):
+                       per-bar AUC          8 h rule: beats random / z >= 1 / median gain   KineticV4: the same
+      trade inputs     0.486–0.549          5/10  2   −98                                  5/10  0   −136
+      + hand           0.497–0.568          6/10  4  +247                                  6/10  2    +54
+      + transformer    0.498–0.563          5/10  2   −92                                  5/10  2    −10
+      + both           0.494–0.568          6/10  3  +180                                  6/10  2    +61
+    Entry filter (take / skip; P(trade net > 0) at the signal bar, boosted, skip below the train median; test net per
+      trade taken vs all): 8 h rule hand better in 8 / 10 cells (+0.6 … +2.8 USD per trade), transformer 3 / 10, both 5 / 10;
+      KineticV4 hand 4 / 10, transformer 5 / 10, both 7 / 10; AUC 0.52–0.54 (a few hundred trades per year, small samples).
+  Review: by the task's own test the extra layer does not add intelligence yet: on every state target and both filters
+  the transformer ties or trails boosted trees on hand features, and stacked on them adds nothing. Its one edge is the
+  next-candle size on EURUSD M15–H1 (log loss below boosted), a volatility reading, not a side. The side of the next
+  candle is a coin for every model (AUC ≤ 0.53). A side result: the boosted hold / exit filter on hand features is a thin
+  exit layer on the 8 h rule (beats random 6 / 10, z >= 1 in 4, median +247 USD), unlike the single readings of V1-T191
+  follow-up 1 (AUC 0.43–0.51), and the hand entry filter lifts the 8 h rule's trades in 8 / 10 cells: both leads, in
+  sample of one split. Not wired; trained weights stay in the scratch folder (not in the repo).
+
 ================================================================================
 10. TASK STATUS BOARD (update as work lands)
 ================================================================================
@@ -11377,6 +11441,7 @@ TASK V1-T196:  [R+B 2026-12-23; scratch t277/corr.py ev.py exitl.py sum.py]  Cor
   V1-T194  R+B     DONE        exit ensemble of 8 weak profit-gated layers (ds, retention, heartbeat, coherence, rsi_fade, trend, SD-peak leg, inflection), picked / fitted on train: weighed together it beats a matched random exit more often and further than single layers (z 2–3 vs < 1); 8 h rule + vote >= 2 beats its exit in 7 / 10 cells (M15–H1, EURUSD), KineticV4's exit mostly wins (3–5 / 10); OR vote flat; built as capp/physics/ml/exit_ensemble.py (new ml layer, with boosted.py moved there), not wired
   V1-T195  R+B     DONE        InflectionTurn v2 (default; model="v1" kept, pinned in InflectionTurnSig / exit ensemble / exit_bench): causal zz4 leg state + p_turned / leg_now; test UJ 2024–26 / EU 2025–26 M1–H1: p_next5 AUC .64–.72 (v1 .61–.64), p_recent .87–.91 (.83–.85), p_turned .73–.77, leg right 69–73 % (65–68 %), bars rank rho .15–.31 (.08–.16) but count ≈ constant; not wired; follow-up 1: p_turned against the trade as a profit-gated exit layer loses to a matched random exit (beats it 3 / 10 on the 8 h rule, 2 / 10 on KineticV4, z >= 1 in 0), a deep-pullback flag (Jaccard 0.79 with pullback depth); the confirmed zz4 leg against the trade is a thin vote (5–6 / 10); its value as an input to other metrics untested there; follow-up 2: as an input to trend persistence (V1-T191, ends within 2 h) p_turned adds +0.004 … +0.006 AUC on M30 / H1 of both pairs (every test year, Brier −2 … −4 %), ≈ 0 on M1 / M5 (zz4 legs far shorter than the 8 h trend), and age + speed + p_turned ≈ the full strength / health model on M15–H1; nothing built
   V1-T196  R+B     DONE        correlation metric tuned (192 variants vs a hindsight present-state truth, ER t±10 / t±25): best = direction block, levels, N 50, recency weighted (trend_coherence_series, weighting="ew"): rho 0.14–0.19 vs default 0.05–0.09, = past ER20, adds +0.00 to past ER / ADX (+0.01–0.03 at t±25); as an exit layer a thin coin like the default and past ER (beats random 4–7 / 10); defaults unchanged; not wired
+  V1-T197  B+R     DONE        TASK 160 candle transformer (capp/physics/ml/candle_transformer.py: causal candle tokens, 3-layer encoder d 64, heads next candle / zz4 turn next 5 / last 3, one pooled model M1–H1): next candle = size not side (direction AUC ≤ 0.53), log loss ties boosted on UJ, beats it on EU M15–H1; turn heads below InflectionTurn v2 / boosted (turn5 0.59–0.66, recent 0.72–0.79 vs 0.90–0.92), stacking adds 0; 192-candle window worse; as exit / entry filter ties or trails boosted on hand features (hand exit filter on the 8 h rule beats random 6 / 10, z >= 1 4, +247; hand entry filter 8 / 10); not wired
   V1-T135  B+A     DONE        InflectionTurn metric capp/physics/inflection.py (TASK 118): P(turn next 5) AUC 0.63–0.66, breath inputs add nothing, no direction edge; not wired
   V1-T134  B+A     DONE        BreathSwing metric capp/physics/breath.py (TASK 117): bars left ±2.2–2.7 (constant 4.0), mostly spotting ended breaths; not wired
   V1-T133  B+R     DONE        TurnZoneSig (self-tuning P(turn next 5 bars), capp/signals/turn_zone.py) + replay as entry gate / close on touch: no consistent gain, not wired
