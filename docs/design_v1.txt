@@ -11193,6 +11193,37 @@ TASK V1-T195:  [R+B 2026-12-23; scratch t276/ev.py fit.py fit2.py final.py win.p
   extreme is), not the oscillators. It reads timing and the leg, not where price goes next after the
   turn (V1-T135 / T137: trading turn_side after a turn loses the cost). Not wired; a candidate input
   for the exit ensemble (p_turned against the trade's side) or for KineticV4's re-check points.
+Follow-up 1 (user, 2026-12-23): "try p_turned against the trade's side as a layer in the exit ensemble,
+  judged against a matched random exit". Scratch t278/pt.py. Same bench as V1-T194 / T196 (exit_bench Bench,
+  10 random seeds, the 8 h rule's and KineticV4's trades, train UJ 2021–23 + EU 2024, test UJ 2024–26 /
+  EU 2025–26, M1–H1, profit-gated). p_turned on every bar in one pass with the full-history causal zz4;
+  equal to inflection_turn (v2) on 1997 of 2000 checked bars (the rest differ through the 500-bar window).
+  Layer: the zz4 leg still on the trade's side and p_turned >= p (the leg's extreme probably already the
+  turn), p 0.4 / 0.5 / 0.6 / 0.7, damped 1 / 3 bars, picked on train. Comparisons: leg_now against the
+  trade, the zz4 leg already confirmed against it, and the pullback depth alone (quantile thresholds).
+  Test (beats random / z >= 1 / median gain over random, USD):
+                                     8 h rule              KineticV4
+    p_turned against                 3/10  0   −132        2/10  0   −122
+    leg_now against                  4/10  1    −70        2/10  0   −237
+    zz4 leg confirmed against        6/10  2    +47        5/10  4    +68
+    pullback depth alone             3/10  0    −61        4/10  1    −93
+  - No threshold carries it: over all 8 settings the best beats random in 6 / 10 cells (p 0.5, 3 bars,
+    8 h rule), z >= 1 in at most 2 cells.
+  - It is mostly a deep-pullback flag: on the 8 h rule it fires on the same bars as the pullback-depth
+    layer (Jaccard 0.79; KineticV4 0.48) and does about as badly. A good reading of whether the extreme
+    is in (AUC 0.73–0.77) is not a good time to leave: when it fires the trade is already deep in the
+    pullback and a random exit with the same count does better.
+  - The confirmed zz4 leg against the trade is the only thin positive (KineticV4 UJ M1–M30 gains, M1
+    z +4.3; most EURUSD cells lose; beats KineticV4's own exit in 2 / 10); it never fires with p_turned.
+  Review: p_turned is not a direct exit trigger; the confirmed-leg layer is one more weak vote, untested
+  inside the full ensemble. Nothing built; the ensemble's inflection layer stays v1.
+  Scope (user, 2026-12-23): "Metrics like p_turned needn't be aimed at predicting EXIT. Many metrics can
+  be useful in predicting the health and probability of other metrics or aspects of market structures
+  that may eventually be used for EXIT layer intelligence." This test judged p_turned only as an exit
+  trigger. Its value as an input one layer down is untested: what it adds to the prediction of another
+  metric's state (trend persistence V1-T191, KineticV4's base slope going flat, the double-slope state
+  V1-T189, BreathSwing's breath end V1-T193), judged walk-forward on that metric's own target before any
+  combination goes to the matched random exit. A failed exit test is not a verdict on the metric.
 
 TASK V1-T196:  [R+B 2026-12-23; scratch t277/corr.py ev.py exitl.py sum.py]  Correlation metric fine-tuned and tested
   on USDJPY / EURUSD M1–H1
@@ -11312,7 +11343,7 @@ TASK V1-T196:  [R+B 2026-12-23; scratch t277/corr.py ev.py exitl.py sum.py]  Cor
   V1-T192  R       DONE        KineticV4 entry tuned towards zz4 (TASK 159, values only): base gate 0–0.5 + trade_q 0.6–0.7 move entries from ≈ 2/3 to ≈ 1/2 of a leg, legs entered up to 0.84–0.90, zz4 share ≈ 2 ×; floor ≈ 0.5 (base on side); pays only on M30 / H1; KineticV4 unchanged
   V1-T193  B+A     DONE        BreathSwing fine-tuned (model v2, default; v1 kept for InflectionTurn): p_ended AUC 0.85–0.88, kind read right 82–84 % (v1 72–75 %), p_end_next calibrated (0.33–0.35 vs observed 0.32–0.37; v1 0.10), error 2.3–2.6 bars, rho 0.52–0.60; one fit for M1–H1, USDJPY and EURUSD; not wired; follow-up 1: price turns sit ≈ 1 bar before SD peaks (zz4 within ±2 bars 33–40 % vs 19–22 % chance), not troughs; offset / side guessed from tick volume + RSI (AUC 0.72–0.85), turn probability = InflectionTurn level (next 5 AUC 0.59–0.66), breath adds ≈ 0; follow-up 2 (breath ends / turns as checkpoints to re-toss a biased coin): side a little more readable there (AUC 0.54–0.62 vs 0.47–0.52 random; pullback after a breath, resumption after a turn), but re-tossing loses after costs (0–4 of 10 cells positive) and an exit re-check does not beat the base exit (1–6 of 10); SD peaks beat random re-check bars (7–9 of 10)
   V1-T194  R+B     DONE        exit ensemble of 8 weak profit-gated layers (ds, retention, heartbeat, coherence, rsi_fade, trend, SD-peak leg, inflection), picked / fitted on train: weighed together it beats a matched random exit more often and further than single layers (z 2–3 vs < 1); 8 h rule + vote >= 2 beats its exit in 7 / 10 cells (M15–H1, EURUSD), KineticV4's exit mostly wins (3–5 / 10); OR vote flat; built as capp/physics/ml/exit_ensemble.py (new ml layer, with boosted.py moved there), not wired
-  V1-T195  R+B     DONE        InflectionTurn v2 (default; model="v1" kept, pinned in InflectionTurnSig / exit ensemble / exit_bench): causal zz4 leg state + p_turned / leg_now; test UJ 2024–26 / EU 2025–26 M1–H1: p_next5 AUC .64–.72 (v1 .61–.64), p_recent .87–.91 (.83–.85), p_turned .73–.77, leg right 69–73 % (65–68 %), bars rank rho .15–.31 (.08–.16) but count ≈ constant; not wired
+  V1-T195  R+B     DONE        InflectionTurn v2 (default; model="v1" kept, pinned in InflectionTurnSig / exit ensemble / exit_bench): causal zz4 leg state + p_turned / leg_now; test UJ 2024–26 / EU 2025–26 M1–H1: p_next5 AUC .64–.72 (v1 .61–.64), p_recent .87–.91 (.83–.85), p_turned .73–.77, leg right 69–73 % (65–68 %), bars rank rho .15–.31 (.08–.16) but count ≈ constant; not wired; follow-up 1: p_turned against the trade as a profit-gated exit layer loses to a matched random exit (beats it 3 / 10 on the 8 h rule, 2 / 10 on KineticV4, z >= 1 in 0), a deep-pullback flag (Jaccard 0.79 with pullback depth); the confirmed zz4 leg against the trade is a thin vote (5–6 / 10); its value as an input to other metrics (trend persistence, KineticV4 base slope, double slope, breath end) untested
   V1-T196  R+B     DONE        correlation metric tuned (192 variants vs a hindsight present-state truth, ER t±10 / t±25): best = direction block, levels, N 50, recency weighted (trend_coherence_series, weighting="ew"): rho 0.14–0.19 vs default 0.05–0.09, = past ER20, adds +0.00 to past ER / ADX (+0.01–0.03 at t±25); as an exit layer a thin coin like the default and past ER (beats random 4–7 / 10); defaults unchanged; not wired
   V1-T135  B+A     DONE        InflectionTurn metric capp/physics/inflection.py (TASK 118): P(turn next 5) AUC 0.63–0.66, breath inputs add nothing, no direction edge; not wired
   V1-T134  B+A     DONE        BreathSwing metric capp/physics/breath.py (TASK 117): bars left ±2.2–2.7 (constant 4.0), mostly spotting ended breaths; not wired
