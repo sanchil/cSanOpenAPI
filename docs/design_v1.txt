@@ -877,6 +877,7 @@ Out of scope (unless a task explicitly reopens them):
   V1-T196 DONE       correlation metric fine-tuned (recency-weighted direction-block trend coherence) and tested, USDJPY / EURUSD M1–H1 (2026-12-23)
   V1-T197 DONE       TASK 160 candle transformer (candles as tokens, small encoder, heads) vs boosted trees on hand features, USDJPY / EURUSD M1–H1 (2026-12-24)
   V1-T198 DONE       TASK 161 way forward: probabilistic exits, forecast ceilings, Bollinger / slope-heartbeat ideas reviewed (2026-12-26)
+  V1-T199 BUILT      manual exit bench: blind bar-by-bar replay of base trades, judged against matched random exits (2026-12-26)
   V1-T77..T83 PLANNED  architecture refactor roadmap (TASK 68): BarContext + metrics consolidation, incremental indicators, shared engine + Broker, StateStore keyed by position_id, Signal contract + SignalSet, profiles as data, legacy quarantine; review docs/task68_architecture_review.md (2026-12-08)
   V1-T76 PLANNED     sensor parameters per timeframe (TASK 65 / 66): tunable list + armed-flip experiments E1–E4 (docs/algo.txt §14.10–14.11); notes only, no code (2026-12-07)
   V1-T75 BUILT       logit pass in the touch window (TASK 63 + w follow-up): LogitSensor OR-ed with touch, w = min(1, 30 / TF minutes) (logit_w_for_tf); opt-in profile s10_touch_logit (2026-12-07)
@@ -11550,6 +11551,30 @@ TASK V1-T198:  [R+D 2026-12-26; TASK 161; no code; scratch t283/ (steps 1–3), 
   Limits: one base strategy, bar closes, ceilings on all years (hindsight, nothing picked); the TTM / transformer
     forecasts were not re-run against the flat-price projection (they tied or trailed the trees).
 
+TASK V1-T199:  [B 2026-12-26; tools/manual_exit_bench.py; checks in scratch meb/ (not kept)]
+  Manual exit bench (user, 2026-12-26: "build the manual exit bench"; step 1 of V1-T198)
+  Purpose: test the premise that manual exits beat metric exits, and record labels for an imitation model.
+  Built: a local page (127.0.0.1, standard library only) replays the 8 h rule's trades bar by bar; the user holds
+    (→ 1 bar, ↑ 4 bars, space = play) or exits (X). Default USDJPY M30, 2021–26, 150 random trades with disjoint
+    [entry − 120 bars, exit] windows (270 of 864 possible; ≈ 9 200 bars; H1 5 200, M15 13 300).
+    Shown: candles in pips from the entry, slow (8 h) and fast SMMA, StdDev 21, RSI 21, open P/L, ATR. Hidden: date,
+    symbol, price level, results. The server sends closed bars only.
+    Log: logs/manual_exits/<session>.jsonl, append-only, written before the next bar is sent; a restart resumes there.
+  Rules as in V1-T190: decide at the close, fill at the next open, shorten only, no re-entry, costs + swap.
+  Report: you vs base (paired t), vs a random exit with the same number of early exits, and vs 'random P/L' matched on
+    the exits in profit and in a loss separately; TOP / BOTTOM split; hindsight ceiling; --labels = HOLD / EXIT per bar.
+  Verified:
+    coin players (400 runs each, 1000 reference draws): against random P/L z mean −0.08 / +0.03, SD 1.02 / 1.04,
+      z >= 2 in 3.0 / 4.2 %. A coin that leaves only in profit scores −0.99 against the plain random exit, so
+      'random P/L' is the fair reference. 100 draws shift z by ≈ 0.1–0.2, hence 2000 by default.
+    noisy oracle (12 bars ahead): z 28.8 without noise, 2.9 at the highest noise tried
+    server: earlier bars never change, stale requests are ignored, a restart resumes at the same bar; page rendered
+  Power: SD of the random runs ≈ 220–300 USD on 150 trades (base +685), so z 2 needs ≈ +450–600 USD, ≈ 3–4 USD a
+    trade. A smaller manual edge will not show in one session.
+  Limits: the user cannot hold past the base exit, so skill at letting winners run is not measured; one base strategy;
+    disjoint windows favour shorter trades slightly.
+  Status: tool ready, no session played yet, so the premise is still unmeasured.
+
 ================================================================================
 10. TASK STATUS BOARD (update as work lands)
 ================================================================================
@@ -11615,6 +11640,7 @@ TASK V1-T198:  [R+D 2026-12-26; TASK 161; no code; scratch t283/ (steps 1–3), 
   V1-T195  R+B     DONE        InflectionTurn v2 (default; model="v1" kept, pinned in InflectionTurnSig / exit ensemble / exit_bench): causal zz4 leg state + p_turned / leg_now; test UJ 2024–26 / EU 2025–26 M1–H1: p_next5 AUC .64–.72 (v1 .61–.64), p_recent .87–.91 (.83–.85), p_turned .73–.77, leg right 69–73 % (65–68 %), bars rank rho .15–.31 (.08–.16) but count ≈ constant; not wired; follow-up 1: p_turned against the trade as a profit-gated exit layer loses to a matched random exit (beats it 3 / 10 on the 8 h rule, 2 / 10 on KineticV4, z >= 1 in 0), a deep-pullback flag (Jaccard 0.79 with pullback depth); the confirmed zz4 leg against the trade is a thin vote (5–6 / 10); its value as an input to other metrics untested there; follow-up 2: as an input to trend persistence (V1-T191, ends within 2 h) p_turned adds +0.004 … +0.006 AUC on M30 / H1 of both pairs (every test year, Brier −2 … −4 %), ≈ 0 on M1 / M5 (zz4 legs far shorter than the 8 h trend), and age + speed + p_turned ≈ the full strength / health model on M15–H1; nothing built
   V1-T196  R+B     DONE        correlation metric tuned (192 variants vs a hindsight present-state truth, ER t±10 / t±25): best = direction block, levels, N 50, recency weighted (trend_coherence_series, weighting="ew"): rho 0.14–0.19 vs default 0.05–0.09, = past ER20, adds +0.00 to past ER / ADX (+0.01–0.03 at t±25); as an exit layer a thin coin like the default and past ER (beats random 4–7 / 10); defaults unchanged; not wired
   V1-T197  B+R     DONE        TASK 160 candle transformer (capp/physics/ml/candle_transformer.py: causal candle tokens, 3-layer encoder d 64, heads next candle / zz4 turn next 5 / last 3, one pooled model M1–H1): next candle = size not side (direction AUC ≤ 0.53), log loss ties boosted on UJ, beats it on EU M15–H1; turn heads below InflectionTurn v2 / boosted (turn5 0.59–0.66, recent 0.72–0.79 vs 0.90–0.92), stacking adds 0; 192-candle window worse; as exit / entry filter ties or trails boosted on hand features (hand exit filter on the 8 h rule beats random 6 / 10, z >= 1 4, +247; hand entry filter 8 / 10); not wired; follow-up 1: pretrained Kronos-mini (4.1M) / TTM r2 (0.8M) zero-shot, frozen and fine-tuned, test from 2024-07 (after Kronos's pretraining): fine-tuned Kronos best deep turn reading (turn5 0.61–0.67, recent 0.79–0.82) but below hand / InflectionTurn v2, next candle ties (size not side), frozen adds 0 to hand; nothing built; follow-up 2: scale check Kronos-small (24.7M) fine-tuned the same way: turn5 +0.003 … +0.019 (0 / 10 cells >= +0.02), recent +0.011 … +0.027 over Kronos-mini, still 0.07–0.09 below hand / InflectionTurn v2, next candle unchanged; Kronos-base not tried
+  V1-T199  B       BUILT       manual exit bench tools/manual_exit_bench.py: blind browser replay of 150 8 h rule trades, decisions logged as labels, report vs base and matched random exits (calibrated: coin z ≈ 0 ± 1); no session played yet
   V1-T198  R+D     DONE        TASK 161 way forward reviewed, no code: a perfect inhale-end call is worth a lot for winners (+3039 median over random, 8 / 8 cells) but only within ±1 bar, for losers the exhale end is the better exit; boosted metric forecasts (AUC 0.72–0.98) equal a flat-price projection of the MA, so they carry no price information and do not pay as exits (steps 1–3: 19 / 36 layers beat random, none z >= 2); Bollinger width = the StdDev breath (r 0.98–0.99), band pair and detrended slope heartbeat add nothing (no frequency beyond a random-sign surrogate); no manual close is recorded, so a manual exit bench is proposed first
   V1-T135  B+A     DONE        InflectionTurn metric capp/physics/inflection.py (TASK 118): P(turn next 5) AUC 0.63–0.66, breath inputs add nothing, no direction edge; not wired
   V1-T134  B+A     DONE        BreathSwing metric capp/physics/breath.py (TASK 117): bars left ±2.2–2.7 (constant 4.0), mostly spotting ended breaths; not wired
