@@ -1449,3 +1449,36 @@ V1-T184 (TASK 152, this statement and the code alignment).
   The levels need 10 days of slopes: the bot fetches a separate history seed (M1 ≈ 14 100 bars) and opens nothing before.
   Start: python main.py --dry-run --timeframe M15 --profile kinetic
 
+================================================================================
+19. IDEAS FROM TASK 161: DEFINITIONS FOR LATER TASKS (2026-12-26; not built)
+================================================================================
+Evidence and verdicts: docs/design_v1.txt V1-T198.
+
+19.1 The exit machine (target shape)
+  metric entry → each bar: readings of the state → one judge per end of the trade → HOLD / EXIT
+    TOP     in profit after costs     leave at the END OF THE INHALE (StdDev peak), at most 1 bar late
+    BOTTOM  price below entry         leave at the END OF THE EXHALE; the StdDev peak is the worst place
+    SIDE    between the two           no rule yet
+  The judge is a boosted tree or the ExitEnsemble vote. Labels come from manual exits once they are recorded.
+
+19.2 Flat-price projection (the reference for every metric forecast)
+  SMMA of period p, last close c, k bars ahead with the price unchanged:
+    ma[t+k] = c + (ma[t] − c) × (1 − 1/p)^k          slope[t+k] = (ma[t+k] − ma[t+k−4]) / 4   (5-bar slope)
+  Known now, no model. What a forecast adds to it is a statement about the price; what equals it is arithmetic.
+  A forecast is worth testing as an exit only if it beats this projection out of sample.
+
+19.3 Bollinger breath
+  mid = SMA20(close), sd = StdDev20(close), width = 4 × sd (k = 2), %b = (close − mid) / sd
+  inhale = width rising, exhale = falling, pivots as in §16.1 (10 % hysteresis)
+  stretch = width at the peak / at the trough; steepness = stretch per bar of the inhale
+  Width is the StdDev breath of §16 on another average. Only %b is new, and it gives no side.
+
+19.4 Fast / slow Bollinger pair
+  ratio = sd10 / sd40 (> 1: the short-term range is opening), shift = (SMA10 − SMA40) / ATR
+  The fast width shows a peak 2 bars after it (20 bars: 3–4, 40 bars: 6–7), with twice as many peaks.
+
+19.5 Detrended slope heartbeat
+  beat[t] = (x[t] − x[t−3]) / 3 − OLS slope of x over the last 100 bars        x = any indicator
+  rate = share of the last 50 bars on which beat changes sign ('nervousness')
+  Check used: the same bars with random up / down signs. A beat is real only if its spectrum or its rate differs
+  from that copy; none of close, IMA5, RSI, %K, StdDev did in a useful way.

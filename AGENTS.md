@@ -2,7 +2,7 @@
 
 Python trading app that ports an MQ4 / cBot strategy stack onto the **cTrader Open API** (`ctrader-open-api` + Twisted). Migrate only the **current live execution path** (MQ4 `HSIG::initSIG`), not full MQ4 bloat.
 
-Authoritative product notes: **`docs/design_v1.txt`** (blueprint: as-built architecture, signal / strategy specs, gaps G1–G25, tasks `V1-Tnn` + status board, invariants). Project structure, environment setup, env vars and how to run: **`CLAUDE.md`** (repo root). Task requests: **`docs/TASKS.txt`**. `design.txt` is the historical task log (TASK 1–11) and is kept for provenance only. When docs disagree: code > `design_v1.txt` > this file > `design.txt`.
+Authoritative product notes: **`docs/design_v1.txt`** (blueprint: as-built architecture, signal / strategy specs, gaps G1–G29, tasks `V1-Tnn` + status board, invariants). Project structure, environment setup, env vars and how to run: **`CLAUDE.md`** (repo root). Task requests: **`docs/TASKS.txt`**. `design.txt` is the historical task log (TASK 1–11) and is kept for provenance only. When docs disagree: code > `design_v1.txt` > this file > `design.txt`.
 
 Reference sources (read-only):
 
@@ -41,12 +41,12 @@ csys/
 capp/
   ctraderapp.py        # CTraderApp (lifecycle + run_signal_cycle + PnL fetch)
   signals/             # SanSignals, stats (slope_val / stencil / mql_at)
-  strategies/          # CStrategies Strategy_1..3 (1 guard = live, 2 candle, 3 MQ4 parity), profiles, firewall
+  strategies/          # CStrategies Strategy_1..4 (1 guard = code default, 2 candle, 3 MQ4 parity, 4 kinetic), profiles, firewall
   sensors/             # trade sensors + guard windows (Strategy_1)
   utils.py             # SanUtils + PositionPnL (pure PnL average)
   physics/             # NumPy math + series metrics (V1-T24, extrema V1-T28)
   tradelog/            # TradeLogAgent: daily trade logs, signal comparison, shadow books, ML CSV (V1-T35)
-main.py                # only entry point (active_strategy=8; flags: see CLAUDE.md)
+main.py                # only entry point (flags: see CLAUDE.md)
 basic.py               # raw SDK sketch — do not use
 CLAUDE.md              # structure, setup, env vars, run (repo root)
 docs/design_v1.txt     # authoritative blueprint
@@ -142,7 +142,7 @@ Legacy `design.txt` tasks:
 | V1-T29 | Done | `peak_trough_sig` → `T_SIG.peak_trough_sig` (higher/equal-zone/lower peaks); used by Strategy_8 |
 | V1-T30 | Done | Strategy_8 on `peak_trough_sig` (SIDEWAYS → CLOSE, BUY/SELL → side, else hold) — **live default** |
 | V1-T40 | Done | Strategy_8 back to `pt_mode="peaks"`, ProfitTrail opt-in (`--pt-mode`, `--profit-trail`); `peak_trough_sig_alt` shadow; `tools/replay.py` |
-| V1-T43 | Done | Container: `Dockerfile`, `compose.yaml`, `.dockerignore`, `deploy/requirements.docker.txt` (tested pins), `deploy/healthcheck.py` on `CTRADER_HEALTH_FILE`; `CTRADER_TOKEN_STORE`; setup in `env_setup.txt` |
+| V1-T43 | Done | Container: `Dockerfile`, `compose.yaml`, `.dockerignore`, `deploy/requirements.docker.txt` (tested pins), `deploy/healthcheck.py` on `CTRADER_HEALTH_FILE`; `CTRADER_TOKEN_STORE`; setup in `CLAUDE.md` §7 |
 | V1-T42 | Done | Connection health: 10 s heartbeat, watchdog (probe / abort / sleep jump), session rebuild on every connect, in-session token refresh + `.ctrader_tokens.json`, `send()` → `NotReadyError` / `ApiError`, trading gated until reconcile, `deploy/ctrader-bot.service` |
 | V1-T41 | Done | Strategy_8 defaults back to `pt_mode="structure"` + ProfitTrail (Oct 19 build); opt out with `--pt-mode peaks` / `--no-profit-trail` |
 | V1-T44 | Done | `peak_trough_sig` v2: `pt_mode="swing"` (default, `capp/signals/swing.py` SwingStructure: ATR zigzag + break-of-structure regime, stateful per symbol) in Strategy_8; ProfitTrail off by default (`--profit-trail` opts in); `tools/replay.py` swing variants |
@@ -196,9 +196,9 @@ Changing the default strategy is a product decision — ask the user first.
 
 `OrderExecutor`: `dry_run`, `enabled`, label **`cSanOpenAPI`** (set by `CTraderApp`; `OrderExecutor`'s own default `GrokApp` is overridden). Reconcile and PnL only see positions with this label. Reconcile on startup.
 
-Defaults (hardcoded until V1-T01): `fxpair_arr=[1,4]` (broker-dependent IDs; EURUSD/USDJPY on FxPro demo), period **M1**, capacity/seed **2000** bars, volume **10000** units, profile **guard** (Strategy 1).
+Defaults (hardcoded until V1-T01): `fxpair_arr=[4]` (USDJPY; broker-dependent ids, 1 = EURUSD on the FxPro demo), period **M1** (`--timeframe` changes it), capacity/seed **2000** bars, volume **10000** units, profile **guard** (Strategy 1).
 
-Indicators (`compute_indicators`, MQ4 `RefreshPhysicsData` parity): `ima5..ima500` SMMA; ATR(21, simple mean of TR); ADX/DI(21, Wilder); StdDev(21, EMA centre, ddof 0) on close/open; `avg_std`. RSI/MFI/OBV not computed.
+Indicators (`compute_indicators`, MQ4 `RefreshPhysicsData` parity): `ima5..ima500` SMMA; ATR(21, simple mean of TR); ADX/DI(21, Wilder); StdDev(21, EMA centre, ddof 0) on close/open; `avg_std`. RSI(21), Stochastic, OBV and Chaikin (CMF, oscillator) are also filled; no strategy reads them.
 
 ### `SIG` enum
 
@@ -213,12 +213,11 @@ Indicators (`compute_indicators`, MQ4 `RefreshPhysicsData` parity): `ima5..ima50
 
 ```bash
 cd ~/spaces/cTrader/cSanOpenAPI
-pip install -r _requirements.txt
+pip install -r deploy/requirements.docker.txt
 python main.py --dry-run          # signals + simulated orders (or CTRADER_DRY_RUN=1)
 python main.py                    # LIVE: sends real orders
 python tools/signal_eval.py logs/ml/features_*.csv --by-symbol   # offline signal scoring: forward returns (ATR), hit rate, edge, MFE/MAE, NOTRADE gate, kinetic v2 flips
 python main.py --log-level debug --ml-capture   # trade log level off|bar|signals|debug (default signals) → logs/trade_<UTC day>.log; ML rows → logs/ml/
-python main_twisted.py            # optional: http://localhost:8080/ohlcv?symbol_id=1&period=M1&weeks=2
 ```
 
 `requirements.txt` / `environment.yaml` are full freezes of a large ML env, not the app's minimal set.
@@ -254,7 +253,7 @@ Loaded by `csys.ctrader_api.config.load_config()`. Full setup, run and troublesh
 
 **`capp.strategies`**
 
-- `CStrategies.evaluate(ind, total_trade_profits=…)` → `SIG`; Strategy_1..3 (see above)
+- `CStrategies.evaluate(ind, total_trade_profits=…)` → `SIG`; Strategy_1..4 (see above)
 
 **`capp.utils`**
 
@@ -294,9 +293,9 @@ Loaded by `csys.ctrader_api.config.load_config()`. Full setup, run and troublesh
 4. Honor single-trade / no SL-TP unless a redesign task (V1-T18/T19) says otherwise.
 5. Put system code in `csys/`, business code in `capp/`; never import `capp` from `csys`.
 6. Prefer extending existing modules over new top-level packages.
-7. Use `main.py` / `main_twisted.py`; not `main_fastapi.py` or `basic.py`.
+7. Use `main.py`; not `basic.py`.
 8. No automated test suite yet — pure functions via `python -c` + `OrderExecutor(dry_run=True)` for checks. Don't run `main.py` live to verify changes.
-9. Tree is not a git repo; do not assume remotes/branches.
+9. Git repo: working branch `feature/f1`. Commit or push only when the user asks.
 10. When a change lands, update `design_v1.txt` (matching §1 subsection, gaps, status board) and this file.
 
 ## Key entry points
@@ -315,16 +314,6 @@ Loaded by `csys.ctrader_api.config.load_config()`. Full setup, run and troublesh
 | Strategies | `capp.strategies.strategies.CStrategies.evaluate` |
 | Physics metrics | `capp.physics.metrics.covariance_matrix_determinant`, `find_extrema`, `find_extrema_scipy` |
 
-## Dependencies (`_requirements.txt`)
+## Dependencies
 
-```
-ctrader_open_api==0.9.2
-Twisted==26.4.0
-python-dotenv==1.2.3
-numpy==2.5.2
-fastapi==0.141.1      # main_fastapi.py experiment only
-uvicorn==0.52.4       # main_fastapi.py experiment only
-scipy==1.17.1         # capp.physics find_extrema_scipy / layered_momentum_filter (lazy imports)
-```
-
-`scipy` is used only by `capp.physics.find_extrema_scipy` and `layered_momentum_filter` (imported lazily); nothing on the live path imports it.
+`deploy/requirements.docker.txt` holds the tested pins; protobuf must stay 3.20.1. `_requirements.txt` is an older list without a protobuf pin.
