@@ -877,8 +877,9 @@ Out of scope (unless a task explicitly reopens them):
   V1-T196 DONE       correlation metric fine-tuned (recency-weighted direction-block trend coherence) and tested, USDJPY / EURUSD M1–H1 (2026-12-23)
   V1-T197 DONE       TASK 160 candle transformer (candles as tokens, small encoder, heads) vs boosted trees on hand features, USDJPY / EURUSD M1–H1 (2026-12-24)
   V1-T198 DONE       TASK 161 way forward: probabilistic exits, forecast ceilings, Bollinger / slope-heartbeat ideas reviewed (2026-12-26)
-  V1-T199 BUILT      manual exit bench: blind bar-by-bar replay of base trades, judged against matched random exits (2026-12-26); follow-up 1: C / R modes (2026-12-26)
+  V1-T199 BUILT      manual exit bench: blind bar-by-bar replay of base trades, judged against matched random exits (2026-12-26); follow-up 1: C / R modes (2026-12-26); raider1: break-even, z +0.46; follow-up 2: wide view + Z key (2026-12-28)
   V1-T200 DONE       range rule RangeFadeSig: floor / ceiling fade with width, repeats, flat, rejection, break exit; loses (2026-12-26)
+  V1-T201 STUDY      candle readings for a raider: size gives tradeability, not side; a huge opposite candle does not end a run (2026-12-28)
   V1-T77..T83 PLANNED  architecture refactor roadmap (TASK 68): BarContext + metrics consolidation, incremental indicators, shared engine + Broker, StateStore keyed by position_id, Signal contract + SignalSet, profiles as data, legacy quarantine; review docs/task68_architecture_review.md (2026-12-08)
   V1-T76 PLANNED     sensor parameters per timeframe (TASK 65 / 66): tunable list + armed-flip experiments E1–E4 (docs/algo.txt §14.10–14.11); notes only, no code (2026-12-07)
   V1-T75 BUILT       logit pass in the touch window (TASK 63 + w follow-up): LogitSensor OR-ed with touch, w = min(1, 30 / TF minutes) (logit_w_for_tf); opt-in profile s10_touch_logit (2026-12-07)
@@ -11583,6 +11584,24 @@ TASK V1-T199:  [B 2026-12-26; tools/manual_exit_bench.py; checks in scratch meb/
     A new session leaves out trades whose chart was already shown in another session on the same bars and timeframe.
     Checked: mode gate, lock and restart through the server, real key presses in Chrome, by-mode report on a 40-trade
     random session; the user's three session files unchanged. The chart starts one bar after the entry fill.
+  Result 1 (2026-12-28): session raider1, USDJPY M30, 150 of 150, all raider mode, close view (120 bars).
+      net USD: user −22 (win 0.47, worst −74), base −286 (0.35, −177), random P/L −117 (SD 204): z +0.46, beats 67 %.
+      132 early exits: 70 in profit +984 (base +1302), 62 in a loss −595 (base −1176). Only the loss exits kept: +296,
+      z +1.05; only the profit exits kept: −604, z −1.43. Break-even: no proof of skill; the losers were cut well, the
+      winners too early (median about 5 bars; 139 of the 815 USD of the base's five best trades).
+      The user went from aiming for profit to minimising losses at or before trade 87: 1–87 −1.05 / trade, 88–150 +1.10.
+      Rules on the same trades (V1-T201): profit exit after a huge opposite candle +109 (z +1.41), into a strong candle
+      −135 (z +0.49): neither proven, the user's reading ahead of 'sell into strength'.
+      Base entries are late (all 864 trades): 3.2 ATR already made in 8 bars (random 1.1), 92 % of the 32-bar range; after
+      entry a coin for 2 h, then +3.1 p at 4 h and +4.8 p at 8 h (before the 1.41 p cost).
+  Follow-up 2 (user, 2026-12-28): wide view and zoom key. The user normally trades on a squeezed chart (old ranges
+    visible, single candles not). --context now 960 bars (20 days on M30) = wide view; close view = 120 bars before the
+    entry. A trade opens wide, C stays wide, R zooms in, Z switches; the view is logged with each decision, the report
+    adds 'By view' (view of most decisions) and --labels a view column. --context <= 240 = the old single view.
+    Wide windows overlap, so trades run in time order and a chart never shows the future of a later trade; it can show
+    how an earlier one went on. Left out: trades whose future was on another session's chart (a wide chart counts from its
+    last 240 bars): 347 of 853 left on USDJPY M30, ≈ 124 after one more session of 150.
+    Checked: keys and views in Chrome, 150 trades in order and unseen, resume, reports of old sessions unchanged.
 
 TASK V1-T200:  [B+R 2026-12-26; capp/signals/range_fade.py; scratch rng/ (r.c h.py abl.py grid.py sum.py par.py, not kept)]
   Range rule: buy the floor, sell the ceiling of a proven sideways range (user, 2026-12-26, after V1-T199 practice)
@@ -11611,6 +11630,50 @@ TASK V1-T200:  [B+R 2026-12-26; capp/signals/range_fade.py; scratch rng/ (r.c h.
   Limits: fixed 0.3 p spread (night ranges cost more; dropping 20–23 UTC changes nothing); automated exits only, the
     user's manual exit and choice of range are not tested.
   Not wired, no profile.
+
+TASK V1-T201:  [STUDY 2026-12-28; nothing built; scratch tb.py, cr.py, not kept]
+  Candle readings for a raider: tradeability, and the end of a run (user, 2026-12-28, during the V1-T199 session)
+  Ideas (user): (1) an entry from a candle's 'tradeability': body, shadows, their ratio and absolute size; (2) in a
+    narrow, coin-toss view a large body = confidence, a small body squeezed at the end of its tails = confidence ending,
+    a huge opposite candle with short tails = the run is over (picture docs/inputs/sim_1.png, local only).
+  Data: USDJPY (cost 1.41 p) and EURUSD (1.0 p), M1 and M5; part A 2024-26, part B USDJPY 2021-26 / EURUSD 2024-26.
+    Closed candle, measured from the next open. M30 left out on purpose (the user's session runs on it).
+
+  A. Tradeability: the candle says how far, not which way
+    Side, close 5 bars on, hit                       UJ M1   UJ M5   EU M1   EU M5
+      follow any candle                              0.494   0.495   0.497   0.493
+      body >= 1 ATR and >= 0.7 of the range          0.485   0.490   0.489   0.479
+      same, shadow ahead < 0.1 of the range          0.485   0.492   0.490   0.476
+      small body, long shadow: away from the shadow  0.496   0.498   0.494   0.501
+      gross −0.12 … +0.03 p, so each loses about one round-turn cost per trade.
+    Size, 'price reaches >= 3 x cost within 5 bars, either way'
+      share of all bars                              0.43    0.85    0.32    0.77
+      by ATR + candle range: lowest fifth            0.09    0.53    0.04    0.40
+                             middle fifth            0.40    0.92    0.26    0.84
+                             highest fifth           0.84    1.00    0.74    0.99
+      AUC of ATR 0.83-0.85, candle range 0.77-0.82, body 0.68-0.70, body / range 0.48-0.51 (nothing).
+      Relative to the ATR (reach / ATR above its median) range / ATR adds AUC 0.54-0.61, body / range 0.50.
+    Reading: absolute size (ATR first, then this candle) is a gate for 'can this raid pay the cost'; shape is not.
+      A gate creates no edge: large candles go against the trade as easily. candle_prob.py asks for the side only.
+
+  B. End of a run (run = 5-bar move >= 2 ATR before the signal)
+    Share still going the run's way 5 bars later (mean pips)
+                                            UJ M1          UJ M5          EU M1          EU M5
+      any run                               0.474 (−0.09)  0.468 (−0.12)  0.483 (−0.06)  0.472 (−0.17)
+      large body with the run               0.470 (−0.08)  0.467 (−0.01)  0.478 (−0.06)  0.465 (−0.19)
+      small body, tail ahead >= 0.5         0.478 (−0.07)  0.482 (−0.04)  0.487 (−0.08)  0.486 (−0.06)
+      any opposite candle                   0.490 (−0.03)  0.487 (+0.08)  0.491 (−0.05)  0.489 (−0.01)
+      huge opposite (body >= 1 ATR and >= 0.7 of the range)
+                                            0.504 (+0.01)  0.506 (+0.17)  0.503 (−0.03)  0.501 (+0.00)
+    An opposite candle comes next after a small squeezed body no more often than after any run bar (0.503-0.533 vs
+      0.505-0.536). Small body, then huge opposite: 219-3599 cases, 0.495-0.518, no sign of an end either.
+    Reading: the rule does not hold as an end of the run: after the huge opposite candle price is a coin, the damage is
+      already paid. What exists is a slight pullback after a fast run (as V1-T163 / T174), gone once the opposite candle
+      has closed. For an exit that points to leaving into the strong candle, not after the opposite one.
+    Limits: 0.1-0.2 p, useless as an entry (cost 1.0-1.4 p); overlapping bars, no significance test; not run as an exit
+      on trades.
+  Next (not started): after the user's raider session, compare on the same trades their exits, 'sell into strength' (a
+    large body with the run while in profit) and the matched random exit (tools/exit_bench.py).
 
 ================================================================================
 10. TASK STATUS BOARD (update as work lands)
@@ -11677,6 +11740,7 @@ TASK V1-T200:  [B+R 2026-12-26; capp/signals/range_fade.py; scratch rng/ (r.c h.
   V1-T195  R+B     DONE        InflectionTurn v2 (default; model="v1" kept, pinned in InflectionTurnSig / exit ensemble / exit_bench): causal zz4 leg state + p_turned / leg_now; test UJ 2024–26 / EU 2025–26 M1–H1: p_next5 AUC .64–.72 (v1 .61–.64), p_recent .87–.91 (.83–.85), p_turned .73–.77, leg right 69–73 % (65–68 %), bars rank rho .15–.31 (.08–.16) but count ≈ constant; not wired; follow-up 1: p_turned against the trade as a profit-gated exit layer loses to a matched random exit (beats it 3 / 10 on the 8 h rule, 2 / 10 on KineticV4, z >= 1 in 0), a deep-pullback flag (Jaccard 0.79 with pullback depth); the confirmed zz4 leg against the trade is a thin vote (5–6 / 10); its value as an input to other metrics untested there; follow-up 2: as an input to trend persistence (V1-T191, ends within 2 h) p_turned adds +0.004 … +0.006 AUC on M30 / H1 of both pairs (every test year, Brier −2 … −4 %), ≈ 0 on M1 / M5 (zz4 legs far shorter than the 8 h trend), and age + speed + p_turned ≈ the full strength / health model on M15–H1; nothing built
   V1-T196  R+B     DONE        correlation metric tuned (192 variants vs a hindsight present-state truth, ER t±10 / t±25): best = direction block, levels, N 50, recency weighted (trend_coherence_series, weighting="ew"): rho 0.14–0.19 vs default 0.05–0.09, = past ER20, adds +0.00 to past ER / ADX (+0.01–0.03 at t±25); as an exit layer a thin coin like the default and past ER (beats random 4–7 / 10); defaults unchanged; not wired
   V1-T197  B+R     DONE        TASK 160 candle transformer (capp/physics/ml/candle_transformer.py: causal candle tokens, 3-layer encoder d 64, heads next candle / zz4 turn next 5 / last 3, one pooled model M1–H1): next candle = size not side (direction AUC ≤ 0.53), log loss ties boosted on UJ, beats it on EU M15–H1; turn heads below InflectionTurn v2 / boosted (turn5 0.59–0.66, recent 0.72–0.79 vs 0.90–0.92), stacking adds 0; 192-candle window worse; as exit / entry filter ties or trails boosted on hand features (hand exit filter on the 8 h rule beats random 6 / 10, z >= 1 4, +247; hand entry filter 8 / 10); not wired; follow-up 1: pretrained Kronos-mini (4.1M) / TTM r2 (0.8M) zero-shot, frozen and fine-tuned, test from 2024-07 (after Kronos's pretraining): fine-tuned Kronos best deep turn reading (turn5 0.61–0.67, recent 0.79–0.82) but below hand / InflectionTurn v2, next candle ties (size not side), frozen adds 0 to hand; nothing built; follow-up 2: scale check Kronos-small (24.7M) fine-tuned the same way: turn5 +0.003 … +0.019 (0 / 10 cells >= +0.02), recent +0.011 … +0.027 over Kronos-mini, still 0.07–0.09 below hand / InflectionTurn v2, next candle unchanged; Kronos-base not tried
+  V1-T201  STUDY   DONE        raider candle readings M1 / M5: candle size tells whether a move can pay (AUC 0.83-0.85), shape and side are a coin; after a huge opposite candle 0.50, slight pullback after a fast run (0.47-0.48); exit into strength untested; nothing built
   V1-T200  B+R     DONE        range rule RangeFadeSig (capp/signals/range_fade.py): walk-forward negative on USDJPY / EURUSD M1 / M5 / M15, gross ≈ 0 (a coin); USDJPY M5 +305 is a narrow island; not wired
   V1-T199  B       BUILT       manual exit bench tools/manual_exit_bench.py: blind browser replay of 150 8 h rule trades, decisions logged as labels, report vs base and matched random exits (calibrated: coin z ≈ 0 ± 1); no session played yet
   V1-T198  R+D     DONE        TASK 161 way forward reviewed, no code: a perfect inhale-end call is worth a lot for winners (+3039 median over random, 8 / 8 cells) but only within ±1 bar, for losers the exhale end is the better exit; boosted metric forecasts (AUC 0.72–0.98) equal a flat-price projection of the MA, so they carry no price information and do not pay as exits (steps 1–3: 19 / 36 layers beat random, none z >= 2); Bollinger width = the StdDev breath (r 0.98–0.99), band pair and detrended slope heartbeat add nothing (no frequency beyond a random-sign surrogate); no manual close is recorded, so a manual exit bench is proposed first

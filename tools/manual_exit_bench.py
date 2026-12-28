@@ -10,8 +10,8 @@ Rules of the test (the same as the exit bench)
   * you can only shorten a trade, not hold it past the base exit; the freed time stays flat
   * no undo: a decision is written to disk before the next bar is sent, a restart resumes at the same bar
   * no result is shown before the report, so one trade cannot teach you the next
-  * trades are a random sample over all years (--seed), windows kept disjoint so no chart shows another trade's future,
-    and trades already shown in another session on the same bars are left out
+  * trades are a random sample over all years (--seed); no chart shows the future of a trade still to come, and trades
+    whose future was on a chart of another session on the same bars are left out
 
 Commands
   python tools/manual_exit_bench.py start                      # new session or resume: USDJPY M30, 150 trades
@@ -19,7 +19,13 @@ Commands
   python tools/manual_exit_bench.py start --session h1 --tf H1 --bars logs/bars/1_M1_2023-12-14_2026-12-18.csv
   python tools/manual_exit_bench.py report [--session NAME] [--labels labels.csv]
   Keys: C curve trade or R raid, once when a trade opens; then → next bar, ↑ four bars, space play / pause, X exit at
-  this close.
+  this close; Z wide / close view.
+Views (user, 2026-12-28): wide = the squeezed chart, --context bars before the entry (960 = 20 days on M30), where single
+candles vanish and old ranges show; close = the last 120 bars before the entry. A trade opens wide; C stays wide, R zooms
+in, Z switches at any time. The view is logged with every decision and the report adds a 'By view' table (a trade belongs
+to the view most of its decisions were made in). Wide charts overlap, so these sessions run in time order: a chart can
+show how an earlier trade went on, never a later one. Finish the session, or it covers only the early years.
+--context 240 or less gives the old single view with separate windows in random order.
 Modes (user, 2026-12-26): C = a smooth curve, hold until it bends or reaches the far edge of its range; R = no clear
 pattern, take the profit when candles and shadows turn. The choice comes first and is final, so the report can judge
 the two styles apart. start --no-modes leaves it out; sessions begun before modes existed resume without them.
@@ -58,6 +64,8 @@ OUT_DIR = os.path.join(ROOT, "logs", "manual_exits")
 WARM = 600          # bars before the window used to warm StdDev / RSI
 MAX_STEP = 4
 MODES = {"C": "curve", "R": "raider"}
+VIEWS = ("wide", "close")
+CLOSE = 240         # most bars in the close view; a longer --context switches the wide view on
 
 
 # ------------------------------------------------------------------ session
@@ -78,13 +86,14 @@ def build(cfg):
 
 
 def seen_windows(cfg, own):
-    """Chart windows already shown in the other sessions on the same bars and timeframe."""
+    """Chart windows already shown in the other sessions on the same bars and timeframe (a wide one counts from the
+    last CLOSE bars before its entry: weeks of squeezed, dateless candles are not remembered)."""
     out = []
     for f in sorted(os.listdir(OUT_DIR)) if os.path.isdir(OUT_DIR) else []:
         if f.endswith(".jsonl") and f != own:
             s = Session(os.path.join(OUT_DIR, f))
             if (s.cfg["bars"], s.cfg["tf"]) == (cfg["bars"], cfg["tf"]):
-                out += [(e - s.cfg["context"], x) for e, x, _ in s.trades[:s.i + 1]]
+                out += [(e - min(s.cfg["context"], CLOSE), x) for e, x, _ in s.trades[:s.i + 1]]
     return out
 
 
@@ -101,6 +110,12 @@ def sample(trades, n, seed, context, seen=()):
             if len(pick) == n:
                 break
     return pick
+
+
+def sample_wide(trades, n, seed, seen=()):
+    """Random trades whose future [entry, exit] was not on a seen chart, in time order (see Views)."""
+    ok = [(int(e), int(x), int(s)) for e, x, s in trades if x - e >= 2 and all(x < u or e > v for u, v in seen)]
+    return sorted(ok[i] for i in np.random.default_rng(seed).permutation(len(ok))[:n])
 
 
 class Session:
@@ -141,13 +156,15 @@ class Session:
     def needs_mode(self):
         return bool(self.cfg.get("modes")) and not self.done and self.i not in self.modes
 
-    def act(self, trade, t, act, n, mode=None):
+    def act(self, trade, t, act, n, mode=None, view=None):
         """Write one decision. A stale request (page out of step) changes nothing; the mode comes first and once."""
         if self.done or trade != self.i or t != self.t or act not in ("hold", "exit", "mode"):
             return
         if (act == "mode") != self.needs_mode or (act == "mode" and mode not in MODES):
             return
         ev = dict(trade=self.i, t=self.t, act=act, ts=round(time.time(), 2))
+        if self.cfg.get("wide") and view in VIEWS:
+            ev["view"] = view
         if act == "mode":
             ev["mode"] = mode
         if act == "hold":
@@ -184,7 +201,7 @@ class View:
 
     def state(self):
         s, mk = self.ses, self.mk
-        out = dict(total=len(s.trades), done=s.done, i=s.i)
+        out = dict(total=len(s.trades), done=s.done, i=s.i, wide=bool(s.cfg.get("wide")))
         if s.done:
             return out
         e, _, side = s.trades[s.i]
@@ -211,20 +228,21 @@ button{font:inherit;color:var(--ink);background:var(--btn);border:0;border-radiu
 #exit{background:var(--ink);color:var(--bg)}#msg{margin:auto;max-width:34em;text-align:center}.sw{display:inline-block;width:14px;height:3px;vertical-align:middle;margin-right:5px}
 </style></head><body><header id="hd"></header><div id="wrap"><canvas id="cv"></canvas></div><footer id="ft">
 <span id="ask"><b>Which kind of trade is this?</b></span><button class="m" id="mc">Curve (C)</button><button class="m" id="mr">Raider (R)</button>
-<button id="n1">Next bar →</button><button id="n4">4 bars ↑</button><button id="play">Play (space)</button><button id="exit">Exit now (X)</button>
+<button id="n1">Next bar →</button><button id="n4">4 bars ↑</button><button id="play">Play (space)</button><button id="exit">Exit now (X)</button><button id="zoom">Close view (Z)</button>
 <span class="k"><i class="sw" style="background:var(--slow)"></i>slow average</span><span class="k"><i class="sw" style="background:var(--fast)"></i>fast average</span>
 <span class="k">dashed: entry and break-even after costs</span><span class="k" id="tip"></span></footer><script>
 let S=null,busy=false,timer=null,mx=null;const $=i=>document.getElementById(i),cv=$('cv'),css=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 const f=v=>(v>=0?'+':'−')+Math.abs(v).toFixed(1);
 function stop(){clearInterval(timer);timer=null;$('play').textContent='Play (space)'}
 async function go(act,n,mode){if(busy||!S||S.done||S.ask!==(act==='mode'))return;busy=true;try{const old=S.i;
- const r=await fetch('/act',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({trade:S.i,t:S.t,act,n,mode})});
- if(!r.ok)throw 0;S=await r.json();if(S.i!==old)stop();show()}catch(e){stop();$('tip').textContent='The server is not answering. Start the tool again and reload: your decisions are saved.'}busy=false}
+ const r=await fetch('/act',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({trade:S.i,t:S.t,act,n,mode,view:S.wide?V:undefined})});
+ if(!r.ok)throw 0;S=await r.json();if(S.i!==old){stop();setV('')}else if(act==='mode')setV(S.mode);show()}catch(e){stop();$('tip').textContent='The server is not answering. Start the tool again and reload: your decisions are saved.'}busy=false}
+let V='wide';const setV=m=>{V=m==='raider'?'close':'wide'};function zoom(){if(!S||S.done||!S.wide)return;V=V==='wide'?'close':'wide';show()}
 function show(){if(S.done){$('ft').hidden=true;$('ft').style.display='none';$('hd').innerHTML='';$('wrap').innerHTML='<p id="msg" style="padding-top:30vh">All '+S.total+' trades are done. Stop the tool with Ctrl+C in the terminal and run the report command.</p>';return}
  ['ask','mc','mr'].forEach(i=>$(i).style.display=S.ask?'':'none');['n1','n4','play','exit'].forEach(i=>$(i).style.display=S.ask?'none':'');
- $('hd').innerHTML=`<b>${S.side>0?'BUY':'SELL'}</b>${S.mode?`<span>${S.mode} trade</span>`:''}<span>now <b style="color:var(--ink)">${f(S.up)} p</b></span><span>best close <b style="color:var(--ink)">${f(S.peak)} p</b></span><span>worst close <b style="color:var(--ink)">${f(S.low)} p</b></span><span>held <b style="color:var(--ink)">${S.held}</b> bars (${S.tf})</span><span>ATR <b style="color:var(--ink)">${S.atr}</b> p</span><span style="margin-left:auto">trade ${S.i+1} of ${S.total}</span>`;draw()}
+ $('zoom').style.display=S.wide?'':'none';$('zoom').textContent=V==='wide'?'Close view (Z)':'Wide view (Z)';$('hd').innerHTML=`<b>${S.side>0?'BUY':'SELL'}</b>${S.mode?`<span>${S.mode} trade</span>`:''}<span>now <b style="color:var(--ink)">${f(S.up)} p</b></span><span>best close <b style="color:var(--ink)">${f(S.peak)} p</b></span><span>worst close <b style="color:var(--ink)">${f(S.low)} p</b></span><span>held <b style="color:var(--ink)">${S.held}</b> bars (${S.tf})</span><span>ATR <b style="color:var(--ink)">${S.atr}</b> p</span><span style="margin-left:auto">trade ${S.i+1} of ${S.total}</span>`;draw()}
 function draw(){if(!S||S.done)return;const d=devicePixelRatio||1,W=cv.clientWidth,H=cv.clientHeight;cv.width=W*d;cv.height=H*d;const g=cv.getContext('2d');g.scale(d,d);g.font='12px system-ui';
- const N=S.c.length,from=Math.max(0,N-240),n=N-from,L=14,R=62,slot=(W-L-R)/Math.max(n+4,60),X=i=>L+(i-from+.5)*slot;
+ const N=S.c.length,from=S.wide&&V==='wide'?0:Math.max(0,N-240,S.wide?S.entry-120:0),n=N-from,L=14,R=62,slot=(W-L-R)/Math.max(n+4,60),X=i=>L+(i-from+.5)*slot;
  const pH=H*.66,sd0=H*.69,sdH=H*.13,r0=H*.85,rH=H*.13,rng=(a,b)=>{let lo=1e9,hi=-1e9;for(let i=from;i<N;i++){lo=Math.min(lo,a[i]);hi=Math.max(hi,b[i])}return[lo,hi]};
  let[lo,hi]=rng(S.l,S.h);lo=Math.min(lo,0);hi=Math.max(hi,0);const pad=(hi-lo)*.06;lo-=pad;hi+=pad;const Y=v=>8+(hi-v)/(hi-lo)*(pH-16);
  const line=(x1,y1,x2,y2,c,w,ds)=>{g.strokeStyle=c;g.lineWidth=w;g.setLineDash(ds||[]);g.beginPath();g.moveTo(x1,y1);g.lineTo(x2,y2);g.stroke();g.setLineDash([])};
@@ -241,11 +259,11 @@ function draw(){if(!S||S.done)return;const d=devicePixelRatio||1,W=cv.clientWidt
  const YR=v=>r0+rH-4-(Math.min(80,Math.max(20,v))-20)/60*(rH-22);line(L,r0,W-R,r0,css('--grid'),1);txt('RSI 21',L,r0+14);line(L,YR(50),W-R,YR(50),css('--grid'),1);path(S.rsi,YR,css('--up'));txt(S.rsi[N-1].toFixed(0),W-R+8,YR(S.rsi[N-1])+4);
  if(mx!==null){const i=Math.min(N-1,Math.max(from,Math.floor((mx-L)/slot)+from));line(X(i),8,X(i),H-4,css('--mut'),1);$('tip').textContent=`${i-N+1} bars: open ${f(S.o[i])}, high ${f(S.h[i])}, low ${f(S.l[i])}, close ${f(S.c[i])} p, StdDev ${S.sd[i].toFixed(1)}, RSI ${S.rsi[i].toFixed(0)}`}else $('tip').textContent=''}
 function play(){if(timer)return stop();if(!S||S.done||S.ask)return;$('play').textContent='Pause (space)';timer=setInterval(()=>go('hold',1),350)}
-$('n1').onclick=()=>{stop();go('hold',1)};$('n4').onclick=()=>{stop();go('hold',4)};$('play').onclick=play;$('exit').onclick=()=>{stop();go('exit')};$('mc').onclick=()=>go('mode',0,'C');$('mr').onclick=()=>go('mode',0,'R');
+$('n1').onclick=()=>{stop();go('hold',1)};$('n4').onclick=()=>{stop();go('hold',4)};$('play').onclick=play;$('exit').onclick=()=>{stop();go('exit')};$('zoom').onclick=zoom;$('mc').onclick=()=>go('mode',0,'C');$('mr').onclick=()=>go('mode',0,'R');
 document.querySelectorAll('button').forEach(b=>b.addEventListener('click',()=>b.blur()));
-addEventListener('keydown',e=>{if(e.ctrlKey||e.metaKey||e.altKey)return;const k=e.key;if(k==='ArrowRight'){stop();go('hold',1)}else if(k==='ArrowUp'){stop();go('hold',4)}else if(k===' '){if(!e.repeat)play()}else if(k==='x'||k==='X'){if(!e.repeat){stop();go('exit')}}else if(k==='c'||k==='C'){if(!e.repeat)go('mode',0,'C')}else if(k==='r'||k==='R'){if(!e.repeat)go('mode',0,'R')}else return;e.preventDefault()});
+addEventListener('keydown',e=>{if(e.ctrlKey||e.metaKey||e.altKey)return;const k=e.key;if(k==='ArrowRight'){stop();go('hold',1)}else if(k==='ArrowUp'){stop();go('hold',4)}else if(k===' '){if(!e.repeat)play()}else if(k==='x'||k==='X'){if(!e.repeat){stop();go('exit')}}else if(k==='c'||k==='C'){if(!e.repeat)go('mode',0,'C')}else if(k==='r'||k==='R'){if(!e.repeat)go('mode',0,'R')}else if(k==='z'||k==='Z'){if(!e.repeat)zoom()}else return;e.preventDefault()});
 cv.onmousemove=e=>{mx=e.offsetX;draw()};cv.onmouseleave=()=>{mx=null;draw()};addEventListener('resize',draw);matchMedia('(prefers-color-scheme:dark)').addEventListener('change',draw);
-fetch('/state').then(r=>r.json()).then(s=>{S=s;show()});
+fetch('/state').then(r=>r.json()).then(s=>{S=s;setV(s.mode);show()});
 </script></body></html>"""
 
 
@@ -276,7 +294,7 @@ def serve(view, port):
                 return self.send_error(404)
             q = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
             with lock:
-                view.ses.act(q.get("trade"), q.get("t"), q.get("act"), q.get("n") or 1, q.get("mode"))
+                view.ses.act(q.get("trade"), q.get("t"), q.get("act"), q.get("n") or 1, q.get("mode"), q.get("view"))
                 self._state()
 
         def log_message(self, *a):
@@ -334,11 +352,20 @@ def decisions(b, exits):
     return cond
 
 
-def by_mode(ses, k, make, seeds):
-    print("\nBy mode (each against its own random P/L exits)")
+def views(ses, k):
+    """Trade → the view most of its decisions were made in."""
+    n = {}
+    for ev in ses.events:
+        if ev["act"] != "mode" and "view" in ev and ev["trade"] < k:
+            n.setdefault(ev["trade"], []).append(ev["view"] == "wide")
+    return {i: VIEWS[0] if np.mean(v) >= 0.5 else VIEWS[1] for i, v in n.items()}
+
+
+def by_group(ses, k, make, seeds, title, groups):
+    """groups: name → trade numbers."""
+    print(f"\nBy {title} (each against its own random P/L exits)")
     print(f"  {'':8s}{'trades':>7s}{'early':>7s}{'you':>8s}{'base':>8s}{'random':>8s}{'SD':>6s}{'z':>7s}")
-    for m, nm in MODES.items():
-        idx = [i for i in range(k) if ses.modes.get(i) == m]
+    for nm, idx in groups.items():
         if not idx:
             print(f"  {nm:8s}{0:7d}")
             continue
@@ -392,20 +419,25 @@ def report(ses, seeds, labels):
                 print(f"  {nm:15s}{q.size:4d} exits   you {you[q].sum():+7.0f}   base {base[q].sum():+7.0f}   "
                       f"better than base in {(you[q] > base[q]).mean():.0%}")
     if ses.modes:
-        by_mode(ses, k, make, seeds)
+        by_group(ses, k, make, seeds, "mode", {nm: [i for i in range(k) if ses.modes.get(i) == m] for m, nm in MODES.items()})
+    vw = views(ses, k)
+    if vw:
+        by_group(ses, k, make, seeds, "view", {v: [i for i in range(k) if vw.get(i) == v] for v in VIEWS})
     fills = b.S * (mk.o[b.T + 1] - mk.o[b.E]) - b.cost
     top = pd.Series(fills).groupby(b.tid).max().reindex(range(k)).to_numpy()
     top = np.maximum(top, [s * (mk.o[x] - mk.o[e]) - b.cost for e, x, s in b.trades]) * upp
     print(f"\nBest possible exit inside the same trades: {top.sum():+.0f} USD before swap (hindsight ceiling)")
     if labels:
-        seen = np.zeros(b.T.size, int)
+        seen, view = np.zeros(b.T.size, int), np.full(b.T.size, "", dtype=object)
         for ev in ses.events:
             if ev["trade"] < k:
-                seen[b.start[ev["trade"]] + ev["t"] - ses.trades[ev["trade"]][0]] = 1
+                j = b.start[ev["trade"]] + ev["t"] - ses.trades[ev["trade"]][0]
+                seen[j] = 1
+                view[j:j + ev.get("n", 1)] = ev.get("view", "")
         stop = np.array([ses.exits[i] if ses.exits[i] is not None else ses.trades[i][1] for i in range(k)])
         m = b.T <= stop[b.tid]
         mode = np.array([MODES.get(ses.modes.get(i), "") for i in range(k)])
-        pd.DataFrame(dict(trade=b.tid, mode=mode[b.tid], time=mk.t[b.T], side=b.S, held=b.T - b.E + 1, up_pips=b.up.round(2),
+        pd.DataFrame(dict(trade=b.tid, mode=mode[b.tid], view=view, time=mk.t[b.T], side=b.S, held=b.T - b.E + 1, up_pips=b.up.round(2),
                           peak_pips=b.peak.round(2), atr_pips=mk.atr[b.T].round(3), seen=seen,
                           exit=cond.astype(int)))[m].to_csv(labels, index=False)
         print(f"→ {labels} ({int(m.sum())} rows, {early} exits)")
@@ -423,7 +455,8 @@ def main():
     s.add_argument("--n", type=int, default=150)
     s.add_argument("--seed", type=int, default=1)
     s.add_argument("--hours", type=float, default=8.0, help="base horizon of the rule")
-    s.add_argument("--context", type=int, default=120, help="bars shown before the entry")
+    s.add_argument("--context", type=int, default=960,
+                   help="bars shown before the entry in the wide view (960 = 20 days on M30); 240 or less: one view only")
     s.add_argument("--spread", type=float, default=0.3)
     s.add_argument("--commission", type=float, default=0.70)
     s.add_argument("--no-modes", action="store_true", help="don't ask for curve / raider when a trade opens")
@@ -447,14 +480,15 @@ def main():
         mk, _, pb, _, cost, _ = build(ses.cfg)
     else:
         cfg = {k: getattr(a, k) for k in ("tf", "start", "seed", "hours", "context", "spread", "commission")}
-        cfg["modes"] = not a.no_modes
+        cfg["modes"], cfg["wide"] = not a.no_modes, a.context > CLOSE
         cfg["bars"] = os.path.abspath(a.bars)
         mk, trades, pb, _, cost, _ = build(cfg)
-        cfg["trades"] = sample(trades, a.n, a.seed, a.context, seen_windows(cfg, a.session + ".jsonl"))
+        seen = seen_windows(cfg, a.session + ".jsonl")
+        cfg["trades"] = sample_wide(trades, a.n, a.seed, seen) if cfg["wide"] else sample(trades, a.n, a.seed, a.context, seen)
         if not cfg["trades"]:
             raise SystemExit("no trades in this period")
         if len(cfg["trades"]) < a.n:
-            print(f"Only {len(cfg['trades'])} trades have separate windows; use a lower --tf or a longer file for {a.n}.")
+            print(f"Only {len(cfg['trades'])} trades are left that no session has shown; use a lower --tf or a longer file for {a.n}.")
         os.makedirs(OUT_DIR, exist_ok=True)
         with open(path, "x", encoding="utf-8") as f:
             f.write(json.dumps(cfg) + "\n")

@@ -67,7 +67,7 @@ The reference sources are read-only.
 **Way forward: probabilistic exits (user, TASK 161, 2026-12-26; reviewed V1-T198).** Entries stay metric-based; exits become layers of judgement (manual, or a model that replaces it) at the top (profit), side and bottom (loss) of a trade. Guidelines from the review:
 1. **Top and bottom need different breath rules:** a winner is best left at the end of the inhale (StdDev peak, ±1 bar), a loser at the end of the exhale.
 2. **Judge a metric forecast against the flat-price projection** (`docs/algo.txt` §19.2), not persistence: a slow MA or slope is forecastable mostly because its future is already known. Then judge the exit against the matched random exit (`tools/exit_bench.py`).
-3. **Manual exits are the premise and the label source, and are not measured yet.** The manual exit bench is built (`tools/manual_exit_bench.py`, V1-T199), no session played yet; then, not started: breath-end timing for the top, exhale-end re-read for the bottom, imitation model. Bollinger pair, slope heartbeat and visual language models are low priority.
+3. **Manual exits are the premise and the label source.** First session on the manual exit bench (`tools/manual_exit_bench.py`, V1-T199): break-even, not yet better than random (z +0.46), losers cut well and winners too early; then, not started: breath-end timing for the top, exhale-end re-read for the bottom, imitation model. Bollinger pair, slope heartbeat and visual language models are low priority.
 
 **KineticV3 rule t133, the trend-hugger algorithm (user, TASKS 133 / 151 / 152, 2026-12-22).** The canonical statement is `docs/algo.txt` §17 (spec and checks: `docs/design_v1.txt` V1-T158, V1-T183, V1-T184); the code is `KineticV3Sig(trade_level, flat_level, unit="atr", rule="t133")` in `capp/signals/kinetic_v3.py`, which matches it trade for trade. In short, with TL / FL = trade / flat level × ATR: wait one bar after an exit; trade only when the slow slope is tilted (|ss| >= TL) and the fast slope is not flat (|fs| > FL); BUY when both are up, SELL when both are down; close when both slopes are flat or on the opposite signal (close only, no reversal); no other exit. Best on USDJPY M15–H1 (V1-T158 settings); not wired into the live bot. Variants of the entry or exit go to new replay tasks, not into this rule.
 
@@ -229,7 +229,7 @@ Around it (not part of the repo):
   - the as-built architecture (§1; §1.0 and §1.2 point to this file)
   - the signal specs (§1.7, including the exact `peak_trough_sig_v2` and swing algorithms) and the strategies (§1.8)
   - the gaps (G1–G29) and the invariants (I1–I10)
-  - the task specs `V1-T01..T200` (§9: spec, replay results and follow-ups per task; §2 is the one-line registry) with a status board (§10). Grep the task id or the class name; the file is too large to read whole
+  - the task specs `V1-T01..T201` (§9: spec, replay results and follow-ups per task; §2 is the one-line registry) with a status board (§10). Grep the task id or the class name; the file is too large to read whole
   - the "definition of done"
 
   When a task lands, add or update its §9 entry, the §2 registry line and the §10 status line.
@@ -576,7 +576,7 @@ python tools/random_benchmark.py compare logs/bars/4_M1_2020-12-09_2026-12-18.cs
 python tools/random_benchmark.py compare logs/bars/4_M1_2020-12-09_2026-12-18.csv --trades 'logs/trades_2026-12-*.csv'   # the live bot's journal vs random twins (bars must cover the trade days)
 python tools/random_benchmark.py overlay logs/bars/4_M1_2020-12-09_2026-12-18.csv logs/bars/1_M1_2023-12-14_2026-12-18.csv --holds 15 60 120 --start 2024-01-08   # → logs/random_benchmark_overlay.png
 python tools/exit_bench.py logs/bars/4_M1_2020-12-09_2026-12-18.csv --tf M15 --start 2021-01-04 --split 2024   # exit sensors on the 8 h rule's trades vs a matched random exit (V1-T190; --trades CSV from replay.py --trades-out, --any-pl, --skip-slow, --out)
-python tools/manual_exit_bench.py start [--session NAME] [--n 150] [--tf M30]              # manual exit bench (V1-T199): blind bar-by-bar replay in the browser (127.0.0.1:8765), resumes; C curve / R raider once per trade (--no-modes: off); log in logs/manual_exits/
+python tools/manual_exit_bench.py start [--session NAME] [--n 150] [--tf M30]              # manual exit bench (V1-T199): blind bar-by-bar replay in the browser (127.0.0.1:8765), resumes; C curve / R raider once per trade (--no-modes: off); Z wide (20 days) / close view; log in logs/manual_exits/
 python tools/manual_exit_bench.py report [--session NAME] [--labels labels.csv]          # judge the session vs the base and matched random exits
 OMP_NUM_THREADS=4 python tools/boosted_eval.py logs/bars/4_M1_2020-12-09_2026-12-18.csv --horizons 5 10 100 1000 --train-start 2021-01-04 --test-years 2024 2025 2026   # boosted metric walk-forward (V1-T164; --timeframe M30, --n-metrics, --categories)
 python tools/replay.py logs/bars/4_M1_*.csv --profiles touch --quiet --gate gate.csv --trades-out trades.csv   # entry gate (CSV time, allow; allow 0 blocks flat entries) + trade list (V1-T165; kv3_replay.py takes --gate / --trades-out too)
