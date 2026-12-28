@@ -1,0 +1,489 @@
+"""Manual raid bench (V1-T202): you pick the entry and the exit on blind M1–M5 charts; are they better than chance?
+
+In the manual exit bench (tools/manual_exit_bench.py, V1-T199) the entries came from an 8 h trend rule and were late: the
+move was already made. Here the market plays bar by bar and you decide when to raid, which side, and when to leave.
+The report judges the entries and the exits apart.
+
+Rules of the test
+  * a hunt = 4 hours of market from a random day (no date, hour, symbol or price level is shown; start 00–13 UTC, so no
+    rollover hours); raid as often as you like, or skip the hunt; the session ends after --n raids
+  * decide at a bar's close, the fill is the next open; one raid at a time, no stop or target orders; one action per bar
+  * a raid may run on after the hunt's end, but at most --max-hold hours, then it is closed at the next open
+  * no undo: a decision is on disk before the next bar is sent; a restart resumes at the same bar
+  * only closed bars reach the browser; no chart shows the future of another hunt, in this or another raid session
+Commands
+  python tools/manual_raid_bench.py start --session raid_practice --n 5 --seed 99     # get used to the keys first
+  python tools/manual_raid_bench.py start [--session NAME] [--tf M5] [--n 100]        # --tf M1 M2 M3 M4 M5
+  python tools/manual_raid_bench.py report [--session NAME] [--labels labels.csv]
+  Keys: → next bar, ↑ four bars, space play / pause, B buy, S sell, X exit, N skip to the next hunt (only while flat),
+  Z wide / close view. A hunt opens wide (--days, a week); a raid zooms in to the last 120 bars.
+A session is one append-only file, logs/manual_raids/<session>.jsonl. Don't read it before you finish: it holds the dates.
+
+Report
+  Entries  Each hunt's raids (their spacing, sides and holding times) are moved to random other days at the same time
+           of day (±30 min) and a similar ATR (0.8–1.25 ×; the 200 closest if that is rare). 'after 60 min' is the yardstick set before the first
+           session: the gross move your way a fixed time after entry, whatever your exit did. 'whole raid' mixes
+           entry and exit.
+  Exits    Your entries, left at random at your own pace: at each bar's close the chance to leave is your own exit rate,
+           one rate for bars in profit after costs and one for the others. Its mean is computed exactly.
+  Guards   Your entries closed by fixed rules instead: closeOnProfitPercentageSIG as live (armed at a 2.78 p peak, closes
+           below 95 % of it), its pip twin (armed at 5 p, gives back 2 p), each alone, with your own loss cuts, and with
+           a loss cut at 2 ATR. t >= 2: your exits beat the guard; <= −2: the guard beats you.
+  z        (you − random mean) / SD; >= 2 is a real sign, |z| < 1 is a coin.
+Costs = spread + commission (1.41 p on USDJPY). No swap: raids are closed the same day, before the rollover.
+Looking at the report early and then going on makes the result less strict; the report says so.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import time
+
+import numpy as np
+import pandas as pd
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, "tools"))
+
+from exit_bench import SYMBOLS, Market, load, smma  # noqa: E402
+from manual_exit_bench import MAX_STEP, WARM, serve  # noqa: E402
+
+OUT_DIR = os.path.join(ROOT, "logs", "manual_raids")
+TFS = ("M1", "M2", "M3", "M4", "M5")
+START_HOURS = (0, 13)           # a hunt starts in [00:00, 13:00] UTC
+HORIZONS = (15, 30, 60, 120)    # minutes after entry
+MAIN_H = 60
+SEEDS = 2000
+TOPS = {"closeOnProfit %": dict(arm=2.78, keep=0.95),           # live closeOnProfitPercentageSIG
+        "closeOnProfit pips": dict(arm=5.0, give=2.0)}          # its pip twin; both fixed before the first session
+CUT_ATR = 2.0                                                   # loss cut of the guards, in ATR at entry
+
+
+# ------------------------------------------------------------------ session
+def market(cfg):
+    sym = os.path.basename(cfg["bars"]).split("_")[0]
+    if sym not in SYMBOLS:
+        raise SystemExit(f"unknown symbol id {sym}")
+    name, pip = SYMBOLS[sym][:2]
+    return Market(load(cfg["bars"], cfg["tf"], pip), cfg["tf"], name)
+
+
+def costs(cfg):
+    """USD per pip and the round-turn cost in pips."""
+    upp = SYMBOLS[os.path.basename(cfg["bars"]).split("_")[0]][2]
+    return upp, cfg["spread"] + cfg["commission"] / upp
+
+
+def bars_of(cfg, m):
+    """Bars per hunt, per longest raid and before the hunt."""
+    return round(cfg["hunt"] * 60 / m), round(cfg["max_hold"] * 60 / m), round(cfg["days"] * 1440 / m)
+
+
+def contiguous(mk, a, b):
+    """No weekend or holiday gap between rows a and b (at most 5 % of the minutes missing)."""
+    return (mk.t[b] - mk.t[a]) / np.timedelta64(1, "m") <= (b - a) * mk.m * 1.05 + 1
+
+
+def seen_spans(cfg, own):
+    """Charts opened in the other raid sessions on the same symbol, any timeframe: (first, last) time."""
+    out = []
+    sym = lambda c: os.path.basename(c["bars"]).split("_")[0]
+    for f in sorted(os.listdir(OUT_DIR)) if os.path.isdir(OUT_DIR) else []:
+        if f.endswith(".jsonl") and f != own:
+            with open(os.path.join(OUT_DIR, f), encoding="utf-8") as fh:
+                lines = [json.loads(ln) for ln in fh if ln.strip()]
+            if sym(lines[0]) == sym(cfg):
+                last = max((ev["hunt"] + (ev["act"] == "next") for ev in lines[1:]), default=0)
+                out += [tuple(np.datetime64(x) for x in h[1:]) for h in lines[0]["hunts"][:last + 2]]
+    return out
+
+
+def pick_hunts(mk, cfg, seen):
+    """Hunts in random order: [start, first chart time, last possible time]; no two charts overlap."""
+    H, C, W = bars_of(cfg, mk.m)
+    t = pd.DatetimeIndex(mk.t)
+    first = max(W + WARM, int(np.searchsorted(mk.t, np.datetime64(cfg["start"]))))
+    ok = np.flatnonzero((t.hour < START_HOURS[1]) & (t.hour >= START_HOURS[0]) & (t.minute % 30 < mk.m))
+    ok = ok[(ok >= first) & (ok + H + C + 1 < mk.n)]
+    used, out = list(seen), []
+    for a in np.random.default_rng(cfg["seed"]).permutation(ok):
+        lo, hi = mk.t[a - W], mk.t[a + H + C + 1]
+        if contiguous(mk, a, a + H + C + 1) and all(hi < u or lo > v for u, v in used):
+            used.append((lo, hi))
+            out.append([str(x)[:19] for x in (mk.t[a], lo, hi)])
+    return out
+
+
+class RaidSession:
+    """Append-only decision log. t = last closed bar shown; pos = (entry fill row, side); raids = (hunt, e, x, side)."""
+
+    def __init__(self, path, mk=None):
+        self.path = path
+        with open(path, encoding="utf-8") as f:
+            lines = [json.loads(ln) for ln in f if ln.strip()]
+        self.cfg, self.events = lines[0], []
+        self.mk = mk or market(self.cfg)
+        self.H, self.C, self.W = bars_of(self.cfg, self.mk.m)
+        self.t0 = np.searchsorted(self.mk.t, np.array([h[0] for h in self.cfg["hunts"]], dtype=self.mk.t.dtype))
+        self.i, self.pos, self.raids, self.rows = 0, None, [], []     # rows: (hunt, t, in trade, action) per decision
+        self.t = int(self.t0[0])
+        for ev in lines[1:]:
+            self._apply(ev)
+
+    def _close(self, x):
+        self.raids.append((self.i, self.pos[0], x, self.pos[1]))
+        self.pos = None
+
+    def _next(self):
+        self.i += 1
+        if self.i < len(self.t0):
+            self.t = int(self.t0[self.i])
+
+    def _apply(self, ev):
+        self.events.append(ev)
+        act = ev["act"]
+        self.rows.append((self.i, self.t, self.pos, act))
+        if act == "next":
+            return self._next()
+        for _ in range(ev.get("n", 1)):
+            self.t += 1
+            if act in ("buy", "sell"):
+                self.pos = (self.t, 1 if act == "buy" else -1)
+            elif act == "exit":
+                self._close(self.t)
+            elif self.pos and self.t == self.pos[0] + self.C:
+                self._close(self.t)
+                break
+            if not self.pos and self.t >= self.t0[self.i] + self.H:
+                break
+        if not self.pos and self.t >= self.t0[self.i] + self.H and not self.done:
+            self._next()
+
+    @property
+    def done(self):
+        return len(self.raids) >= self.cfg["n"] or self.i >= len(self.t0)
+
+    def act(self, hunt, t, act, n=1, view=None):
+        """Write one decision. A stale or impossible request (page out of step) changes nothing."""
+        if self.done or hunt != self.i or t != self.t or act not in ("hold", "buy", "sell", "exit", "next"):
+            return
+        if (act == "exit" and not self.pos) or (act in ("buy", "sell", "next") and self.pos):
+            return
+        ev = dict(hunt=self.i, t=self.t, act=act, ts=round(time.time(), 2))
+        if view in ("wide", "close"):
+            ev["view"] = view
+        if act == "hold":
+            ev["n"] = min(max(int(n), 1), MAX_STEP)
+        with open(self.path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(ev) + "\n")
+            f.flush(); os.fsync(f.fileno())
+        self._apply(ev)
+
+
+# ------------------------------------------------------------------ page data
+class RaidView:
+    """What the browser may see: closed bars up to the session's row, in pips from the hunt's first price."""
+
+    def __init__(self, ses, cost):
+        self.mk, self.ses, self.cost = ses.mk, ses, cost
+        pb = max(2, round(ses.cfg["hours"] * 60 / self.mk.m))
+        self.slow, self.fast = smma(self.mk.c, pb), smma(self.mk.c, max(2, round(pb / 6)))
+        self._i, self._ind = -1, None
+
+    def _indicators(self):
+        s, mk = self.ses, self.mk
+        if s.i != self._i:
+            from csys.cindicators import applied_price, rsi, stddev
+            t0 = int(s.t0[s.i])
+            a = t0 - s.W - WARM
+            o, h, l, c = (list(v[a:t0 + s.H + s.C + 2]) for v in (mk.o, mk.h, mk.l, mk.c))
+            self._ind = (a, np.asarray(stddev(c, 21, size=len(c), ma_method="ema"), float),
+                         np.asarray(rsi(applied_price(c, h, l, o, "weighted"), 21, size=len(c)), float))
+            self._i = s.i
+        return self._ind
+
+    def state(self, hunt=None, t=None):
+        """Page state; with the page's own hunt and row only the bars it lacks are sent."""
+        s, mk = self.ses, self.mk
+        out = dict(total=s.cfg["n"], raids=len(s.raids), done=s.done, i=s.i)
+        if s.done:
+            return out
+        a = int(s.t0[s.i]) - s.W
+        full = hunt != s.i or not isinstance(t, int) or not a <= t <= s.t
+        p0 = mk.o[a + s.W]
+        base, sd, rs = self._indicators()
+        w = slice(a if full else t + 1, s.t + 1)
+        q = slice(w.start - base, w.stop - base)
+        r = lambda v: [round(float(z), 2) for z in v]
+        out.update(full=full, t=int(s.t), tf=mk.tf, cost=round(self.cost, 2), atr=round(float(mk.atr[s.t]), 1), pos=None,
+                   bars=dict(o=r(mk.o[w] - p0), h=r(mk.h[w] - p0), l=r(mk.l[w] - p0), c=r(mk.c[w] - p0),
+                             slow=r(self.slow[w] - p0), fast=r(self.fast[w] - p0), sd=r(sd[q]), rsi=r(rs[q])))
+        if s.pos:
+            e, side = s.pos
+            up = side * (mk.c[e:s.t + 1] - mk.o[e])
+            out["pos"] = dict(side=side, bar=int(e - a), price=round(float(mk.o[e] - p0), 2), held=int(s.t - e + 1),
+                              up=round(float(up[-1]), 1), peak=round(float(up.max()), 1), low=round(float(up.min()), 1))
+        return out
+
+    def post(self, q):
+        self.ses.act(q.get("hunt"), q.get("t"), q.get("act"), q.get("n") or 1, q.get("view"))
+        return self.state(q.get("hunt"), q.get("t"))
+
+    def progress(self):
+        return f"{len(self.ses.raids)} of {self.ses.cfg['n']} raids done."
+
+
+PAGE = r"""<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Manual raid bench</title><style>
+:root{--bg:#fcfcfb;--ink:#1c1c1a;--mut:#6b6a65;--grid:#e8e7e2;--up:#2a78d6;--dn:#d95926;--slow:#1c1c1a;--fast:#8a6fd1;--btn:#efeee9}
+@media(prefers-color-scheme:dark){:root{--bg:#1a1a19;--ink:#f2f1ec;--mut:#a3a19a;--grid:#33322f;--up:#4a94ea;--dn:#e2703f;--slow:#f2f1ec;--fast:#a48de0;--btn:#2b2a27}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.4 system-ui,sans-serif;height:100vh;display:flex;flex-direction:column}
+header,footer{display:flex;gap:22px;align-items:center;padding:10px 18px;flex-wrap:wrap}footer{gap:12px}b{font-variant-numeric:tabular-nums}
+header{min-height:46px}header span,.k{color:var(--mut)}header span b{color:var(--ink)}#wrap{flex:1;min-height:0;position:relative}canvas{position:absolute;inset:0;width:100%;height:100%}
+button{font:inherit;color:var(--ink);background:var(--btn);border:0;border-radius:6px;padding:8px 16px;cursor:pointer}
+#buy{background:var(--up);color:#fff}#sell{background:var(--dn);color:#fff}#exit{background:var(--ink);color:var(--bg)}#msg{margin:auto;max-width:34em;text-align:center}.sw{display:inline-block;width:14px;height:3px;vertical-align:middle;margin-right:5px}
+</style></head><body><header id="hd"></header><div id="wrap"><canvas id="cv"></canvas></div><footer id="ft">
+<button id="n1">Next bar →</button><button id="n4">4 bars ↑</button><button id="play">Play (space)</button>
+<button id="buy">Buy (B)</button><button id="sell">Sell (S)</button><button id="exit">Exit now (X)</button><button id="next">Next hunt (N)</button><button id="zoom">Close view (Z)</button>
+<span class="k"><i class="sw" style="background:var(--slow)"></i>slow average</span><span class="k"><i class="sw" style="background:var(--fast)"></i>fast average</span>
+<span class="k" id="tip"></span></footer><script>
+let S=null,B=null,busy=false,timer=null,mx=null,V='wide';const $=i=>document.getElementById(i),cv=$('cv'),css=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const f=v=>(v>=0?'+':'−')+Math.abs(v).toFixed(1);
+function stop(){clearInterval(timer);timer=null;$('play').textContent='Play (space)'}
+function take(s){S=s;if(s.done)return;if(s.full)B=s.bars;else for(const k in B)B[k]=B[k].concat(s.bars[k])}
+async function go(act,n){if(busy||!S||S.done)return;if(act==='exit'?!S.pos:act!=='hold'&&S.pos)return;busy=true;try{const old=S;
+ const r=await fetch('/act',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({hunt:S.i,t:S.t,act,n,view:V})});
+ if(!r.ok)throw 0;take(await r.json());if(S.i!==old.i){stop();V='wide'}else if(!old.pos&&S.pos)V='close';else if(old.pos&&!S.pos)stop();show()}
+ catch(e){stop();$('tip').textContent='The server is not answering. Start the tool again and reload: your decisions are saved.'}busy=false}
+function zoom(){if(!S||S.done)return;V=V==='wide'?'close':'wide';show()}
+function show(){if(S.done){stop();$('ft').style.display='none';$('hd').innerHTML='';$('wrap').innerHTML='<p id="msg" style="padding-top:30vh">'+(S.raids>=S.total?'All '+S.total+' raids are done.':'No hunts are left: '+S.raids+' raids done.')+' Stop the tool with Ctrl+C in the terminal and run the report command.</p>';return}
+ const p=S.pos;['buy','sell','next'].forEach(i=>$(i).style.display=p?'none':'');$('exit').style.display=p?'':'none';$('zoom').textContent=V==='wide'?'Close view (Z)':'Wide view (Z)';
+ $('hd').innerHTML=(p?`<b>${p.side>0?'BUY':'SELL'}</b><span>now <b>${f(p.up)} p</b></span><span>best close <b>${f(p.peak)} p</b></span><span>worst close <b>${f(p.low)} p</b></span><span>held <b>${p.held}</b> bars</span>`:'<b>No trade</b>')+`<span>ATR <b>${S.atr}</b> p (${S.tf})</span><span>cost <b>${S.cost}</b> p</span><span style="margin-left:auto">hunt ${S.i+1}, ${S.raids} of ${S.total} raids done</span>`;draw()}
+function draw(){if(!S||S.done)return;const d=devicePixelRatio||1,W=cv.clientWidth,H=cv.clientHeight;cv.width=W*d;cv.height=H*d;const g=cv.getContext('2d');g.scale(d,d);g.font='12px system-ui';
+ const L=14,R=62,T=B.c.length,p=S.pos,first=V==='wide'?0:Math.max(0,Math.min(T-120,p?p.bar-20:T)),q=V==='wide'?Math.max(1,Math.ceil(T/((W-L-R)/3))):1;
+ const D={o:[],h:[],l:[],c:[],slow:[],fast:[],sd:[],rsi:[]};for(let a=first;a<T;a+=q){const z=Math.min(T,a+q)-1;let h=-1e9,l=1e9;for(let i=a;i<=z;i++){h=Math.max(h,B.h[i]);l=Math.min(l,B.l[i])}
+  D.o.push(B.o[a]);D.h.push(h);D.l.push(l);for(const k of['c','slow','fast','sd','rsi'])D[k].push(B[k][z])}
+ const N=D.c.length,slot=(W-L-R)/Math.max(N+4,60),X=i=>L+(i+.5)*slot,pH=H*.66,sd0=H*.69,sdH=H*.13,r0=H*.85,rH=H*.13,rng=(a,b)=>{let lo=1e9,hi=-1e9;for(let i=0;i<N;i++){lo=Math.min(lo,a[i]);hi=Math.max(hi,b[i])}return[lo,hi]};
+ let[lo,hi]=rng(D.l,D.h);if(p){lo=Math.min(lo,p.price-S.cost);hi=Math.max(hi,p.price+S.cost)}const pad=(hi-lo)*.06||1;lo-=pad;hi+=pad;const Y=v=>8+(hi-v)/(hi-lo)*(pH-16);
+ const line=(x1,y1,x2,y2,c,w,ds)=>{g.strokeStyle=c;g.lineWidth=w;g.setLineDash(ds||[]);g.beginPath();g.moveTo(x1,y1);g.lineTo(x2,y2);g.stroke();g.setLineDash([])};
+ const txt=(s,x,y,c)=>{g.fillStyle=c||css('--mut');g.fillText(s,x,y)};
+ const raw=(hi-lo)/6,mag=10**Math.floor(Math.log10(raw)),st=[1,2,5,10].map(k=>k*mag).find(k=>k>=raw);
+ for(let v=Math.ceil(lo/st)*st;v<=hi;v+=st){line(L,Y(v),W-R,Y(v),css('--grid'),1);txt(Math.round(v*10)/10+' p',W-R+8,Y(v)+4)}
+ if(p){const ex=X(Math.floor((p.bar-first)/q))-slot/2;line(ex,8,ex,H-4,css('--mut'),1,[2,4]);txt('entry',ex+4,18);
+  line(ex,Y(p.price),W-R,Y(p.price),css('--ink'),1,[6,4]);line(ex,Y(p.price+p.side*S.cost),W-R,Y(p.price+p.side*S.cost),css('--mut'),1,[3,3])}
+ const cu=css('--up'),cd=css('--dn'),bg=css('--bg'),bw=Math.max(1,slot*.68);for(let i=0;i<N;i++){const u=D.c[i]>=D.o[i],c=u?cu:cd;line(X(i),Y(D.h[i]),X(i),Y(D.l[i]),c,1);
+  const y1=Y(Math.max(D.o[i],D.c[i])),y2=Y(Math.min(D.o[i],D.c[i]));g.fillStyle=u&&bw>3?bg:c;g.fillRect(X(i)-bw/2,y1,bw,Math.max(1,y2-y1));if(u&&bw>3){g.strokeStyle=c;g.lineWidth=1.2;g.strokeRect(X(i)-bw/2,y1,bw,Math.max(1,y2-y1))}}
+ const path=(a,YY,c)=>{g.strokeStyle=c;g.lineWidth=2;g.beginPath();a.forEach((v,i)=>i?g.lineTo(X(i),YY(v)):g.moveTo(X(i),YY(v)));g.stroke()};
+ g.save();g.beginPath();g.rect(L,0,W-L-R,pH);g.clip();path(D.slow,Y,css('--slow'));path(D.fast,Y,css('--fast'));g.restore();
+ const[s1,s2]=rng(D.sd,D.sd),YS=v=>sd0+sdH-4-(v-s1)/((s2-s1)||1)*(sdH-22);line(L,sd0,W-R,sd0,css('--grid'),1);txt('StdDev 21 (breath)',L,sd0+14);path(D.sd,YS,cu);txt(D.sd[N-1].toFixed(1)+' p',W-R+8,YS(D.sd[N-1])+4);
+ const YR=v=>r0+rH-4-(Math.min(80,Math.max(20,v))-20)/60*(rH-22);line(L,r0,W-R,r0,css('--grid'),1);txt('RSI 21',L,r0+14);line(L,YR(50),W-R,YR(50),css('--grid'),1);path(D.rsi,YR,cu);txt(D.rsi[N-1].toFixed(0),W-R+8,YR(D.rsi[N-1])+4);
+ if(mx!==null){const i=Math.min(N-1,Math.max(0,Math.floor((mx-L)/slot)));line(X(i),8,X(i),H-4,css('--mut'),1);$('tip').textContent=`${Math.min(T,first+(i+1)*q)-T} bars${q>1?` (candle of ${q})`:''}: open ${f(D.o[i])}, high ${f(D.h[i])}, low ${f(D.l[i])}, close ${f(D.c[i])} p, StdDev ${D.sd[i].toFixed(1)}, RSI ${D.rsi[i].toFixed(0)}`}else $('tip').textContent=''}
+function play(){if(timer)return stop();if(!S||S.done)return;$('play').textContent='Pause (space)';timer=setInterval(()=>go('hold',1),350)}
+const one=(a,n)=>{stop();go(a,n)};$('n1').onclick=()=>one('hold',1);$('n4').onclick=()=>one('hold',4);$('play').onclick=play;$('zoom').onclick=zoom;['buy','sell','exit','next'].forEach(a=>$(a).onclick=()=>one(a));
+document.querySelectorAll('button').forEach(b=>b.addEventListener('click',()=>b.blur()));
+const keys={b:'buy',s:'sell',x:'exit',n:'next'};
+addEventListener('keydown',e=>{if(e.ctrlKey||e.metaKey||e.altKey)return;const k=e.key.toLowerCase();if(k==='arrowright')one('hold',1);else if(k==='arrowup')one('hold',4);else if(k===' '){if(!e.repeat)play()}else if(k==='z'){if(!e.repeat)zoom()}else if(keys[k]){if(!e.repeat)one(keys[k])}else return;e.preventDefault()});
+cv.onmousemove=e=>{mx=e.offsetX;draw()};cv.onmouseleave=()=>{mx=null;draw()};addEventListener('resize',draw);matchMedia('(prefers-color-scheme:dark)').addEventListener('change',draw);
+fetch('/state').then(r=>r.json()).then(s=>{take(s);if(s.pos)V='close';show()});
+</script></body></html>"""
+
+
+# ------------------------------------------------------------------ report
+def moved_raids(mk, raids, spans, t_from, seed=0, seeds=SEEDS):
+    """Gross pips of each hunt's raids moved to random other days (same time of day ± 30 min, ATR 0.8–1.25 ×).
+
+    spans: name → hold in bars per raid. Returns name → (seeds,) totals and the total best move within MAIN_H."""
+    rng = np.random.default_rng(seed)
+    mod = (mk.t.astype("datetime64[m]").astype(np.int64) % 1440).astype(int)
+    top = max(int(v.max()) for v in spans.values())
+    hb = round(MAIN_H / mk.m)
+    tot = {k: np.zeros(seeds) for k in (*spans, "best")}
+    hunts = np.array([r[0] for r in raids])
+    rows = np.arange(mk.n)
+    for h in np.unique(hunts):
+        idx = np.flatnonzero(hunts == h)
+        E = np.array([raids[j][1] for j in idx]); S = np.array([raids[j][3] for j in idx])
+        d, off = E[0] - 1, E - E[0]
+        gap = np.abs(mod - mod[d]); gap = np.minimum(gap, 1440 - gap)
+        L = int(off[-1]) + top + 1
+        ok = rows[(gap <= 30) & (mk.atr > 0) & (rows >= t_from) & (rows + L < mk.n)]
+        ok = ok[contiguous(mk, ok, ok + L)]
+        far = np.abs(np.log(mk.atr[ok] / mk.atr[d]))
+        near = far <= np.log(1.25)
+        ok = ok[near] if near.sum() >= 200 else ok[np.argsort(far)[:200]]      # a rare spike: the closest ones
+        a = rng.choice(ok, seeds)[:, None] + 1 + off
+        for k, v in spans.items():
+            tot[k] += (S * (mk.o[a + v[idx]] - mk.o[a])).sum(1)
+        w = a[:, :, None] + np.arange(hb)
+        tot["best"] += np.where(S > 0, mk.h[w].max(2) - mk.o[a], mk.o[a] - mk.l[w].min(2)).sum(1)
+    return tot
+
+
+def paced_exits(mk, raids, cap, cost):
+    """Exact mean and variance per raid of leaving at random at the user's own two exit rates (see Report)."""
+    E, X, S = (np.array([r[j] for r in raids]) for j in (1, 2, 3))
+    T = E[:, None] + np.arange(cap - 1)                          # decision rows; a fill is at T + 1
+    prof = S[:, None] * (mk.c[T] - mk.o[E][:, None]) > cost
+    upto = T <= X[:, None] - 1
+    forced = X - E >= cap
+    last = np.arange(len(raids)), np.minimum(X - 1 - E, cap - 2)
+    rate = [((prof[last] == p) & ~forced).sum() / max(1, (upto & (prof == p)).sum()) for p in (True, False)]
+    h = np.where(prof, *rate)
+    alive = np.cumprod(1 - h, axis=1)
+    P = np.c_[h * np.c_[np.ones(len(raids)), alive[:, :-1]], alive[:, -1]]       # last column: held to the cap
+    g = S[:, None] * (mk.o[E[:, None] + np.arange(1, cap + 1)] - mk.o[E][:, None])
+    mean = (P * g).sum(1)
+    return mean, (P * g ** 2).sum(1) - mean ** 2, prof[last], rate
+
+
+def guard_exits(mk, E, S, cap, arm=None, keep=None, give=None, cut=None):
+    """Exit fill row per trade for closed-bar guards in pips, the time limit (cap bars) if none fires.
+
+    top     once the best close reached arm: close below keep × best (closeOnProfitPercentageSIG: arm 2.78, keep 0.95)
+            or at best − give (its pip twin)
+    bottom  close at −cut or worse (pips, one number or one per trade)"""
+    T = E[:, None] + np.arange(cap - 1)
+    up = S[:, None] * (mk.c[T] - mk.o[E][:, None])
+    fire = np.zeros(up.shape, bool)
+    if arm is not None:
+        best = np.maximum.accumulate(up, axis=1)
+        fire |= (best > arm) & (up < keep * best if keep is not None else up <= best - give)
+    if cut is not None:
+        fire |= up <= -np.broadcast_to(cut, E.shape)[:, None]
+    return np.where(fire.any(1), E + fire.argmax(1) + 1, E + cap)
+
+
+def score(mk, raids, cap, cost, t_from, seeds=SEEDS):
+    """All numbers of the report (pips)."""
+    E, X, S = (np.array([r[j] for r in raids]) for j in (1, 2, 3))
+    gross = S * (mk.o[X] - mk.o[E])
+    spans = {m: np.full(E.size, max(1, round(m / mk.m))) for m in HORIZONS}
+    spans["own"] = X - E
+    ref = moved_raids(mk, raids, spans, t_from, seeds=seeds)
+    w = E[:, None] + np.arange(round(MAIN_H / mk.m))
+    you = {k: (S * (mk.o[E + v] - mk.o[E])).sum() for k, v in spans.items()}
+    you["best"] = np.where(S > 0, mk.h[w].max(1) - mk.o[E], mk.o[E] - mk.l[w].min(1)).sum()
+    z = {k: (you[k] - ref[k].mean()) / ref[k].std(ddof=1) for k in spans}
+    mean, var, prof, rate = paced_exits(mk, raids, cap, cost)
+    z["exit"] = (gross - mean).sum() / var.sum() ** 0.5 if var.sum() > 0 else np.nan
+    return dict(gross=gross, you=you, ref=ref, z=z, ex_mean=mean, ex_sd=var.sum() ** 0.5, prof=prof, rate=rate)
+
+
+def report(ses, labels):
+    mk, cfg, raids = ses.mk, ses.cfg, ses.raids
+    upp, cost = costs(cfg)
+    n = len(raids)
+    if n < 2:
+        raise SystemExit("Fewer than two finished raids: nothing to judge yet.")
+    r = score(mk, raids, ses.C, cost, ses.W + WARM)
+    g, z, net = r["gross"], r["z"], (r["gross"] - cost) * upp
+    E, X, S = (np.array([q[j] for q in raids]) for j in (1, 2, 3))
+    opened = len({q[0] for q in ses.rows})
+    print(f"Session {os.path.basename(ses.path)}: {mk.name} {mk.tf}, {n} of {cfg['n']} raids in {len({q[0] for q in raids})} of {opened} hunts, cost {cost:.2f} p")
+    if not ses.done:
+        print("Not finished: an early look, not the result. Deciding to stop or go on because of it biases the test.")
+    if len({q[0] for q in raids}) < 30:
+        print("Raids from fewer than 30 hunts: a few days decide the result, so read every z with care.")
+    print(f"\nYou: net {net.sum():+.0f} USD ({net.mean():+.2f} per raid), win {(net > 0).mean():.2f}, worst {net.min():+.0f}, best {net.max():+.0f}")
+    print(f"     gross {g.mean():+.2f} p per raid − cost {cost:.2f} p; held {np.median(X - E) * mk.m:.0f} min (median); {(S > 0).sum()} buys, {(S < 0).sum()} sells")
+
+    row = lambda nm, k: print(f"  {nm:26s}{r['you'][k] / n:+8.2f}{r['ref'][k].mean() / n:+9.2f}" + (
+        f"{r['ref'][k].std(ddof=1) / n:7.2f}{z[k]:+7.2f}" if k in z else "   (what was on offer; no z: fast markets stay fast)"))
+    print(f"\nENTRIES: gross pips per raid against the same raids on random similar days\n  {'':26s}{'you':>8s}{'random':>9s}{'SD':>7s}{'z':>7s}")
+    for m in HORIZONS:
+        row(f"after {m} min" + (" (main)" if m == MAIN_H else ""), m)
+    row("whole raid, your holding", "own")
+    row(f"best move within {MAIN_H} min", "best")
+    print(f"  Clear at this number of raids: an entry worth {2 * r['ref'][MAIN_H].std(ddof=1) / n:.1f} p or more after {MAIN_H} min (z 2)")
+    d = E - 1
+    b = np.arange(32)
+    hi, lo = mk.h[d[:, None] - b].max(1), mk.l[d[:, None] - b].min(1)
+    place = np.where(S > 0, mk.c[d] - lo, hi - mk.c[d]) / np.maximum(hi - lo, 1e-9)
+    print(f"  Lateness: {np.mean(S * (mk.c[d] - mk.c[d - 8]) / mk.atr[d]):+.1f} ATR already run your way in 8 bars, at {place.mean():.0%} of the 32-bar range"
+          "\n            (a coin: 0.0 ATR, 50 %; the 8 h rule on M30: 3.2 ATR, 92 %)")
+
+    print(f"\nEXITS: your entries, left at random at your own pace\n  {'':26s}{'you':>8s}{'random':>9s}{'SD':>7s}{'z':>7s}")
+    print(f"  {'gross pips per raid':26s}{g.mean():+8.2f}{r['ex_mean'].mean():+9.2f}{r['ex_sd'] / n:7.2f}{z['exit']:+7.2f}")
+    forced = X - E >= ses.C
+    for nm, m in (("left in profit", r["prof"] & ~forced), ("left not in profit", ~r["prof"] & ~forced), ("closed by the time limit", forced)):
+        if m.any():
+            print(f"  {nm:26s}{g[m].mean():+8.2f}{r['ex_mean'][m].mean():+9.2f}   {m.sum()} raids")
+
+    print(f"\nGUARDS on your entries (closed bars, {ses.C * mk.m // 60} h limit)\n  {'':34s}{'gross p':>8s}{'net USD':>9s}{'win':>6s}{'worst':>7s}{'you − guard, t':>16s}")
+    yours = np.where(~r["prof"] & ~forced, X, E + ses.C)         # your loss cuts, winners left to the guard
+    guards = {"your exits": X, "your loss cuts, no top guard": yours}
+    for nm, top in TOPS.items():
+        guards[nm] = guard_exits(mk, E, S, ses.C, **top)
+        guards["  + your loss cuts" + " " * len(guards)] = np.minimum(guards[nm], yours)
+        guards[f"  + loss cut at {CUT_ATR:.0f} ATR" + " " * len(guards)] = guard_exits(mk, E, S, ses.C, cut=CUT_ATR * mk.atr[d], **top)
+    for nm, Y in guards.items():
+        q = S * (mk.o[Y] - mk.o[E])
+        u, dif = (q - cost) * upp, g - q
+        t = f"{dif.mean() / dif.std(ddof=1) * n ** 0.5:+16.2f}" if dif.std() > 0 else ""
+        print(f"  {nm.rstrip():34s}{q.mean():+8.2f}{u.sum():+9.0f}{(u > 0).mean():6.2f}{u.min():+7.0f}{t}")
+
+    a = mk.atr[d]
+    big = a >= np.median(a)
+    print(f"\nBy candle size at entry\n  {'':26s}{'raids':>8s}{'gross p':>9s}{'net USD':>9s}")
+    for nm, m in ((f"ATR below {np.median(a):.1f} p", ~big), (f"ATR {np.median(a):.1f} p and more", big)):
+        if m.any():
+            print(f"  {nm:26s}{m.sum():8d}{g[m].mean():+9.2f}{net[m].sum():+9.0f}")
+    if labels:
+        rows = [(h, mk.t[t], 0 if p is None else p[1], np.nan if p is None else round(p[1] * (mk.c[t] - mk.o[p[0]]), 2),
+                 round(mk.atr[t], 3), act) for h, t, p, act in ses.rows]
+        pd.DataFrame(rows, columns=["hunt", "time", "side", "up_pips", "atr_pips", "action"]).to_csv(labels, index=False)
+        print(f"→ {labels} ({len(rows)} decisions)")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("start", help="start or resume a session in the browser")
+    s.add_argument("--session", default="raid")
+    s.add_argument("--port", type=int, default=8766)
+    s.add_argument("--bars", default="logs/bars/4_M1_2020-12-09_2026-12-18.csv", help="M1 bar CSV")
+    s.add_argument("--tf", default="M5", choices=TFS)
+    s.add_argument("--start", default="2021-01-04", help="first hunt date")
+    s.add_argument("--n", type=int, default=100, help="raids in the session")
+    s.add_argument("--seed", type=int, default=1)
+    s.add_argument("--hunt", type=float, default=4.0, help="hours per hunt")
+    s.add_argument("--max-hold", type=float, default=4.0, help="longest raid in hours")
+    s.add_argument("--days", type=float, default=5.0, help="market days shown before a hunt in the wide view")
+    s.add_argument("--hours", type=float, default=8.0, help="hours of the slow average (fast = a sixth)")
+    s.add_argument("--spread", type=float, default=0.3)
+    s.add_argument("--commission", type=float, default=0.70)
+    r = sub.add_parser("report", help="judge the entries and the exits of a session")
+    r.add_argument("--session", default="raid")
+    r.add_argument("--labels", default=None, help="CSV with one row per decision")
+    a = ap.parse_args()
+    if a.session != os.path.basename(a.session) or a.session.startswith("."):
+        raise SystemExit("--session is a plain name")
+    path = os.path.join(OUT_DIR, a.session + ".jsonl")
+
+    if a.cmd == "report":
+        if not os.path.exists(path):
+            raise SystemExit(f"no session {path}")
+        return report(RaidSession(path), a.labels)
+
+    if os.path.exists(path):
+        print(f"Resuming {a.session}: its own settings are used, the options above are ignored.")
+        ses = RaidSession(path)
+    else:
+        cfg = {k: getattr(a, k) for k in ("tf", "start", "n", "seed", "hunt", "max_hold", "days", "hours", "spread", "commission")}
+        cfg["bars"] = os.path.abspath(a.bars)
+        mk = market(cfg)
+        cfg["hunts"] = pick_hunts(mk, cfg, seen_spans(cfg, a.session + ".jsonl"))
+        if not cfg["hunts"]:
+            raise SystemExit("no hunts left in this period")
+        os.makedirs(OUT_DIR, exist_ok=True)
+        with open(path, "x", encoding="utf-8") as f:
+            f.write(json.dumps(cfg) + "\n")
+        ses = RaidSession(path, mk)
+        print(f"{len(cfg['hunts'])} hunts are ready; the session ends after {a.n} raids.")
+    serve(RaidView(ses, costs(ses.cfg)[1]), a.port, PAGE)
+
+
+if __name__ == "__main__":
+    main()

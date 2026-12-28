@@ -62,7 +62,7 @@ DEFAULT_CATEGORIES = ("trend", "volatility", "momentum", "volume", "oscillator",
 IMA_PERIODS = (5, 15, 30, 60, 120)
 IMA_GAPS = {5: 2, 15: 4, 30: 5, 60: 8, 120: 12}
 CLASSES = ("down", "sideways", "up")
-TF_MINUTES = {"M1": 1, "M5": 5, "M15": 15, "M30": 30, "H1": 60, "H4": 240, "D1": 1440}
+TF_MINUTES = {"M1": 1, "M2": 2, "M3": 3, "M4": 4, "M5": 5, "M15": 15, "M30": 30, "H1": 60, "H4": 240, "D1": 1440}
 
 
 # ------------------------------------------------------------------ bars

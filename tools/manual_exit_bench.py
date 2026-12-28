@@ -217,6 +217,13 @@ class View:
                    slow=r(self.slow[w] - p0), fast=r(self.fast[w] - p0), sd=r(sd[q]), rsi=r(rs[q]))
         return out
 
+    def post(self, q):
+        self.ses.act(q.get("trade"), q.get("t"), q.get("act"), q.get("n") or 1, q.get("mode"), q.get("view"))
+        return self.state()
+
+    def progress(self):
+        return f"{self.ses.i} of {len(self.ses.trades)} trades done."
+
 
 PAGE = r"""<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Manual exit bench</title><style>
 :root{--bg:#fcfcfb;--ink:#1c1c1a;--mut:#6b6a65;--grid:#e8e7e2;--up:#2a78d6;--dn:#d95926;--slow:#1c1c1a;--fast:#8a6fd1;--btn:#efeee9}
@@ -267,7 +274,8 @@ fetch('/state').then(r=>r.json()).then(s=>{S=s;setV(s.mode);show()});
 </script></body></html>"""
 
 
-def serve(view, port):
+def serve(view, port, page=PAGE):
+    """Local server for a bench page: view.state() → page data, view.post(request) → page data after a decision."""
     lock = threading.Lock()
 
     class H(BaseHTTPRequestHandler):
@@ -277,15 +285,15 @@ def serve(view, port):
             self.send_header("Content-Length", str(len(body)))
             self.end_headers(); self.wfile.write(body)
 
-        def _state(self):
-            self._send(json.dumps(view.state()).encode(), "application/json")
+        def _json(self, state):
+            self._send(json.dumps(state).encode(), "application/json")
 
         def do_GET(self):
             with lock:
                 if self.path == "/":
-                    self._send(PAGE.encode(), "text/html; charset=utf-8")
+                    self._send(page.encode(), "text/html; charset=utf-8")
                 elif self.path == "/state":
-                    self._state()
+                    self._json(view.state())
                 else:
                     self.send_error(404)
 
@@ -294,8 +302,7 @@ def serve(view, port):
                 return self.send_error(404)
             q = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
             with lock:
-                view.ses.act(q.get("trade"), q.get("t"), q.get("act"), q.get("n") or 1, q.get("mode"), q.get("view"))
-                self._state()
+                self._json(view.post(q))
 
         def log_message(self, *a):
             pass
@@ -306,7 +313,7 @@ def serve(view, port):
         srv.serve_forever()
     except KeyboardInterrupt:
         pass
-    print(f"\n{view.ses.i} of {len(view.ses.trades)} trades done.")
+    print("\n" + view.progress())
 
 
 # ------------------------------------------------------------------ report
