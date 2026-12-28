@@ -877,7 +877,8 @@ Out of scope (unless a task explicitly reopens them):
   V1-T196 DONE       correlation metric fine-tuned (recency-weighted direction-block trend coherence) and tested, USDJPY / EURUSD M1–H1 (2026-12-23)
   V1-T197 DONE       TASK 160 candle transformer (candles as tokens, small encoder, heads) vs boosted trees on hand features, USDJPY / EURUSD M1–H1 (2026-12-24)
   V1-T198 DONE       TASK 161 way forward: probabilistic exits, forecast ceilings, Bollinger / slope-heartbeat ideas reviewed (2026-12-26)
-  V1-T199 BUILT      manual exit bench: blind bar-by-bar replay of base trades, judged against matched random exits (2026-12-26)
+  V1-T199 BUILT      manual exit bench: blind bar-by-bar replay of base trades, judged against matched random exits (2026-12-26); follow-up 1: C / R modes (2026-12-26)
+  V1-T200 DONE       range rule RangeFadeSig: floor / ceiling fade with width, repeats, flat, rejection, break exit; loses (2026-12-26)
   V1-T77..T83 PLANNED  architecture refactor roadmap (TASK 68): BarContext + metrics consolidation, incremental indicators, shared engine + Broker, StateStore keyed by position_id, Signal contract + SignalSet, profiles as data, legacy quarantine; review docs/task68_architecture_review.md (2026-12-08)
   V1-T76 PLANNED     sensor parameters per timeframe (TASK 65 / 66): tunable list + armed-flip experiments E1–E4 (docs/algo.txt §14.10–14.11); notes only, no code (2026-12-07)
   V1-T75 BUILT       logit pass in the touch window (TASK 63 + w follow-up): LogitSensor OR-ed with touch, w = min(1, 30 / TF minutes) (logit_w_for_tf); opt-in profile s10_touch_logit (2026-12-07)
@@ -11574,6 +11575,42 @@ TASK V1-T199:  [B 2026-12-26; tools/manual_exit_bench.py; checks in scratch meb/
   Limits: the user cannot hold past the base exit, so skill at letting winners run is not measured; one base strategy;
     disjoint windows favour shorter trades slightly.
   Status: tool ready, no session played yet, so the premise is still unmeasured.
+  Follow-up 1 (user, 2026-12-26): curve / raider modes. The user mixed two styles in one session: smooth curves (hold
+    until the curve bends or reaches the far edge of its range) and no clear pattern (raid: take the profit when candles
+    and shadows turn). The page now asks C (curve) or R (raider) when a trade opens; no bar advances and no exit is taken
+    before the choice, and it is final. The report adds a "By mode" table, each mode against its own random P/L exits,
+    and --labels gains a mode column. start --no-modes leaves it out; older sessions resume without modes.
+    A new session leaves out trades whose chart was already shown in another session on the same bars and timeframe.
+    Checked: mode gate, lock and restart through the server, real key presses in Chrome, by-mode report on a 40-trade
+    random session; the user's three session files unchanged. The chart starts one bar after the entry fill.
+
+TASK V1-T200:  [B+R 2026-12-26; capp/signals/range_fade.py; scratch rng/ (r.c h.py abl.py grid.py sum.py par.py, not kept)]
+  Range rule: buy the floor, sell the ceiling of a proven sideways range (user, 2026-12-26, after V1-T199 practice)
+  Request: on short noisy frames there is mostly no trend, price sways between support and resistance; capture the
+    repeat motion. This was the original intent of peaks / troughs; peak_trough_sig_v2 became a momentum entry instead.
+    New against V1-T174 'range': width vs cost, repeated touches, sideways now, rejection candle, exit on the break.
+  Built: RangeFadeSig (one closed bar at a time, pips; rules and parameters in the module docstring). Not wired; its
+    break exit is a loss close. Same trades as the C test harness: 6 of 8 runs identical, 2 differ by one trade.
+  Test: USDJPY 2021–26, EURUSD 2024–26, M1 / M5 / M15; next-open fills, 1.41 / 1.0 p cost, swap. Defaults set before
+    the first run (zz 3 ATR, 2 touches, width 5 × cost, rejection on, target 0.8 W, break 0.15 W).
+    net USD, whole sample       UJ M1    UJ M5   UJ M15    EU M1    EU M5   EU M15
+      plain fade (no filter)   −28893    −5605    −4764   −14490    −3388     −916
+      + width, repeats, flat    −3309     −390     −560    −1637     −625      −24
+      full (+ rejection)        −2419     +305     −360    −1073     −400      +77
+        trades                   1822      471      163     1033      258       82
+        gross p / trade (t)  −0.67 (−2.3) +2.50 (2.4) −1.83 (−0.6) −0.03 (−0.2) −0.50 (−0.7) +2.01 (0.7)
+    1944 settings per market (cells with >= 20 trades a year): positive 1 / 2 / 7 / 0 / 3 / 16 %, median −2272 / −781 /
+      −703 / −1026 / −492 / −238. Walk-forward (best setting of the earlier years): −84 / −613 / −279 / −560 / −224 / −511.
+    USDJPY M5 lead: a narrow island (only zz 3 ATR with 2 close touches; 40 % of its 81 neighbours positive, median
+      −102), not in EURUSD M5: treat as chance.
+  Reading: the filters cut the loss by cutting trades, not by a better side: gross per trade stays ≈ 0, as for a coin.
+    A third touch does not help (median gross on UJ M5 −1.07 p vs −0.26 with two). The rejection candle helps a little
+    (UJ M5 median gross −0.66 → −0.32 p). On USDJPY M1 the edges break slightly more often than they hold (following
+    instead: gross +0.67 p, t 2.3, half the cost). The sway is visible once drawn; its next turn is not predictable
+    from the level, the touches or the candle.
+  Limits: fixed 0.3 p spread (night ranges cost more; dropping 20–23 UTC changes nothing); automated exits only, the
+    user's manual exit and choice of range are not tested.
+  Not wired, no profile.
 
 ================================================================================
 10. TASK STATUS BOARD (update as work lands)
@@ -11640,6 +11677,7 @@ TASK V1-T199:  [B 2026-12-26; tools/manual_exit_bench.py; checks in scratch meb/
   V1-T195  R+B     DONE        InflectionTurn v2 (default; model="v1" kept, pinned in InflectionTurnSig / exit ensemble / exit_bench): causal zz4 leg state + p_turned / leg_now; test UJ 2024–26 / EU 2025–26 M1–H1: p_next5 AUC .64–.72 (v1 .61–.64), p_recent .87–.91 (.83–.85), p_turned .73–.77, leg right 69–73 % (65–68 %), bars rank rho .15–.31 (.08–.16) but count ≈ constant; not wired; follow-up 1: p_turned against the trade as a profit-gated exit layer loses to a matched random exit (beats it 3 / 10 on the 8 h rule, 2 / 10 on KineticV4, z >= 1 in 0), a deep-pullback flag (Jaccard 0.79 with pullback depth); the confirmed zz4 leg against the trade is a thin vote (5–6 / 10); its value as an input to other metrics untested there; follow-up 2: as an input to trend persistence (V1-T191, ends within 2 h) p_turned adds +0.004 … +0.006 AUC on M30 / H1 of both pairs (every test year, Brier −2 … −4 %), ≈ 0 on M1 / M5 (zz4 legs far shorter than the 8 h trend), and age + speed + p_turned ≈ the full strength / health model on M15–H1; nothing built
   V1-T196  R+B     DONE        correlation metric tuned (192 variants vs a hindsight present-state truth, ER t±10 / t±25): best = direction block, levels, N 50, recency weighted (trend_coherence_series, weighting="ew"): rho 0.14–0.19 vs default 0.05–0.09, = past ER20, adds +0.00 to past ER / ADX (+0.01–0.03 at t±25); as an exit layer a thin coin like the default and past ER (beats random 4–7 / 10); defaults unchanged; not wired
   V1-T197  B+R     DONE        TASK 160 candle transformer (capp/physics/ml/candle_transformer.py: causal candle tokens, 3-layer encoder d 64, heads next candle / zz4 turn next 5 / last 3, one pooled model M1–H1): next candle = size not side (direction AUC ≤ 0.53), log loss ties boosted on UJ, beats it on EU M15–H1; turn heads below InflectionTurn v2 / boosted (turn5 0.59–0.66, recent 0.72–0.79 vs 0.90–0.92), stacking adds 0; 192-candle window worse; as exit / entry filter ties or trails boosted on hand features (hand exit filter on the 8 h rule beats random 6 / 10, z >= 1 4, +247; hand entry filter 8 / 10); not wired; follow-up 1: pretrained Kronos-mini (4.1M) / TTM r2 (0.8M) zero-shot, frozen and fine-tuned, test from 2024-07 (after Kronos's pretraining): fine-tuned Kronos best deep turn reading (turn5 0.61–0.67, recent 0.79–0.82) but below hand / InflectionTurn v2, next candle ties (size not side), frozen adds 0 to hand; nothing built; follow-up 2: scale check Kronos-small (24.7M) fine-tuned the same way: turn5 +0.003 … +0.019 (0 / 10 cells >= +0.02), recent +0.011 … +0.027 over Kronos-mini, still 0.07–0.09 below hand / InflectionTurn v2, next candle unchanged; Kronos-base not tried
+  V1-T200  B+R     DONE        range rule RangeFadeSig (capp/signals/range_fade.py): walk-forward negative on USDJPY / EURUSD M1 / M5 / M15, gross ≈ 0 (a coin); USDJPY M5 +305 is a narrow island; not wired
   V1-T199  B       BUILT       manual exit bench tools/manual_exit_bench.py: blind browser replay of 150 8 h rule trades, decisions logged as labels, report vs base and matched random exits (calibrated: coin z ≈ 0 ± 1); no session played yet
   V1-T198  R+D     DONE        TASK 161 way forward reviewed, no code: a perfect inhale-end call is worth a lot for winners (+3039 median over random, 8 / 8 cells) but only within ±1 bar, for losers the exhale end is the better exit; boosted metric forecasts (AUC 0.72–0.98) equal a flat-price projection of the MA, so they carry no price information and do not pay as exits (steps 1–3: 19 / 36 layers beat random, none z >= 2); Bollinger width = the StdDev breath (r 0.98–0.99), band pair and detrended slope heartbeat add nothing (no frequency beyond a random-sign surrogate); no manual close is recorded, so a manual exit bench is proposed first
   V1-T135  B+A     DONE        InflectionTurn metric capp/physics/inflection.py (TASK 118): P(turn next 5) AUC 0.63–0.66, breath inputs add nothing, no direction edge; not wired
