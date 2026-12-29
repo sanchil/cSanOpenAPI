@@ -884,6 +884,7 @@ Out of scope (unless a task explicitly reopens them):
   V1-T203 DONE       TASK 162: heartbeat flips, recency-weighted slopes and skew, with probabilities (2026-12-29)
   V1-T204 DONE       heartbeat as inputs of the boosted metric (1 / 2 / 5 h views), walk-forward; rollover spread trap (2026-12-29)
   V1-T205 DONE       raider as a pure candle signal: last 1 / 2 / 3 / 5 candles, + volume, + ATR (study, 2026-12-29)
+  V1-T206 DONE       TASK 163: candle dynamism (how a candle forms), tradability measure; found G30 (live close = low) (2026-12-29)
   V1-T77..T83 PLANNED  architecture refactor roadmap (TASK 68): BarContext + metrics consolidation, incremental indicators, shared engine + Broker, StateStore keyed by position_id, Signal contract + SignalSet, profiles as data, legacy quarantine; review docs/task68_architecture_review.md (2026-12-08)
   V1-T76 PLANNED     sensor parameters per timeframe (TASK 65 / 66): tunable list + armed-flip experiments E1–E4 (docs/algo.txt §14.10–14.11); notes only, no code (2026-12-07)
   V1-T75 BUILT       logit pass in the touch window (TASK 63 + w follow-up): LogitSensor OR-ed with touch, w = min(1, 30 / TF minutes) (logit_w_for_tf); opt-in profile s10_touch_logit (2026-12-07)
@@ -1012,6 +1013,20 @@ Notes on T11 residual (resolved 2026-10-12):
   G28 [OPEN 2026-12-08, TASK 68 / V1-T77, T79] Duplicate functionality:
       MA slope in pips ×5, CLV ×3, EMA ×3; executor policy and bar pipeline
       duplicated between CTraderApp / OrderExecutor and tools/replay.py.
+  G30 [FIXED 2026-12-29, takes effect at the next start; found in TASK 163] Live M1 bars close at their low. In logs/tickvol_*.csv 97.8 % of 12 625 live bars since
+    2026-12-01 have close = low (true bars: 10 %); open, high, low and volume are right, bars from a history reload are right.
+    Cause (from the code and the data, not yet seen on the wire): the trendbar inside a live spot event carries no deltaClose;
+    decode_trendbar reads the missing field as 0, so close = low. Hits everything that reads live closes: candle vote, retention
+    exit (bar close), indicators, tick volume CLV, regime, dataset, ML rows. December replayed on true closes and on close = low
+    (7 slices): candle profile 1647 / 1659 trades, only 825 the same entry; guard 76 / 94, 9 the same (path dependent). Replays,
+    benches and studies use history bars and are not affected. Live results and logged signals before the fix don't show the
+    strategies as specified.
+    Fix (capp/ctraderapp.py): _fill_live_close: no deltaClose in a live trendbar (HasField; a sent zero stays valid) → close = the
+    cached bid inside low … high; _touch_forming_close: a bid without a trendbar moves the forming close if its server time lies
+    in that bar. The log says once 'live trendbars carry no close: using the bid', which confirms the cause on the wire.
+    Test: 1 500 M1 bars played through on_tick as spot events (no deltaClose / with it / last price without a trendbar / ask-only
+    events): all 1 497 closed bars equal the true ones in each case; before the fix 8.9 % (= the true share of close = low).
+    To check after the next live start: close = low in logs/tickvol_<day>.csv back at ≈ 10 %.
   G29 [OPEN 2026-12-08, TASK 68 / V1-T80] Only Strategy_10 state persists,
       matched by side + fill price; ProfitTrail and Strategy_6 HSig state are
       lost on restart; the cTrader position_id is known but unused.
@@ -11771,6 +11786,16 @@ TASK V1-T202:  [B 2026-12-28; tools/manual_raid_bench.py; checks in scratch (cal
       same number of candles, other timeframe: 60 on M1 / M5 0.72 / 0.71; 100 on M1 / M15 0.62 / 0.60; 20 on M5 / M15 0.76 / 0.75
     So the stretch of market in view sets the trend reading and the timeframe hardly matters (0.50 = unrelated). This holds for the
       trend side; single candles, shadows and the cost against the candle size still depend on the timeframe. In CLAUDE.md.
+  Follow-up 4 (user, 2026-12-29): the bench keeps the rules. start --guard [pct | pips] (off by default, stored in the session): after
+    every closed bar the raid is closed at the next open if the close is 2 ATR (at entry) or more against it, or if closeOnProfit %
+    (armed at 2.78 p, 95 %) or its pip twin (5 p / 2 p) fires. The user picks the entry and may leave early. The chart shows both
+    levels, the header what closed the last raid. One rule for session and report (guard_fire).
+    Report: exits of the guard are not the user's decisions; the random exits run under the same guard; closes by loss cut and by
+    profit guard are listed apart.
+    Verified: reports of raid_m5 and raid_m5b byte-identical; 24 simulated sessions (M5 / M1, both guards): every guard close on
+      the same bar as guard_exits, resume identical, exit z of no-skill players +0.25 (SD 1.20) on M5, +0.09 (0.83) on M1; Chrome
+      keys, levels, messages and a restart in mid-session.
+    Expect: the guard limits the damage, it doesn't create an edge (follow-up 1); such a session mainly tests the entries.
 
 TASK V1-T203:  [R+B 2026-12-29; capp/physics/heartbeat.py heartbeat_beats; scratch hb/ (lib s1 s2 s3 fit plot fade .py, not kept)]
   Heartbeat metric: flips, recency-weighted slopes, their skew, probabilities (TASK 162)
@@ -11888,6 +11913,38 @@ TASK V1-T205:  [STUDY 2026-12-29; nothing built; scratch hb/raid.py, not kept]
     the side is far below the cost on M1 / M5, as in V1-T201 and V1-T197. More candles help a little (1 → 5), volume hardly.
     Fixed 1 / 5 bar exits; small targets and cuts were tested in V1-T202 follow-up 2 (gross ≈ 0). The hand's own reading is not tested here.
 
+TASK V1-T206:  [R+B 2026-12-29; capp/physics/candle_dynamism.py; chart logs/candle_dynamism_task163.png (local); scratch dy/ (dyn comp ver .py, not kept)]
+  Candle dynamism and tradability (user, TASK 163)
+  Idea (user): in the coin-toss view (5–20 candles) a finished candle shows body and shadows but not its dynamism. Read the live candle
+    per tick, or per minute on M5, with the heartbeat: colour = sign, body = amplitude, shadows and place of the body as extra,
+    newest data first; aim: a tradability measure of the candle finished at t1.
+  Data: M5 / M15 / M30 candles from their M1 bars, USDJPY 2021–26, EURUSD 2024–26, New York 15–19 h left out. No tick paths exist
+    (the bot logs tick totals per minute only); checked on those for M1.
+  Distribution against a coin toss (each minute mirrored at random), M15 USDJPY: body spread, shadow share and the minute of the high
+    lie on top of each other (body middle 80 % ±0.8 ATR both). Colour flips 1.49 vs 1.60 a candle, minute flips 0.465 vs 0.458,
+    efficiency 0.26 vs 0.27, |body| / range 0.467 vs 0.478: a touch more slipping back than chance, same on EURUSD.
+  Does dynamism add to the finished shape? 22 readings (flips, weighted body, drift, skew, body place, fresh shadows, time of high / low,
+    late push, roughness, minute range, volume split …), boosted trees walk-forward against shape + ATR + volume; control = the
+    dynamism of candles 37 days earlier. AUC over the 12 cells (2 pairs, 3 timeframes, 1 / 5 candles ahead):
+      big move (>= 3 x cost)  M5 +0.000 … +0.002, M15 +0.001 … +0.007, M30 +0.006 … +0.011; t vs control +1.9 … +11.1
+      clean move (net / path) 0.50 with and without
+      side                    0.493 … 0.510 with, 0.494 … 0.509 without; surest 5 % −1.6 … +1.7 p, below cost except one cell (t 1.6)
+      single readings on side: body and weighted drift 0.49 on USDJPY (the known slip back), flips 0.50.
+  Live candle, at 60 % of its life: P(closes green) = Φ(body so far / (σ √minutes left)) is right (AUC 0.87–0.88; said 0.93, true
+    0.91); dynamism adds 0.000 … +0.003. Side of the rest of the candle 0.49–0.52. Size of the rest: 0.54 / 0.55 before the candle,
+    0.66 / 0.65 (USDJPY / EURUSD M15) with the size of the minutes so far, nothing more from the other readings.
+  Ticks on M1 (9 636 bars, 2–18 December, true closes): quote count reads size (0.70–0.79), less than ATR (0.75–0.86); up / down balance
+    of the quotes reads neither side (0.48–0.51) nor size.
+  Built: candle_dynamism(open, high, low, close, atr, cost, horizon) → minute_range, colour_flips, step_flips, w_body, tradability.
+    tradability = σ(−1.45 + 1.677 ln(ATR √H / (3 cost)) + 0.911 ln(minute range √k / ATR)) = P(net move over H candles >= 3 x cost).
+    One formula for both pairs, M5–M30, H 1 and 5; AUC 0.678 on later years (ATR alone 0.651, ATR + candle range 0.669; flips and
+    efficiency add 0.000). Calibrated for H 1 (said 0.50 / 0.68 / 0.86, true 0.52 / 0.67 / 0.81), too low at the low end for H 5 on EURUSD.
+  Reading: the idea holds for size, not for side. The useful part of the dynamism is the size of the inner beats: a candle built from
+    large minutes is followed by larger candles than one with the same shape built from small ones. It gates a raid (can the move pay the
+    cost), it doesn't pick it. Not wired; not tested as a gate on trades.
+  Limits: minutes, not ticks, inside M5+; a tick path study needs tick recording or a tick history download.
+  Side finding: G30, live bars closed at their low (fixed the same day).
+
 ================================================================================
 10. TASK STATUS BOARD (update as work lands)
 ================================================================================
@@ -11956,7 +12013,8 @@ TASK V1-T205:  [STUDY 2026-12-29; nothing built; scratch hb/raid.py, not kept]
   V1-T203  R+B     DONE        TASK 162 heartbeat_beats (capp/physics/heartbeat.py): flips ≈ a random walk (0.341 vs 0.335) and forecast nothing; exponential recency weighting reads the present leg better (AUC 0.71 → 0.79) with a calibrated p_up; the weighted skew is the weighted drift again (rho 0.73, weaker); nothing about the next price, no gain in a probability model, exit layers ≈ random; not wired; follow-up 1: M1–M5 with 1 / 2 / 5 h windows: the same, p_up scaled by √(n / 20) stays calibrated
   V1-T204  B+R     DONE        heartbeat_series + opt-in category "heartbeat" in BoostedMetric: helps the size of the next move on M1 (move AUC +0.01 … +0.02), mostly long-view volatility; not the side, not on M5; surest-pick profits sit in the rollover hour and vanish at logged spreads
   V1-T205  STUDY   DONE        raider candles: the last 1–5 candles hold what little side there is (AUC 0.50–0.512, surest picks < cost), ATR holds trade / no trade (big-move AUC 0.68–0.87); nothing built
-  V1-T202  B       BUILT       manual raid bench tools/manual_raid_bench.py (M1–M5): the user picks side, moment and exit on blind 4 h hunts; entries vs the same raids on random similar days, exits vs random exits at the user's own pace (no-skill players z ≈ 0, SD ≈ 1); raid_m5: −288 USD, entry z −1.47, exit z −1.02 (losers held to the limit); follow-up 1: profit guards (% and pip twin) + loss cut change the shape, not the total: 0 of 144 settings beat the cost in any of 8 cells; GUARDS table in the report; follow-up 2: penny profits with quick cuts on M1 / M5 lose the cost, zigzag or not; raid_m5b: −247 USD, entry z −0.05; on both sessions closeOnProfit % beats the hand (t +2.3), nothing pays; follow-up 3: the stretch in view, not the timeframe, sets the trend reading
+  V1-T206  R+B     DONE        TASK 163 candle_dynamism (capp/physics/candle_dynamism.py): candles form like coin tosses; dynamism adds a little on size (M15 / M30 AUC +0.005 … +0.011), nothing on side; tradability = f(ATR / cost, minute range) calibrated; G30 found
+  V1-T202  B       BUILT       manual raid bench tools/manual_raid_bench.py (M1–M5): the user picks side, moment and exit on blind 4 h hunts; entries vs the same raids on random similar days, exits vs random exits at the user's own pace (no-skill players z ≈ 0, SD ≈ 1); raid_m5: −288 USD, entry z −1.47, exit z −1.02 (losers held to the limit); follow-up 1: profit guards (% and pip twin) + loss cut change the shape, not the total: 0 of 144 settings beat the cost in any of 8 cells; GUARDS table in the report; follow-up 2: penny profits with quick cuts on M1 / M5 lose the cost, zigzag or not; raid_m5b: −247 USD, entry z −0.05; on both sessions closeOnProfit % beats the hand (t +2.3), nothing pays; follow-up 3: the stretch in view, not the timeframe, sets the trend reading; follow-up 4: --guard (2 ATR cut + closeOnProfit by the bench)
   V1-T201  STUDY   DONE        raider candle readings M1 / M5: candle size tells whether a move can pay (AUC 0.83-0.85), shape and side are a coin; after a huge opposite candle 0.50, slight pullback after a fast run (0.47-0.48); exit into strength untested; nothing built
   V1-T200  B+R     DONE        range rule RangeFadeSig (capp/signals/range_fade.py): walk-forward negative on USDJPY / EURUSD M1 / M5 / M15, gross ≈ 0 (a coin); USDJPY M5 +305 is a narrow island; not wired
   V1-T199  B       BUILT       manual exit bench tools/manual_exit_bench.py: blind browser replay of 150 8 h rule trades, decisions logged as labels, report vs base and matched random exits (calibrated: coin z ≈ 0 ± 1); raider1 z +0.46 (break-even), wide z +1.17 (+861 USD, base +1059)

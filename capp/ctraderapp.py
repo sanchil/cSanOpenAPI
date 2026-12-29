@@ -141,6 +141,7 @@ class CTraderApp:
         # V1-T39: symbols with live trendbars flowing (no synthetic fallback),
         # and symbols reloading history after a bar gap (host sleep / stall)
         self._live_seen: set = set()
+        self._no_live_close: set = set()          # symbols whose live trendbars carry no deltaClose (G30)
         self._resyncing: set = set()
         # V1-T42: one number per session build (on_init); callbacks of an
         # older session (connection dropped mid-init) are ignored
@@ -656,6 +657,7 @@ class CTraderApp:
         # spot often has no trendbar, and a synthetic bar would commit the
         # stale pre-sleep minute (V1-T39).
         if symbol_id in self._live_seen:
+            self._touch_forming_close(symbol_id, message)
             return
         if not (hasattr(message, "bid") and hasattr(message, "ask")):
             return
@@ -686,6 +688,7 @@ class CTraderApp:
             return  # history reload in flight; it replaces the series
         decoded = decode_trendbar(bar)
         data = self.hist_bars[symbol_id]
+        self._fill_live_close(symbol_id, bar, decoded, data)
         minutes = decoded["utc_minutes"]
         prev = self._last_live_bar_minutes.get(symbol_id)
 
@@ -735,6 +738,39 @@ class CTraderApp:
             # Live cycle is async (PnL fetch first); logging happens in finish
             self.run_signal_cycle(data, symbol_id, execute=True, log_bar=True)
             self._fire_on_bar_event()
+
+    # ------------------------------------------- close of the forming bar (G30)
+    def _fill_live_close(self, symbol_id: int, bar, decoded: dict, data: IndData) -> None:
+        """Live trendbars can come without deltaClose; decoded as 0 it would put the close at the low (G30).
+        Then the close is the current bid (bars are bid prices), kept inside low … high."""
+        try:
+            if bar.HasField("deltaClose"):
+                return
+        except (AttributeError, ValueError):
+            return
+        price = self.quotes.get(symbol_id, (0.0, 0.0))[0]
+        if price <= 0:                           # no bid yet: the bar's last known close, else its open
+            same = data.time and data.time[-1] == decoded["time"]
+            price = data.close[-1] if same else decoded["open"]
+        decoded["close"] = min(max(price, decoded["low"]), decoded["high"])
+        if symbol_id not in self._no_live_close:
+            self._no_live_close.add(symbol_id)
+            self._note(f"ℹ️  [{self.symbol_map.get(symbol_id, f'ID_{symbol_id}')}] live trendbars carry no close: using the bid")
+
+    def _touch_forming_close(self, symbol_id: int, message) -> None:
+        """A bid without a trendbar moves the forming bar's close, if its server time lies inside that bar (G30)."""
+        data = self.hist_bars[symbol_id]
+        ms = int(getattr(message, "timestamp", 0) or 0)
+        if symbol_id not in self._no_live_close or symbol_id in self._resyncing or not (ms and data.time):
+            return
+        if not message.HasField("bid"):
+            return
+        ts = datetime.fromtimestamp(ms / 1000.0, timezone.utc).replace(tzinfo=None)
+        if 0 <= (ts - data.time[-1]).total_seconds() < int(self.bar_interval or 60):
+            bid = self.quotes[symbol_id][0]
+            data.close[-1] = bid
+            data.high[-1] = max(data.high[-1], bid)
+            data.low[-1] = min(data.low[-1], bid)
 
     # ------------------------------------------------- bar gap resync (V1-T39)
     def _resync_history(self, symbol_id: int, gap_min: int, decoded: dict) -> None:

@@ -17,6 +17,9 @@ Commands
   python tools/manual_raid_bench.py report [--session NAME] [--labels labels.csv]
   Keys: → next bar, ↑ four bars, space play / pause, B buy, S sell, X exit, N skip to the next hunt (only while flat),
   Z wide / close view. A hunt opens wide (--days, a week); a raid zooms in to the last 120 bars.
+  --guard: the bench keeps the rules, you judge the entry and may leave early. After every closed bar it closes the raid at
+  the next open if the close is 2 ATR (at entry) or more against you, or if the profit guard fires (pct = closeOnProfit %,
+  pips = its pip twin). Set when the session is created; the chart shows both levels.
 A session is one append-only file, logs/manual_raids/<session>.jsonl. Don't read it before you finish: it holds the dates.
 
 Report
@@ -26,6 +29,7 @@ Report
            entry and exit.
   Exits    Your entries, left at random at your own pace: at each bar's close the chance to leave is your own exit rate,
            one rate for bars in profit after costs and one for the others. Its mean is computed exactly.
+           In a --guard session the random exits run under the same guard, and its closes don't count as your decisions.
   Guards   Your entries closed by fixed rules instead: closeOnProfitPercentageSIG as live (armed at a 2.78 p peak, closes
            below 95 % of it), its pip twin (armed at 5 p, gives back 2 p), each alone, with your own loss cuts, and with
            a loss cut at 2 ATR. t >= 2: your exits beat the guard; <= −2: the guard beats you.
@@ -59,7 +63,14 @@ MAIN_H = 60
 SEEDS = 2000
 TOPS = {"closeOnProfit %": dict(arm=2.78, keep=0.95),           # live closeOnProfitPercentageSIG
         "closeOnProfit pips": dict(arm=5.0, give=2.0)}          # its pip twin; both fixed before the first session
+GUARD = {"pct": "closeOnProfit %", "pips": "closeOnProfit pips"}      # --guard
 CUT_ATR = 2.0                                                   # loss cut of the guards, in ATR at entry
+
+
+def guard_fire(up, best, arm=None, keep=None, give=None, cut=None):
+    """(profit guard fires, loss cut fires) at a close: up = pips now, best = best close so far; see guard_exits."""
+    top = (best > arm) & (up < keep * best if keep is not None else up <= best - give) if arm is not None else up != up
+    return top, (up <= -cut if cut is not None else up != up)
 
 
 # ------------------------------------------------------------------ session
@@ -128,14 +139,28 @@ class RaidSession:
         self.mk = mk or market(self.cfg)
         self.H, self.C, self.W = bars_of(self.cfg, self.mk.m)
         self.t0 = np.searchsorted(self.mk.t, np.array([h[0] for h in self.cfg["hunts"]], dtype=self.mk.t.dtype))
+        g = self.cfg.get("guard")                # None or dict(kind, cut in ATR)
+        self.top, self.cut = (TOPS[GUARD[g["kind"]]], g["cut"]) if g else ({}, None)
+        self.last = None                         # (what closed the last raid, its gross pips)
         self.i, self.pos, self.raids, self.rows = 0, None, [], []     # rows: (hunt, t, in trade, action) per decision
         self.t = int(self.t0[0])
         for ev in lines[1:]:
             self._apply(ev)
 
-    def _close(self, x):
-        self.raids.append((self.i, self.pos[0], x, self.pos[1]))
+    def _close(self, x, why):
+        e, side = self.pos
+        self.raids.append((self.i, e, x, side))
+        self.last = why, float(side * (self.mk.o[x] - self.mk.o[e]))
         self.pos = None
+
+    def _guard(self):
+        """What the session's guard says at the close of the last shown bar: None, 'loss cut' or 'profit guard'."""
+        if self.cut is None or not self.pos:
+            return None
+        e, side = self.pos
+        up = side * (self.mk.c[e:self.t + 1] - self.mk.o[e])
+        top, bottom = guard_fire(up[-1], up.max(), cut=self.cut * self.mk.atr[e - 1], **self.top)
+        return "loss cut" if bottom else "profit guard" if top else None
 
     def _next(self):
         self.i += 1
@@ -153,9 +178,14 @@ class RaidSession:
             if act in ("buy", "sell"):
                 self.pos = (self.t, 1 if act == "buy" else -1)
             elif act == "exit":
-                self._close(self.t)
+                self._close(self.t, "you")
             elif self.pos and self.t == self.pos[0] + self.C:
-                self._close(self.t)
+                self._close(self.t, "time limit")
+                break
+            why = self._guard()
+            if why:                              # decided at this close, filled at the next open
+                self.t += 1
+                self._close(self.t, why)
                 break
             if not self.pos and self.t >= self.t0[self.i] + self.H:
                 break
@@ -208,7 +238,8 @@ class RaidView:
     def state(self, hunt=None, t=None):
         """Page state; with the page's own hunt and row only the bars it lacks are sent."""
         s, mk = self.ses, self.mk
-        out = dict(total=s.cfg["n"], raids=len(s.raids), done=s.done, i=s.i)
+        out = dict(total=s.cfg["n"], raids=len(s.raids), done=s.done, i=s.i,
+                   last=s.last and dict(why=s.last[0], up=round(s.last[1], 1)))
         if s.done:
             return out
         a = int(s.t0[s.i]) - s.W
@@ -226,6 +257,10 @@ class RaidView:
             up = side * (mk.c[e:s.t + 1] - mk.o[e])
             out["pos"] = dict(side=side, bar=int(e - a), price=round(float(mk.o[e] - p0), 2), held=int(s.t - e + 1),
                               up=round(float(up[-1]), 1), peak=round(float(up.max()), 1), low=round(float(up.min()), 1))
+            if s.cut is not None:                # guard levels in pips from the entry; the top one once it is armed
+                b = float(up.max())
+                top = None if b <= s.top["arm"] else b * s.top["keep"] if "keep" in s.top else b - s.top["give"]
+                out["pos"].update(cut=round(-s.cut * float(mk.atr[e - 1]), 2), top=None if top is None else round(top, 2))
         return out
 
     def post(self, q):
@@ -260,19 +295,21 @@ async function go(act,n){if(busy||!S||S.done)return;if(act==='exit'?!S.pos:act!=
 function zoom(){if(!S||S.done)return;V=V==='wide'?'close':'wide';show()}
 function show(){if(S.done){stop();$('ft').style.display='none';$('hd').innerHTML='';$('wrap').innerHTML='<p id="msg" style="padding-top:30vh">'+(S.raids>=S.total?'All '+S.total+' raids are done.':'No hunts are left: '+S.raids+' raids done.')+' Stop the tool with Ctrl+C in the terminal and run the report command.</p>';return}
  const p=S.pos;['buy','sell','next'].forEach(i=>$(i).style.display=p?'none':'');$('exit').style.display=p?'':'none';$('zoom').textContent=V==='wide'?'Close view (Z)':'Wide view (Z)';
- $('hd').innerHTML=(p?`<b>${p.side>0?'BUY':'SELL'}</b><span>now <b>${f(p.up)} p</b></span><span>best close <b>${f(p.peak)} p</b></span><span>worst close <b>${f(p.low)} p</b></span><span>held <b>${p.held}</b> bars</span>`:'<b>No trade</b>')+`<span>ATR <b>${S.atr}</b> p (${S.tf})</span><span>cost <b>${S.cost}</b> p</span><span style="margin-left:auto">hunt ${S.i+1}, ${S.raids} of ${S.total} raids done</span>`;draw()}
+ $('hd').innerHTML=(p?`<b>${p.side>0?'BUY':'SELL'}</b><span>now <b>${f(p.up)} p</b></span><span>best close <b>${f(p.peak)} p</b></span><span>worst close <b>${f(p.low)} p</b></span><span>held <b>${p.held}</b> bars</span>`:'<b>No trade</b>'+(S.last&&S.raids?`<span>last raid <b>${f(S.last.up)} p</b>, closed by ${S.last.why==='you'?'you':'the '+S.last.why}</span>`:''))+`<span>ATR <b>${S.atr}</b> p (${S.tf})</span><span>cost <b>${S.cost}</b> p</span><span style="margin-left:auto">hunt ${S.i+1}, ${S.raids} of ${S.total} raids done</span>`;draw()}
 function draw(){if(!S||S.done)return;const d=devicePixelRatio||1,W=cv.clientWidth,H=cv.clientHeight;cv.width=W*d;cv.height=H*d;const g=cv.getContext('2d');g.scale(d,d);g.font='12px system-ui';
  const L=14,R=62,T=B.c.length,p=S.pos,first=V==='wide'?0:Math.max(0,Math.min(T-120,p?p.bar-20:T)),q=V==='wide'?Math.max(1,Math.ceil(T/((W-L-R)/3))):1;
  const D={o:[],h:[],l:[],c:[],slow:[],fast:[],sd:[],rsi:[]};for(let a=first;a<T;a+=q){const z=Math.min(T,a+q)-1;let h=-1e9,l=1e9;for(let i=a;i<=z;i++){h=Math.max(h,B.h[i]);l=Math.min(l,B.l[i])}
   D.o.push(B.o[a]);D.h.push(h);D.l.push(l);for(const k of['c','slow','fast','sd','rsi'])D[k].push(B[k][z])}
  const N=D.c.length,slot=(W-L-R)/Math.max(N+4,60),X=i=>L+(i+.5)*slot,pH=H*.66,sd0=H*.69,sdH=H*.13,r0=H*.85,rH=H*.13,rng=(a,b)=>{let lo=1e9,hi=-1e9;for(let i=0;i<N;i++){lo=Math.min(lo,a[i]);hi=Math.max(hi,b[i])}return[lo,hi]};
- let[lo,hi]=rng(D.l,D.h);if(p){lo=Math.min(lo,p.price-S.cost);hi=Math.max(hi,p.price+S.cost)}const pad=(hi-lo)*.06||1;lo-=pad;hi+=pad;const Y=v=>8+(hi-v)/(hi-lo)*(pH-16);
+ let[lo,hi]=rng(D.l,D.h);const gl=p&&p.cut!==undefined?[['loss cut',p.cut],['guard',p.top]].filter(z=>z[1]!==null).map(z=>[z[0],p.price+p.side*z[1]]):[];
+ if(p){for(const v of[p.price-S.cost,p.price+S.cost,...gl.map(z=>z[1])]){lo=Math.min(lo,v);hi=Math.max(hi,v)}}const pad=(hi-lo)*.06||1;lo-=pad;hi+=pad;const Y=v=>8+(hi-v)/(hi-lo)*(pH-16);
  const line=(x1,y1,x2,y2,c,w,ds)=>{g.strokeStyle=c;g.lineWidth=w;g.setLineDash(ds||[]);g.beginPath();g.moveTo(x1,y1);g.lineTo(x2,y2);g.stroke();g.setLineDash([])};
  const txt=(s,x,y,c)=>{g.fillStyle=c||css('--mut');g.fillText(s,x,y)};
  const raw=(hi-lo)/6,mag=10**Math.floor(Math.log10(raw)),st=[1,2,5,10].map(k=>k*mag).find(k=>k>=raw);
  for(let v=Math.ceil(lo/st)*st;v<=hi;v+=st){line(L,Y(v),W-R,Y(v),css('--grid'),1);txt(Math.round(v*10)/10+' p',W-R+8,Y(v)+4)}
  if(p){const ex=X(Math.floor((p.bar-first)/q))-slot/2;line(ex,8,ex,H-4,css('--mut'),1,[2,4]);txt('entry',ex+4,18);
-  line(ex,Y(p.price),W-R,Y(p.price),css('--ink'),1,[6,4]);line(ex,Y(p.price+p.side*S.cost),W-R,Y(p.price+p.side*S.cost),css('--mut'),1,[3,3])}
+  line(ex,Y(p.price),W-R,Y(p.price),css('--ink'),1,[6,4]);line(ex,Y(p.price+p.side*S.cost),W-R,Y(p.price+p.side*S.cost),css('--mut'),1,[3,3]);
+  for(const[nm,v]of gl){line(ex,Y(v),W-R,Y(v),css('--fast'),2,[8,4]);g.fillStyle=css('--bg');g.fillRect(W-R+2,Y(v)-9,R-2,18);txt(nm,W-R+4,Y(v)+4,css('--ink'))}}
  const cu=css('--up'),cd=css('--dn'),bg=css('--bg'),bw=Math.max(1,slot*.68);for(let i=0;i<N;i++){const u=D.c[i]>=D.o[i],c=u?cu:cd;line(X(i),Y(D.h[i]),X(i),Y(D.l[i]),c,1);
   const y1=Y(Math.max(D.o[i],D.c[i])),y2=Y(Math.min(D.o[i],D.c[i]));g.fillStyle=u&&bw>3?bg:c;g.fillRect(X(i)-bw/2,y1,bw,Math.max(1,y2-y1));if(u&&bw>3){g.strokeStyle=c;g.lineWidth=1.2;g.strokeRect(X(i)-bw/2,y1,bw,Math.max(1,y2-y1))}}
  const path=(a,YY,c)=>{g.strokeStyle=c;g.lineWidth=2;g.beginPath();a.forEach((v,i)=>i?g.lineTo(X(i),YY(v)):g.moveTo(X(i),YY(v)));g.stroke()};
@@ -321,19 +358,21 @@ def moved_raids(mk, raids, spans, t_from, seed=0, seeds=SEEDS):
     return tot
 
 
-def paced_exits(mk, raids, cap, cost):
-    """Exact mean and variance per raid of leaving at random at the user's own two exit rates (see Report)."""
+def paced_exits(mk, raids, cap, cost, G):
+    """Exact mean and variance per raid of leaving at random at the user's own two exit rates (see Report).
+
+    G: fill row per raid of the forced close (time limit or the session's guard); no decision is left after G − 2."""
     E, X, S = (np.array([r[j] for r in raids]) for j in (1, 2, 3))
     T = E[:, None] + np.arange(cap - 1)                          # decision rows; a fill is at T + 1
     prof = S[:, None] * (mk.c[T] - mk.o[E][:, None]) > cost
-    upto = T <= X[:, None] - 1
-    forced = X - E >= cap
+    upto = T <= np.minimum(X - 1, G - 2)[:, None]
+    forced = X >= G
     last = np.arange(len(raids)), np.minimum(X - 1 - E, cap - 2)
     rate = [((prof[last] == p) & ~forced).sum() / max(1, (upto & (prof == p)).sum()) for p in (True, False)]
     h = np.where(prof, *rate)
     alive = np.cumprod(1 - h, axis=1)
     P = np.c_[h * np.c_[np.ones(len(raids)), alive[:, :-1]], alive[:, -1]]       # last column: held to the cap
-    g = S[:, None] * (mk.o[E[:, None] + np.arange(1, cap + 1)] - mk.o[E][:, None])
+    g = S[:, None] * (mk.o[np.minimum(E[:, None] + np.arange(1, cap + 1), G[:, None])] - mk.o[E][:, None])
     mean = (P * g).sum(1)
     return mean, (P * g ** 2).sum(1) - mean ** 2, prof[last], rate
 
@@ -346,16 +385,12 @@ def guard_exits(mk, E, S, cap, arm=None, keep=None, give=None, cut=None):
     bottom  close at −cut or worse (pips, one number or one per trade)"""
     T = E[:, None] + np.arange(cap - 1)
     up = S[:, None] * (mk.c[T] - mk.o[E][:, None])
-    fire = np.zeros(up.shape, bool)
-    if arm is not None:
-        best = np.maximum.accumulate(up, axis=1)
-        fire |= (best > arm) & (up < keep * best if keep is not None else up <= best - give)
-    if cut is not None:
-        fire |= up <= -np.broadcast_to(cut, E.shape)[:, None]
+    cut = None if cut is None else np.broadcast_to(cut, E.shape)[:, None]
+    fire = np.logical_or(*guard_fire(up, np.maximum.accumulate(up, axis=1), arm, keep, give, cut))
     return np.where(fire.any(1), E + fire.argmax(1) + 1, E + cap)
 
 
-def score(mk, raids, cap, cost, t_from, seeds=SEEDS):
+def score(mk, raids, cap, cost, t_from, G, seeds=SEEDS):
     """All numbers of the report (pips)."""
     E, X, S = (np.array([r[j] for r in raids]) for j in (1, 2, 3))
     gross = S * (mk.o[X] - mk.o[E])
@@ -366,7 +401,7 @@ def score(mk, raids, cap, cost, t_from, seeds=SEEDS):
     you = {k: (S * (mk.o[E + v] - mk.o[E])).sum() for k, v in spans.items()}
     you["best"] = np.where(S > 0, mk.h[w].max(1) - mk.o[E], mk.o[E] - mk.l[w].min(1)).sum()
     z = {k: (you[k] - ref[k].mean()) / ref[k].std(ddof=1) for k in spans}
-    mean, var, prof, rate = paced_exits(mk, raids, cap, cost)
+    mean, var, prof, rate = paced_exits(mk, raids, cap, cost, G)
     z["exit"] = (gross - mean).sum() / var.sum() ** 0.5 if var.sum() > 0 else np.nan
     return dict(gross=gross, you=you, ref=ref, z=z, ex_mean=mean, ex_sd=var.sum() ** 0.5, prof=prof, rate=rate)
 
@@ -377,11 +412,14 @@ def report(ses, labels):
     n = len(raids)
     if n < 2:
         raise SystemExit("Fewer than two finished raids: nothing to judge yet.")
-    r = score(mk, raids, ses.C, cost, ses.W + WARM)
-    g, z, net = r["gross"], r["z"], (r["gross"] - cost) * upp
     E, X, S = (np.array([q[j] for q in raids]) for j in (1, 2, 3))
+    G = guard_exits(mk, E, S, ses.C, cut=ses.cut * mk.atr[E - 1], **ses.top) if ses.cut is not None else E + ses.C
+    r = score(mk, raids, ses.C, cost, ses.W + WARM, G)
+    g, z, net = r["gross"], r["z"], (r["gross"] - cost) * upp
     opened = len({q[0] for q in ses.rows})
     print(f"Session {os.path.basename(ses.path)}: {mk.name} {mk.tf}, {n} of {cfg['n']} raids in {len({q[0] for q in raids})} of {opened} hunts, cost {cost:.2f} p")
+    if ses.cut is not None:
+        print(f"Guarded by the bench: loss cut at {ses.cut:g} ATR, {GUARD[cfg['guard']['kind']]}")
     if not ses.done:
         print("Not finished: an early look, not the result. Deciding to stop or go on because of it biases the test.")
     if len({q[0] for q in raids}) < 30:
@@ -405,9 +443,13 @@ def report(ses, labels):
           "\n            (a coin: 0.0 ATR, 50 %; the 8 h rule on M30: 3.2 ATR, 92 %)")
 
     print(f"\nEXITS: your entries, left at random at your own pace\n  {'':26s}{'you':>8s}{'random':>9s}{'SD':>7s}{'z':>7s}")
-    print(f"  {'gross pips per raid':26s}{g.mean():+8.2f}{r['ex_mean'].mean():+9.2f}{r['ex_sd'] / n:7.2f}{z['exit']:+7.2f}")
-    forced = X - E >= ses.C
-    for nm, m in (("left in profit", r["prof"] & ~forced), ("left not in profit", ~r["prof"] & ~forced), ("closed by the time limit", forced)):
+    print(f"  {'gross pips per raid':26s}{g.mean():+8.2f}{r['ex_mean'].mean():+9.2f}" + (
+        f"{r['ex_sd'] / n:7.2f}{z['exit']:+7.2f}" if r["ex_sd"] > 0 else "   (no early exit of your own: nothing to judge)"))
+    forced = X >= G
+    late = X - E >= ses.C
+    lost = forced & ~late & (S * (mk.c[X - 1] - mk.o[E]) <= -(ses.cut or np.inf) * mk.atr[E - 1])
+    for nm, m in (("left in profit", r["prof"] & ~forced), ("left not in profit", ~r["prof"] & ~forced), ("closed by the time limit", late),
+                  ("closed by the loss cut", lost), ("closed by the profit guard", forced & ~late & ~lost)):
         if m.any():
             print(f"  {nm:26s}{g[m].mean():+8.2f}{r['ex_mean'][m].mean():+9.2f}   {m.sum()} raids")
 
@@ -448,6 +490,8 @@ def main():
     s.add_argument("--start", default="2021-01-04", help="first hunt date")
     s.add_argument("--n", type=int, default=100, help="raids in the session")
     s.add_argument("--seed", type=int, default=1)
+    s.add_argument("--guard", nargs="?", const="pct", default=None, choices=tuple(GUARD),
+                   help=f"the bench closes raids: loss cut at {CUT_ATR:g} ATR and closeOnProfit (pct, default) or its pip twin (pips)")
     s.add_argument("--hunt", type=float, default=4.0, help="hours per hunt")
     s.add_argument("--max-hold", type=float, default=4.0, help="longest raid in hours")
     s.add_argument("--days", type=float, default=5.0, help="market days shown before a hunt in the wide view")
@@ -473,6 +517,8 @@ def main():
     else:
         cfg = {k: getattr(a, k) for k in ("tf", "start", "n", "seed", "hunt", "max_hold", "days", "hours", "spread", "commission")}
         cfg["bars"] = os.path.abspath(a.bars)
+        if a.guard:
+            cfg["guard"] = dict(kind=a.guard, cut=CUT_ATR)
         mk = market(cfg)
         cfg["hunts"] = pick_hunts(mk, cfg, seen_spans(cfg, a.session + ".jsonl"))
         if not cfg["hunts"]:
@@ -482,6 +528,8 @@ def main():
             f.write(json.dumps(cfg) + "\n")
         ses = RaidSession(path, mk)
         print(f"{len(cfg['hunts'])} hunts are ready; the session ends after {a.n} raids.")
+    if ses.cut is not None:
+        print(f"Guard on: loss cut at {ses.cut:g} ATR, {GUARD[ses.cfg['guard']['kind']]}. You pick the entry and may leave early.")
     serve(RaidView(ses, costs(ses.cfg)[1]), a.port, PAGE)
 
 

@@ -1489,3 +1489,9 @@ Evidence and verdicts: docs/design_v1.txt V1-T198.
     skew   = skewness of w_i s_i, + = up (mostly the drift again)
     Reads the present leg honestly (said 0.88, true 0.85–0.89); says nothing about the next move.
     As forecaster inputs (V1-T204): heartbeat_series gives all bars; BoostedMetric category "heartbeat" (views of 1, 2, 5 hours).
+
+19.6 Candle dynamism and tradability (TASK 163, V1-T206; capp/physics/candle_dynamism.py)
+    k minutes inside one candle: body_i = close_i − open of the candle; colour flips = sign changes of body_i; w_body = Σ w_i body_i / Σ w_i / ATR
+    tradability = 1 / (1 + e^(−x)),  x = −1.45 + 1.677 · ln(ATR · √H / (3 · cost)) + 0.911 · ln(mean minute range · √k / ATR)
+                = P(the net move over the next H candles is at least 3 × cost); how far, never which way
+    Live candle: P(closes green) = Φ(body so far / (σ of the minute moves · √minutes left)), the coin-toss formula, is already right

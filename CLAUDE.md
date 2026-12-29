@@ -188,6 +188,7 @@ Review and roadmap: `docs/task68_architecture_review.md` and `docs/design_v1.txt
 │   │                                      #   breath.py (TASK 117 / V1-T134: breath_swing, bars / time left in the current SD(CP) breath; inputs ADX / DI since TASK 120; model v2 since V1-T193: p_ended, kind_now, calibrated probabilities; not wired)
 │   │                                      #   inflection.py (TASK 118 / V1-T135: inflection_turn, P(price turn soon / just past), bars to turn; inputs ADX / DI since TASK 120; model v2 since V1-T195: causal zz4 leg, p_turned, leg_now; not wired)
 │   │                                      #   chaikin_metrics.py (TASK 125 / V1-T146: oscillator-slope and CMF scores in [-1, 1], sign = side, |value| = strength; V1-T147: range / extreme / swing divergence vs price; not wired)
+│   │                                      #   candle_dynamism.py (TASK 163 / V1-T206: how a candle forms minute by minute; tradability = P(next move >= 3 × cost), size only; not wired)
 │   │                                      #   heartbeat.py (TASK 126 / V1-T149: slope heartbeat, P(IMA5 gap-2 slope side) over N slopes, z_recent weakening; heartbeat_skew, TASK 133 / V1-T158; heartbeat_beats, TASK 162 / V1-T203: heartbeat_series + boosted category, V1-T204; flips vs a random walk, recency-weighted drift, calibrated P(the present leg is up); not wired)
 │   │                                      #   ml/ (2026-12-23: the ml layer, trained / fitted models stacked on bars and other metrics; L2):
 │   │                                      #     boosted.py (TASK 136 / V1-T164: BoostedMetric, boosted-tree P(up / sideways / down) over H bars from pruned indicator families; moved from physics/boosted.py, the old path is a shim; not wired)
@@ -233,8 +234,8 @@ Around it (not part of the repo):
 - `docs/design_v1.txt`: the **authoritative blueprint**. It covers:
   - the as-built architecture (§1; §1.0 and §1.2 point to this file)
   - the signal specs (§1.7, including the exact `peak_trough_sig_v2` and swing algorithms) and the strategies (§1.8)
-  - the gaps (G1–G29) and the invariants (I1–I10)
-  - the task specs `V1-T01..T205` (§9: spec, replay results and follow-ups per task; §2 is the one-line registry) with a status board (§10). Grep the task id or the class name; the file is too large to read whole
+  - the gaps (G1–G30; **G30, fixed 2026-12-29: live M1 bars closed at their low, so live signals, trades and logs from 2026-12-01 until the first start after the fix are distorted; replays are not**) and the invariants (I1–I10)
+  - the task specs `V1-T01..T206` (§9: spec, replay results and follow-ups per task; §2 is the one-line registry) with a status board (§10). Grep the task id or the class name; the file is too large to read whole
   - the "definition of done"
 
   When a task lands, add or update its §9 entry, the §2 registry line and the §10 status line.
@@ -583,7 +584,7 @@ python tools/random_benchmark.py overlay logs/bars/4_M1_2020-12-09_2026-12-18.cs
 python tools/exit_bench.py logs/bars/4_M1_2020-12-09_2026-12-18.csv --tf M15 --start 2021-01-04 --split 2024   # exit sensors on the 8 h rule's trades vs a matched random exit (V1-T190; --trades CSV from replay.py --trades-out, --any-pl, --skip-slow, --out)
 python tools/manual_exit_bench.py start [--session NAME] [--n 150] [--tf M30]              # manual exit bench (V1-T199): blind bar-by-bar replay in the browser (127.0.0.1:8765), resumes; C curve / R raider once per trade (--no-modes: off); Z wide (20 days) / close view; log in logs/manual_exits/
 python tools/manual_exit_bench.py report [--session NAME] [--labels labels.csv]          # judge the session vs the base and matched random exits
-python tools/manual_raid_bench.py start [--session NAME] [--tf M5] [--n 100]               # manual raid bench (V1-T202): own entries on M1–M5; B / S enter, X exit, N next hunt, Z view (127.0.0.1:8766), resumes; log in logs/manual_raids/
+python tools/manual_raid_bench.py start [--session NAME] [--tf M5] [--n 100]               # manual raid bench (V1-T202): own entries on M1–M5; B / S enter, X exit, N next hunt, Z view (127.0.0.1:8766), resumes; log in logs/manual_raids/; --guard [pct|pips]: the bench closes raids at 2 ATR against you and by closeOnProfit % (or its pip twin), you pick the entry and may leave early
 python tools/manual_raid_bench.py report [--session NAME] [--labels labels.csv]          # entries vs random similar days, exits vs random exits at your own pace
 OMP_NUM_THREADS=4 python tools/boosted_eval.py logs/bars/4_M1_2020-12-09_2026-12-18.csv --horizons 5 10 100 1000 --train-start 2021-01-04 --test-years 2024 2025 2026   # boosted metric walk-forward (V1-T164; --timeframe M30, --n-metrics, --categories; add `heartbeat` to --categories for the 1 / 2 / 5 h heartbeat inputs, V1-T204; its trade table ignores the 21–23 UTC rollover spreads)
 python tools/replay.py logs/bars/4_M1_*.csv --profiles touch --quiet --gate gate.csv --trades-out trades.csv   # entry gate (CSV time, allow; allow 0 blocks flat entries) + trade list (V1-T165; kv3_replay.py takes --gate / --trades-out too)
