@@ -1482,3 +1482,9 @@ Evidence and verdicts: docs/design_v1.txt V1-T198.
   rate = share of the last 50 bars on which beat changes sign ('nervousness')
   Check used: the same bars with random up / down signs. A beat is real only if its spectrum or its rate differs
   from that copy; none of close, IMA5, RSI, %K, StdDev did in a useful way.
+  Built (TASK 162, V1-T203): heartbeat_beats in capp/physics/heartbeat.py
+    s_i = (x[i] − x[i−2]) / 2, the last 20, oldest → newest;  d_i = s_i − mean(s)
+    flips  = share of neighbouring d_i with opposite signs; a random walk gives 1/3, flip_z = (flips − 1/3) / (0.435 / √n)
+    drift  = Σ w_i s_i / Σ w_i / SD(s),  w_i halves every 5 slopes back;  p_up = 1 / (1 + e^(−3.36 · √(n/20) · drift)) = P(the leg now, ± n/2 bars, is up)
+    skew   = skewness of w_i s_i, + = up (mostly the drift again)
+    Reads the present leg honestly (said 0.88, true 0.85–0.89); says nothing about the next move.

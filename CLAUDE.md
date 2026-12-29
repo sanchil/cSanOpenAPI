@@ -183,7 +183,7 @@ Review and roadmap: `docs/task68_architecture_review.md` and `docs/design_v1.txt
 │   │                                      #   breath.py (TASK 117 / V1-T134: breath_swing, bars / time left in the current SD(CP) breath; inputs ADX / DI since TASK 120; model v2 since V1-T193: p_ended, kind_now, calibrated probabilities; not wired)
 │   │                                      #   inflection.py (TASK 118 / V1-T135: inflection_turn, P(price turn soon / just past), bars to turn; inputs ADX / DI since TASK 120; model v2 since V1-T195: causal zz4 leg, p_turned, leg_now; not wired)
 │   │                                      #   chaikin_metrics.py (TASK 125 / V1-T146: oscillator-slope and CMF scores in [-1, 1], sign = side, |value| = strength; V1-T147: range / extreme / swing divergence vs price; not wired)
-│   │                                      #   heartbeat.py (TASK 126 / V1-T149: slope heartbeat, P(IMA5 gap-2 slope side) over N slopes, z_recent weakening; heartbeat_skew, TASK 133 / V1-T158; not wired)
+│   │                                      #   heartbeat.py (TASK 126 / V1-T149: slope heartbeat, P(IMA5 gap-2 slope side) over N slopes, z_recent weakening; heartbeat_skew, TASK 133 / V1-T158; heartbeat_beats, TASK 162 / V1-T203: flips vs a random walk, recency-weighted drift, calibrated P(the present leg is up); not wired)
 │   │                                      #   ml/ (2026-12-23: the ml layer, trained / fitted models stacked on bars and other metrics; L2):
 │   │                                      #     boosted.py (TASK 136 / V1-T164: BoostedMetric, boosted-tree P(up / sideways / down) over H bars from pruned indicator families; moved from physics/boosted.py, the old path is a shim; not wired)
 │   │                                      #     exit_ensemble.py (V1-T194: ExitEnsemble, 8 weak profit-gated exit layers → vote / weighted / logistic EXIT / HOLD; bar_readings, trade_rows, layer_fires, live reading(); not wired)
@@ -229,7 +229,7 @@ Around it (not part of the repo):
   - the as-built architecture (§1; §1.0 and §1.2 point to this file)
   - the signal specs (§1.7, including the exact `peak_trough_sig_v2` and swing algorithms) and the strategies (§1.8)
   - the gaps (G1–G29) and the invariants (I1–I10)
-  - the task specs `V1-T01..T202` (§9: spec, replay results and follow-ups per task; §2 is the one-line registry) with a status board (§10). Grep the task id or the class name; the file is too large to read whole
+  - the task specs `V1-T01..T203` (§9: spec, replay results and follow-ups per task; §2 is the one-line registry) with a status board (§10). Grep the task id or the class name; the file is too large to read whole
   - the "definition of done"
 
   When a task lands, add or update its §9 entry, the §2 registry line and the §10 status line.

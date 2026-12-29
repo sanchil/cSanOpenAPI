@@ -881,6 +881,7 @@ Out of scope (unless a task explicitly reopens them):
   V1-T200 DONE       range rule RangeFadeSig: floor / ceiling fade with width, repeats, flat, rejection, break exit; loses (2026-12-26)
   V1-T201 STUDY      candle readings for a raider: size gives tradeability, not side; a huge opposite candle does not end a run (2026-12-28)
   V1-T202 BUILT      manual raid bench: own entries and exits on blind M1–M5 charts, judged apart against random (2026-12-28); raid_m5: −288 USD, no edge shown; penny profits lose the cost
+  V1-T203 DONE       TASK 162: heartbeat flips, recency-weighted slopes and skew, with probabilities (2026-12-29)
   V1-T77..T83 PLANNED  architecture refactor roadmap (TASK 68): BarContext + metrics consolidation, incremental indicators, shared engine + Broker, StateStore keyed by position_id, Signal contract + SignalSet, profiles as data, legacy quarantine; review docs/task68_architecture_review.md (2026-12-08)
   V1-T76 PLANNED     sensor parameters per timeframe (TASK 65 / 66): tunable list + armed-flip experiments E1–E4 (docs/algo.txt §14.10–14.11); notes only, no code (2026-12-07)
   V1-T75 BUILT       logit pass in the touch window (TASK 63 + w follow-up): LogitSensor OR-ed with touch, w = min(1, 30 / TF minutes) (logit_w_for_tf); opt-in profile s10_touch_logit (2026-12-07)
@@ -11750,6 +11751,65 @@ TASK V1-T202:  [B 2026-12-28; tools/manual_raid_bench.py; checks in scratch (cal
     Reading: quick exits turn a big loss into the cost of trading, not into a profit; the smaller the target, the bigger the
       share the 1.41 p cost takes. In a random market raid less, cut losers, and take a raid only with room for several costs.
 
+TASK V1-T203:  [R+B 2026-12-29; capp/physics/heartbeat.py heartbeat_beats; scratch hb/ (lib s1 s2 s3 fit plot fade .py, not kept)]
+  Heartbeat metric: flips, recency-weighted slopes, their skew, probabilities (TASK 162)
+  Request: detrend a window (mean slope, regression or IMA slope), count how often the small slopes (2–3 bars) flip across the
+    trend line over 20 / 50 / 100 bars, plot the distributions of flips and slope sizes, weight the newest slopes most (× 1 … n, or
+    exponential), read the skew of the weighted slopes for the drift, and give probabilities for behaviours. Review and evaluate.
+  Data: USDJPY 2021–26 and EURUSD 2024–26, M1 / M5 / M15 / M30 / H1; signals close and IMA5; gaps 2 / 3; the three detrendings;
+    reference = the same bars with random up / down signs. Targets over the next 20 bars; probability models trained on
+    USDJPY 2021–23 / EURUSD 2024, tested on the later years.
+  Review of the idea
+    1. Flips have an exact chance level: neighbouring gap-g slopes share g − 1 bars, so a random walk flips with
+       acos((g − 1) / g) / π = 1/3 (g 2), 0.268 (g 3). A flip count means something only against that. On an IMA it mostly
+       measures the smoothing (IMA5: 0.15–0.19).
+    2. Detrending by the window's own mean removes the drift, so flips and slope sizes come from the detrended slopes, the
+       drift and its skew from the raw ones.
+    3. Multiplying a slope by its weight pushes old slopes to ≈ 0, so the skew's tail points to the newest slopes: + = up. That is
+       the opposite sign of TASK 133's unweighted skew (negative = strong up), and mostly the weighted mean itself.
+  Results
+    Flips: real 0.341 vs shuffled 0.335 (n 50, g 2, USDJPY M5; the same small excess on 9 of 10 markets, H1 EURUSD none): a trace of
+      mean reversion. One window says nothing about the next (r −0.03 … +0.03). After few or many flips the last 20-bar
+      move goes on equally often. Slope sizes have the shuffled copy's distribution (kurtosis 5.7 / 5.6).
+    What comes next, mean AUC over all windows, gaps, detrendings: side 0.488–0.504; trending or not 0.493–0.508; size of the
+      next range: slope size 0.57 (0.65 at n 100), its newest part against the window 0.44, the rest 0.49–0.51.
+    Reading the present: side of the leg from bar −10 to +10 (half of it already on the chart):
+        equal weights 0.711 | linear 0.786 | exponential, half-life 5 0.789 (2: 0.75, 12: 0.74) | weighted skew 0.713 |
+        unweighted skew 0.563 | the plain 10-bar move, the known half itself 0.826
+      So the recency weighting is right (as in V1-T154: half-life 5); linear and exponential are equal, the skew adds nothing to
+      the weighted slope (rank correlation 0.73; with the mean of the last 5 slopes 0.76).
+    Probabilities: p_up = σ(3.36 · weighted drift), one coefficient, USDJPY 2021–23. Later years, both pairs, all five
+      timeframes: said 0.88 → true 0.85–0.89; said 0.12 → 0.11–0.14. The shuffled copy calibrates the same: it is the
+      arithmetic of a leg half finished, honest but not knowledge of the market. Price up over the next 10 bars at p_up > 0.8 /
+      < 0.2: 0.47–0.55 / 0.51–0.55.
+    Added to a model with hour, ATR ratio, past efficiency and 5 / 20-bar moves (test AUC without → with heartbeat):
+        price up 0.519 → 0.516; last move goes on 0.517 → 0.517; trends 0.512 → 0.512; big range 0.724 → 0.723; many
+        flips 0.510 → 0.510; IMA5 keeps its side in 5 bars 0.597 → 0.591. Brier score worse on average for all six.
+    Fading p_up > 0.9 / < 0.1 for 5–10 bars: M1 +0.06 … +0.28 p in both halves of the years (real, a tenth of the cost); from M5 up
+      the sign changes between the halves.
+    Exit layer on the 8 h rule (profit only, matched random exit, M5–H1 of both pairs, 8 layers × damping 1 / 3): mean z −0.44 …
+      +0.39, no layer above random in more than 5 of 8 cells.
+  Built: heartbeat_beats(x, n=20, gap=2, half_life=None (n / 4), weights="exp" | "linear") → HeartbeatBeats(flips, flip_z,
+    p_flips, amp, drift, p_up, skew, n). flip_z / p_flips compare with a random walk (raw closes only); p_up holds for the
+    defaults. Equals the vectorised study code; 21 µs a call. Not wired.
+  Chart of the distributions: logs/heartbeat_task162.png (local, not in git).
+  Use: a present-state reading (which way the leg points now, how sure), e.g. for a chart header or a trade log. Not an entry,
+    exit or forecast. A better heartbeat needs information that is not in the past closes.
+  Follow-up 1 (user, 2026-12-29): M1–M5 with the mean slope over 1, 2 and 5 hours (n = 12 … 300 slopes; M1, M2, M3, M4, M5; both
+    pairs; look-ahead 15 min, 1 h, 5 h; same reference and year split).
+      Flips: real 0.336–0.368 vs shuffled 0.333–0.365 in every cell (excess 0.003–0.008); against what follows (move goes on /
+        trending / next range) AUC 0.50 at each window. Slope size against the next range 0.51–0.58, 0.66 for 5 h → 5 h.
+      Present leg (± half the window): equal weights 0.709 / 0.713 / 0.720 for 1 / 2 / 5 h, exponential 0.790 / 0.788 / 0.788, linear
+        0.785 / 0.789 / 0.794, weighted skew 0.706 / 0.685 / 0.668 (worse on longer windows). IMA5 instead of the close: 0.766.
+      p_up with the coefficient scaled by √(n / 20) stays calibrated: said 0.88 → true 0.85–0.91, said 0.12 → 0.11–0.14 in all 30
+        cells (shuffled the same). Built into heartbeat_beats; n 20 unchanged.
+      Next move: weighted drift against the next 15 min / 1 h AUC 0.473–0.495 (slight slip back, far below the cost).
+      Following strong readings (top 20 %, top 5 %, top 20 % with few flips): a first look at 5 h ahead beat the cost in both halves
+        on 9 USDJPY M1 settings, but it used one start time per 5 hours; with a start every 15 minutes and t by two-day blocks
+        0 of 90 settings do, best t 2.3 (M3, 2 h, few flips: +0.58 / +2.27 p). USDJPY leans to following at 5 h in the late
+        years only (+1.2 … +2.6 p; early −1.0 … +0.8), EURUSD does not.
+      Reading: hours of context do not change the verdict: a better gauge of the present leg, no forecast.
+
 ================================================================================
 10. TASK STATUS BOARD (update as work lands)
 ================================================================================
@@ -11815,6 +11875,7 @@ TASK V1-T202:  [B 2026-12-28; tools/manual_raid_bench.py; checks in scratch (cal
   V1-T195  R+B     DONE        InflectionTurn v2 (default; model="v1" kept, pinned in InflectionTurnSig / exit ensemble / exit_bench): causal zz4 leg state + p_turned / leg_now; test UJ 2024–26 / EU 2025–26 M1–H1: p_next5 AUC .64–.72 (v1 .61–.64), p_recent .87–.91 (.83–.85), p_turned .73–.77, leg right 69–73 % (65–68 %), bars rank rho .15–.31 (.08–.16) but count ≈ constant; not wired; follow-up 1: p_turned against the trade as a profit-gated exit layer loses to a matched random exit (beats it 3 / 10 on the 8 h rule, 2 / 10 on KineticV4, z >= 1 in 0), a deep-pullback flag (Jaccard 0.79 with pullback depth); the confirmed zz4 leg against the trade is a thin vote (5–6 / 10); its value as an input to other metrics untested there; follow-up 2: as an input to trend persistence (V1-T191, ends within 2 h) p_turned adds +0.004 … +0.006 AUC on M30 / H1 of both pairs (every test year, Brier −2 … −4 %), ≈ 0 on M1 / M5 (zz4 legs far shorter than the 8 h trend), and age + speed + p_turned ≈ the full strength / health model on M15–H1; nothing built
   V1-T196  R+B     DONE        correlation metric tuned (192 variants vs a hindsight present-state truth, ER t±10 / t±25): best = direction block, levels, N 50, recency weighted (trend_coherence_series, weighting="ew"): rho 0.14–0.19 vs default 0.05–0.09, = past ER20, adds +0.00 to past ER / ADX (+0.01–0.03 at t±25); as an exit layer a thin coin like the default and past ER (beats random 4–7 / 10); defaults unchanged; not wired
   V1-T197  B+R     DONE        TASK 160 candle transformer (capp/physics/ml/candle_transformer.py: causal candle tokens, 3-layer encoder d 64, heads next candle / zz4 turn next 5 / last 3, one pooled model M1–H1): next candle = size not side (direction AUC ≤ 0.53), log loss ties boosted on UJ, beats it on EU M15–H1; turn heads below InflectionTurn v2 / boosted (turn5 0.59–0.66, recent 0.72–0.79 vs 0.90–0.92), stacking adds 0; 192-candle window worse; as exit / entry filter ties or trails boosted on hand features (hand exit filter on the 8 h rule beats random 6 / 10, z >= 1 4, +247; hand entry filter 8 / 10); not wired; follow-up 1: pretrained Kronos-mini (4.1M) / TTM r2 (0.8M) zero-shot, frozen and fine-tuned, test from 2024-07 (after Kronos's pretraining): fine-tuned Kronos best deep turn reading (turn5 0.61–0.67, recent 0.79–0.82) but below hand / InflectionTurn v2, next candle ties (size not side), frozen adds 0 to hand; nothing built; follow-up 2: scale check Kronos-small (24.7M) fine-tuned the same way: turn5 +0.003 … +0.019 (0 / 10 cells >= +0.02), recent +0.011 … +0.027 over Kronos-mini, still 0.07–0.09 below hand / InflectionTurn v2, next candle unchanged; Kronos-base not tried
+  V1-T203  R+B     DONE        TASK 162 heartbeat_beats (capp/physics/heartbeat.py): flips ≈ a random walk (0.341 vs 0.335) and forecast nothing; exponential recency weighting reads the present leg better (AUC 0.71 → 0.79) with a calibrated p_up; the weighted skew is the weighted drift again (rho 0.73, weaker); nothing about the next price, no gain in a probability model, exit layers ≈ random; not wired; follow-up 1: M1–M5 with 1 / 2 / 5 h windows: the same, p_up scaled by √(n / 20) stays calibrated
   V1-T202  B       BUILT       manual raid bench tools/manual_raid_bench.py (M1–M5): the user picks side, moment and exit on blind 4 h hunts; entries vs the same raids on random similar days, exits vs random exits at the user's own pace (no-skill players z ≈ 0, SD ≈ 1); raid_m5: −288 USD, entry z −1.47, exit z −1.02 (losers held to the limit); follow-up 1: profit guards (% and pip twin) + loss cut change the shape, not the total: 0 of 144 settings beat the cost in any of 8 cells; GUARDS table in the report; follow-up 2: penny profits with quick cuts on M1 / M5 lose the cost, zigzag or not
   V1-T201  STUDY   DONE        raider candle readings M1 / M5: candle size tells whether a move can pay (AUC 0.83-0.85), shape and side are a coin; after a huge opposite candle 0.50, slight pullback after a fast run (0.47-0.48); exit into strength untested; nothing built
   V1-T200  B+R     DONE        range rule RangeFadeSig (capp/signals/range_fade.py): walk-forward negative on USDJPY / EURUSD M1 / M5 / M15, gross ≈ 0 (a coin); USDJPY M5 +305 is a narrow island; not wired

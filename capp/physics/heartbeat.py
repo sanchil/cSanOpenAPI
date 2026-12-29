@@ -40,7 +40,7 @@ Outputs (per call, the newest bar):
               Follow-up (V1-T149): decorrelating makes the probabilities honest
               (bars at p >= 0.9 or <= 0.1: 67–75 % → 17–47 %) but does not change the
               ranking or the forecast (AUC vs the close ahead unchanged, 0.455–0.523).
-Evaluation and review: docs/design_v1.txt V1-T149.
+Evaluation and review: docs/design_v1.txt V1-T149; flips and recency-weighted slopes (heartbeat_beats): V1-T203.
 """
 
 from __future__ import annotations
@@ -185,3 +185,59 @@ def heartbeat_skew(ma: Sequence[float], n: int = 20, gap: int = HB_GAP, step: in
     skew = g1 * math.sqrt(m * (m - 1)) / (m - 2)
     q = float((s < s[-1]).mean() + 0.5 * (s == s[-1]).mean())
     return HeartbeatSkew(skew, mu, med, (med - mu) / sd if sd > 0 else 0.0, q, m)
+
+
+# --------------------------------------------------------------------------------------------
+# TASK 162 (V1-T203): flips, recency-weighted slopes and their skew, with probabilities
+# --------------------------------------------------------------------------------------------
+# User: detrend the window, count how often the small slopes flip across the trend line, look at the distribution of
+# the slopes, weight the newest slopes most (linear or exponential) and read the skew for the drift.
+#   s_i      the last n gap slopes of x, oldest → newest; detrended slope d_i = s_i − mean(s)
+#   flips    share of neighbouring d_i with opposite signs. Overlapping gap-g slopes of a pure random walk flip with
+#            probability acos((g − 1) / g) / π (1/3 for g 2, 0.268 for g 3), so flip_z and p_flips compare with that; only
+#            for raw closes (a moving average flips less by construction)
+#   drift    Σ w_i s_i / Σ w_i / SD(s), w halving every half_life slopes (n / 4 by default) or linear 1 … n
+#   p_up     σ(3.36 · √(n / 20) · drift): P(the leg around now, bar t − n/2 to t + n/2, points up); fitted at n 20, checked for
+#            n 12–300 (M1–M5 with windows of 1, 2 and 5 hours); gap 2 and the default half-life n / 4
+#   skew     skewness of the products w_i s_i, tail on the side of the newest slopes: + = drifting up. The opposite sign
+#            of heartbeat_skew (TASK 133, unweighted), and mostly the drift again (rank correlation 0.73)
+# These read the present: half of the leg behind p_up is already on the chart, and the price from here on is a coin.
+
+HB_LEG_COEF = 3.36
+_FLIP_SD = 0.435          # SD of the flip share × √n for a random walk (n 20–100, gap 2 / 3)
+
+
+@dataclass(frozen=True)
+class HeartbeatBeats:
+    flips: float         # share of neighbouring detrended slopes with opposite signs, 0 … 1
+    flip_z: float        # against a random walk: + = more zigzag, − = smoother than chance
+    p_flips: float       # chance that a random walk flips at most this often
+    amp: float           # mean |detrended slope|, price units (pips) per bar
+    drift: float         # recency-weighted slope in SDs of the slopes
+    p_up: float          # P(the leg around now points up)
+    skew: float          # skew of the weighted slopes, + = up
+    n: int
+
+
+def heartbeat_beats(x: Sequence[float], n: int = 20, gap: int = HB_GAP, half_life: Optional[float] = None,
+                    weights: str = "exp") -> HeartbeatBeats:
+    """Flips, weighted drift and weighted skew of the last ``n`` gap slopes of ``x`` (closes in pips, closed bars)."""
+    if weights not in ("exp", "linear"):
+        raise ValueError("weights must be 'exp' or 'linear'")
+    v = np.asarray(x, float)[-(n + gap):]
+    if len(v) < n + gap or n < 5 or not np.isfinite(v).all():
+        return HeartbeatBeats(*([_NAN] * 7), 0)
+    s = (v[gap:] - v[:-gap]) / gap
+    d = s - s.mean()
+    sd = float(s.std())
+    if sd <= 1e-12:
+        return HeartbeatBeats(0.0, _NAN, _NAN, 0.0, _NAN, _NAN, 0.0, n)
+    flips = float((d[1:] * d[:-1] < 0).mean())
+    z = (flips - math.acos((gap - 1) / gap) / math.pi) / (_FLIP_SD / math.sqrt(n))
+    w = np.arange(1.0, n + 1) if weights == "linear" else 0.5 ** (np.arange(n)[::-1] / (half_life or n / 4))
+    drift = float((w * s).sum() / w.sum()) / sd
+    q = w * s
+    e = q - q.mean()
+    m2 = float((e * e).mean())
+    return HeartbeatBeats(flips, z, _phi(z), float(np.abs(d).mean()), drift, 1.0 / (1.0 + math.exp(-HB_LEG_COEF * math.sqrt(n / 20) * drift)),
+                          float((e ** 3).mean()) / m2 ** 1.5 if m2 > 0 else 0.0, n)
