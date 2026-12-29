@@ -880,7 +880,7 @@ Out of scope (unless a task explicitly reopens them):
   V1-T199 BUILT      manual exit bench: blind bar-by-bar replay of base trades, judged against matched random exits (2026-12-26); follow-up 1: C / R modes (2026-12-26); raider1: break-even, z +0.46; follow-up 2: wide view + Z key (2026-12-28); wide: z +1.17
   V1-T200 DONE       range rule RangeFadeSig: floor / ceiling fade with width, repeats, flat, rejection, break exit; loses (2026-12-26)
   V1-T201 STUDY      candle readings for a raider: size gives tradeability, not side; a huge opposite candle does not end a run (2026-12-28)
-  V1-T202 BUILT      manual raid bench: own entries and exits on blind M1–M5 charts, judged apart against random (2026-12-28)
+  V1-T202 BUILT      manual raid bench: own entries and exits on blind M1–M5 charts, judged apart against random (2026-12-28); raid_m5: −288 USD, no edge shown; penny profits lose the cost
   V1-T77..T83 PLANNED  architecture refactor roadmap (TASK 68): BarContext + metrics consolidation, incremental indicators, shared engine + Broker, StateStore keyed by position_id, Signal contract + SignalSet, profiles as data, legacy quarantine; review docs/task68_architecture_review.md (2026-12-08)
   V1-T76 PLANNED     sensor parameters per timeframe (TASK 65 / 66): tunable list + armed-flip experiments E1–E4 (docs/algo.txt §14.10–14.11); notes only, no code (2026-12-07)
   V1-T75 BUILT       logit pass in the touch window (TASK 63 + w follow-up): LogitSensor OR-ed with touch, w = min(1, 30 / TF minutes) (logit_w_for_tf); opt-in profile s10_touch_logit (2026-12-07)
@@ -11712,7 +11712,7 @@ TASK V1-T202:  [B 2026-12-28; tools/manual_raid_bench.py; checks in scratch (cal
   Power: SD ≈ 1.8 p a raid after 60 min with 100 raids on M5, so z 2 needs ≈ 3.5 p gross a raid.
   Limits: many raids in few hunts widen z (SD 1.66 with 100 raids in ≈ 19 hunts on M1), so the report warns below 30 hunts; fixed
     0.3 p spread; the M30 charts of V1-T199 cover the same years (no dates shown); the hour is hidden, unlike in live trading.
-  Status: tool ready, no session played yet.
+  Status: tool ready; first session: Result 1 below.
   Follow-up 1 (user, 2026-12-28): guards. closeOnProfitPercentage and a twin counted in pips (close N pips below the best
     close) for the top end, a raider's loss cut for the bottom, for random-looking short frames.
     Played M30 trades (V1-T199), net USD raider1 / wide: user −22 / +861; closeOnProfit live settings −206 / +586 (z vs random
@@ -11731,6 +11731,24 @@ TASK V1-T202:  [B 2026-12-28; tools/manual_raid_bench.py; checks in scratch (cal
       same bar as SanSignals.close_on_profit_percentage_sig (40 random trades per cell). Nothing wired into the live bot.
     Role (user, 2026-12-28): closeOnProfit only guards a profit, and should exit better than a tired hand; entry and exit stay
       the bot's judgement. Open: on the played M30 trades it did not beat the user's exits; the GUARDS table tests it on raids.
+  Result 1 (2026-12-28): session raid_m5, USDJPY M5, 100 of 100 raids in 50 of 60 hunts (N used twice).
+      net −288 USD (win 0.70, worst −119, best +13), gross −3.15 p a raid; average win +4.0, loss −19.1 USD, so 82 % wins needed.
+      Entries: −2.70 p after 60 min, z −1.47; not late any more (+0.5 ATR run, 55 % of the 32-bar range). Exits: z −1.02.
+      75 raids left by hand +154 (win 0.89), 25 held to the 4 h limit −443 (3 won); only 8 left at a loss (raider1: 62 of 150).
+      By 33 raids: −234 / −63 / +6, median hold 85 / 55 / 35 min, limit raids 13 / 7 / 5. ATR below 5.3 p −15, above −273.
+      Guards on the same entries: closeOnProfit % −66 (you − guard t −1.56), pip twin −35 (t −1.82), either + 2 ATR cut −64 / −81.
+      15 of the 25 limit raids had passed the 2.78 p arming level. After the fact: the user's exits + a 2 ATR cut −196, worst −37.
+      Reading: no edge in entry or exit shown, none disproved; the damage is losers held by a tired hand, which a guard limits.
+      The user: mind tired, market a random zigzag; learnt late to take tighter profits and leave quicker.
+  Follow-up 2 (user, 2026-12-28): 'in a random zigzag market take penny profits, cut losses, get away fast'. Test: USDJPY M1 / M5
+    2021–26, start 00–13 UTC, 1 h limit, closed-bar exits; take profit / cut 2.5/2.5, 3/5, 5/3, 5/5, 8/4, 3/none p; zigzag = lowest
+    third of the 4 h efficiency ratio; entries: random bought and sold, fade / follow a 2 ATR run (8 bars); 6 000–19 000 each.
+      gross per trade −0.10 … +0.10 p in all 48 cells (best: M1 fade, 5/3), so the result is the cost: −83 … −95 USD per 100
+      raids. 2.5/2.5 wins 49 %, needs 64 % on M5 (69 % on M1); 8/4 wins 38 %, needs 47 %. Zigzag = any market.
+      On the raid_m5 entries the five settings with a cut make −68 … −122 (worst raid −14) against −288. 22 of the 100 raids
+      were in the zigzag third (−56 USD), the other 78 −233.
+    Reading: quick exits turn a big loss into the cost of trading, not into a profit; the smaller the target, the bigger the
+      share the 1.41 p cost takes. In a random market raid less, cut losers, and take a raid only with room for several costs.
 
 ================================================================================
 10. TASK STATUS BOARD (update as work lands)
@@ -11797,7 +11815,7 @@ TASK V1-T202:  [B 2026-12-28; tools/manual_raid_bench.py; checks in scratch (cal
   V1-T195  R+B     DONE        InflectionTurn v2 (default; model="v1" kept, pinned in InflectionTurnSig / exit ensemble / exit_bench): causal zz4 leg state + p_turned / leg_now; test UJ 2024–26 / EU 2025–26 M1–H1: p_next5 AUC .64–.72 (v1 .61–.64), p_recent .87–.91 (.83–.85), p_turned .73–.77, leg right 69–73 % (65–68 %), bars rank rho .15–.31 (.08–.16) but count ≈ constant; not wired; follow-up 1: p_turned against the trade as a profit-gated exit layer loses to a matched random exit (beats it 3 / 10 on the 8 h rule, 2 / 10 on KineticV4, z >= 1 in 0), a deep-pullback flag (Jaccard 0.79 with pullback depth); the confirmed zz4 leg against the trade is a thin vote (5–6 / 10); its value as an input to other metrics untested there; follow-up 2: as an input to trend persistence (V1-T191, ends within 2 h) p_turned adds +0.004 … +0.006 AUC on M30 / H1 of both pairs (every test year, Brier −2 … −4 %), ≈ 0 on M1 / M5 (zz4 legs far shorter than the 8 h trend), and age + speed + p_turned ≈ the full strength / health model on M15–H1; nothing built
   V1-T196  R+B     DONE        correlation metric tuned (192 variants vs a hindsight present-state truth, ER t±10 / t±25): best = direction block, levels, N 50, recency weighted (trend_coherence_series, weighting="ew"): rho 0.14–0.19 vs default 0.05–0.09, = past ER20, adds +0.00 to past ER / ADX (+0.01–0.03 at t±25); as an exit layer a thin coin like the default and past ER (beats random 4–7 / 10); defaults unchanged; not wired
   V1-T197  B+R     DONE        TASK 160 candle transformer (capp/physics/ml/candle_transformer.py: causal candle tokens, 3-layer encoder d 64, heads next candle / zz4 turn next 5 / last 3, one pooled model M1–H1): next candle = size not side (direction AUC ≤ 0.53), log loss ties boosted on UJ, beats it on EU M15–H1; turn heads below InflectionTurn v2 / boosted (turn5 0.59–0.66, recent 0.72–0.79 vs 0.90–0.92), stacking adds 0; 192-candle window worse; as exit / entry filter ties or trails boosted on hand features (hand exit filter on the 8 h rule beats random 6 / 10, z >= 1 4, +247; hand entry filter 8 / 10); not wired; follow-up 1: pretrained Kronos-mini (4.1M) / TTM r2 (0.8M) zero-shot, frozen and fine-tuned, test from 2024-07 (after Kronos's pretraining): fine-tuned Kronos best deep turn reading (turn5 0.61–0.67, recent 0.79–0.82) but below hand / InflectionTurn v2, next candle ties (size not side), frozen adds 0 to hand; nothing built; follow-up 2: scale check Kronos-small (24.7M) fine-tuned the same way: turn5 +0.003 … +0.019 (0 / 10 cells >= +0.02), recent +0.011 … +0.027 over Kronos-mini, still 0.07–0.09 below hand / InflectionTurn v2, next candle unchanged; Kronos-base not tried
-  V1-T202  B       BUILT       manual raid bench tools/manual_raid_bench.py (M1–M5): the user picks side, moment and exit on blind 4 h hunts; entries vs the same raids on random similar days, exits vs random exits at the user's own pace (no-skill players z ≈ 0, SD ≈ 1); no session played yet; follow-up 1: profit guards (% and pip twin) + loss cut change the shape, not the total: 0 of 144 settings beat the cost in any of 8 cells; GUARDS table in the report
+  V1-T202  B       BUILT       manual raid bench tools/manual_raid_bench.py (M1–M5): the user picks side, moment and exit on blind 4 h hunts; entries vs the same raids on random similar days, exits vs random exits at the user's own pace (no-skill players z ≈ 0, SD ≈ 1); raid_m5: −288 USD, entry z −1.47, exit z −1.02 (losers held to the limit); follow-up 1: profit guards (% and pip twin) + loss cut change the shape, not the total: 0 of 144 settings beat the cost in any of 8 cells; GUARDS table in the report; follow-up 2: penny profits with quick cuts on M1 / M5 lose the cost, zigzag or not
   V1-T201  STUDY   DONE        raider candle readings M1 / M5: candle size tells whether a move can pay (AUC 0.83-0.85), shape and side are a coin; after a huge opposite candle 0.50, slight pullback after a fast run (0.47-0.48); exit into strength untested; nothing built
   V1-T200  B+R     DONE        range rule RangeFadeSig (capp/signals/range_fade.py): walk-forward negative on USDJPY / EURUSD M1 / M5 / M15, gross ≈ 0 (a coin); USDJPY M5 +305 is a narrow island; not wired
   V1-T199  B       BUILT       manual exit bench tools/manual_exit_bench.py: blind browser replay of 150 8 h rule trades, decisions logged as labels, report vs base and matched random exits (calibrated: coin z ≈ 0 ± 1); raider1 z +0.46 (break-even), wide z +1.17 (+861 USD, base +1059)
