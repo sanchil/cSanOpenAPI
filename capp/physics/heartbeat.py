@@ -241,3 +241,34 @@ def heartbeat_beats(x: Sequence[float], n: int = 20, gap: int = HB_GAP, half_lif
     m2 = float((e * e).mean())
     return HeartbeatBeats(flips, z, _phi(z), float(np.abs(d).mean()), drift, 1.0 / (1.0 + math.exp(-HB_LEG_COEF * math.sqrt(n / 20) * drift)),
                           float((e ** 3).mean()) / m2 ** 1.5 if m2 > 0 else 0.0, n)
+
+
+def heartbeat_series(x: Sequence[float], n: int = 20, gap: int = HB_GAP, half_life: Optional[float] = None,
+                     chunk: int = 4_000_000) -> dict:
+    """``heartbeat_beats`` (exponential weights) for every bar at once, for features: arrays flip_z, amp, drift, p_up, skew
+    of len(x); bar t uses x[t − n − gap + 1 .. t] only. NaN in the warm-up, next to NaN input and on flat windows."""
+    v = np.asarray(x, float)
+    out = {k: np.full(v.size, _NAN) for k in ("flip_z", "amp", "drift", "p_up", "skew")}
+    if v.size < n + gap or n < 5:
+        return out
+    s = (v[gap:] - v[:-gap]) / gap
+    S = np.lib.stride_tricks.sliding_window_view(s, n)
+    w = 0.5 ** (np.arange(n)[::-1] / (half_life or n / 4))
+    p0, sf, k = math.acos((gap - 1) / gap) / math.pi, _FLIP_SD / math.sqrt(n), HB_LEG_COEF * math.sqrt(n / 20)
+    step = max(1, chunk // n)
+    for a in range(0, len(S), step):
+        B = S[a:a + step]
+        at = slice(a + n + gap - 1, a + n + gap - 1 + len(B))
+        d = B - B.mean(1, keepdims=True)
+        sd = B.std(1)
+        sd = np.where(sd > 1e-12, sd, _NAN)
+        dr = (B @ w) / w.sum() / sd
+        q = B * w
+        q = q - q.mean(1, keepdims=True)
+        m2 = (q * q).mean(1)
+        out["flip_z"][at] = np.where(np.isfinite(sd), ((d[:, 1:] * d[:, :-1] < 0).mean(1) - p0) / sf, _NAN)
+        out["amp"][at] = np.abs(d).mean(1)
+        out["drift"][at] = dr
+        out["p_up"][at] = 1.0 / (1.0 + np.exp(-k * dr))
+        out["skew"][at] = (q ** 3).mean(1) / np.where(m2 > 0, m2, _NAN) ** 1.5
+    return out

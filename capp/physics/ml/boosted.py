@@ -32,6 +32,9 @@ candidate whose |Spearman r| with one already kept is >= ``corr_max``):
   oscillator  MACD 12/26/9 histogram / ATR, Bollinger z (20), Williams %R 14
   candle      body / range, close location value, upper / lower wick share, 1-bar return / ATR
   time        hour (sin / cos), weekday (off by default: calendar, not market state)
+  heartbeat   slope heartbeat (capp.physics.heartbeat, V1-T203 / T204) over market views of 1, 2 and 5 hours: P(the present
+              leg is up), flips against a random walk, slope size / ATR, skew of the weighted slopes (off by default;
+              needs ``time``; a view of fewer than 12 bars is left out)
 
 Indicators come from ``csys.cindicators`` (no second copy, G28). The model is sklearn's
 HistGradientBoostingClassifier with a fixed random_state (the early-stopping split is random).
@@ -47,6 +50,7 @@ from typing import Dict, List, Optional, Sequence
 import numpy as np
 import pandas as pd
 
+from capp.physics.heartbeat import heartbeat_series
 from csys.cindicators.adx import adx
 from csys.cindicators.atr import atr as atr_fn
 from csys.cindicators.chaikin import chaikin_money_flow, chaikin_oscillator, close_location_value
@@ -57,10 +61,12 @@ from csys.cindicators.rsi import applied_price, rsi
 from csys.cindicators.stddev import stddev
 from csys.cindicators.stochastic import stochastic
 
-CATEGORIES = ("trend", "volatility", "momentum", "volume", "oscillator", "candle", "time")
+CATEGORIES = ("trend", "volatility", "momentum", "volume", "oscillator", "candle", "time", "heartbeat")
 DEFAULT_CATEGORIES = ("trend", "volatility", "momentum", "volume", "oscillator", "candle")
 IMA_PERIODS = (5, 15, 30, 60, 120)
 IMA_GAPS = {5: 2, 15: 4, 30: 5, 60: 8, 120: 12}
+HB_VIEWS_H = (1, 2, 5)              # heartbeat views in hours: the view, not the timeframe, sets the reading (V1-T202)
+HB_MIN_BARS = 12
 CLASSES = ("down", "sideways", "up")
 TF_MINUTES = {"M1": 1, "M2": 2, "M3": 3, "M4": 4, "M5": 5, "M15": 15, "M30": 30, "H1": 60, "H4": 240, "D1": 1440}
 
@@ -159,6 +165,18 @@ def compute_features(df: pd.DataFrame, categories: Sequence[str] = CATEGORIES) -
         hr = t.hour.values + t.minute.values / 60.0
         f["time.hour_sin"], f["time.hour_cos"] = np.sin(2 * np.pi * hr / 24), np.cos(2 * np.pi * hr / 24)
         f["time.weekday"] = t.weekday.values.astype(float)
+    if "heartbeat" in cats and "time" in df:
+        t = pd.to_datetime(df["time"]).values.astype("datetime64[s]").astype(float)
+        bar_min = float(np.median(np.diff(t))) / 60.0 if n > 1 else 1.0
+        for hrs in HB_VIEWS_H:
+            w = int(round(hrs * 60 / bar_min))
+            if w < HB_MIN_BARS:
+                continue
+            hb = heartbeat_series(c, n=w)
+            f[f"heartbeat.p_up_{hrs}h"] = hb["p_up"]
+            f[f"heartbeat.flip_z_{hrs}h"] = hb["flip_z"]
+            f[f"heartbeat.amp_{hrs}h"] = hb["amp"] / a
+            f[f"heartbeat.skew_{hrs}h"] = hb["skew"]
     X = pd.DataFrame(f, index=df.index)
     return X.replace([np.inf, -np.inf], np.nan)
 

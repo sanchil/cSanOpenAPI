@@ -882,6 +882,8 @@ Out of scope (unless a task explicitly reopens them):
   V1-T201 STUDY      candle readings for a raider: size gives tradeability, not side; a huge opposite candle does not end a run (2026-12-28)
   V1-T202 BUILT      manual raid bench: own entries and exits on blind M1–M5 charts, judged apart against random (2026-12-28); raid_m5: −288 USD, no edge shown; penny profits lose the cost
   V1-T203 DONE       TASK 162: heartbeat flips, recency-weighted slopes and skew, with probabilities (2026-12-29)
+  V1-T204 DONE       heartbeat as inputs of the boosted metric (1 / 2 / 5 h views), walk-forward; rollover spread trap (2026-12-29)
+  V1-T205 DONE       raider as a pure candle signal: last 1 / 2 / 3 / 5 candles, + volume, + ATR (study, 2026-12-29)
   V1-T77..T83 PLANNED  architecture refactor roadmap (TASK 68): BarContext + metrics consolidation, incremental indicators, shared engine + Broker, StateStore keyed by position_id, Signal contract + SignalSet, profiles as data, legacy quarantine; review docs/task68_architecture_review.md (2026-12-08)
   V1-T76 PLANNED     sensor parameters per timeframe (TASK 65 / 66): tunable list + armed-flip experiments E1–E4 (docs/algo.txt §14.10–14.11); notes only, no code (2026-12-07)
   V1-T75 BUILT       logit pass in the touch window (TASK 63 + w follow-up): LogitSensor OR-ed with touch, w = min(1, 30 / TF minutes) (logit_w_for_tf); opt-in profile s10_touch_logit (2026-12-07)
@@ -11750,6 +11752,25 @@ TASK V1-T202:  [B 2026-12-28; tools/manual_raid_bench.py; checks in scratch (cal
       were in the zigzag third (−56 USD), the other 78 −233.
     Reading: quick exits turn a big loss into the cost of trading, not into a profit; the smaller the target, the bigger the
       share the 1.41 p cost takes. In a random market raid less, cut losers, and take a raid only with room for several costs.
+  Result 2 (2026-12-29): session raid_m5b, USDJPY M5, seed 2, 100 of 100 raids in 43 hunts.
+      net −247 USD (win 0.70, worst −80, best +44); entry after 60 min +0.01 p, z −0.05; exits z −1.18; average win +4.8, loss −19.5.
+      77 raids left by hand +303 (win 0.91); 23 held to the 4 h limit −550 (none won). Agreed rule 'leave at 2 ATR against you'
+      not kept: 32 raids went beyond it, 8 of them won, −528 together; the other 68 +281.
+      Both sessions (200 raids), net USD and t by hunt against the user's exits: user −536; + strict 2 ATR cut −237 (+1.74);
+        closeOnProfit % −114 (+2.31); pip twin −197 (+1.79); % + 2 ATR cut −161 (+1.77). First clear sign that the guard beats
+        the hand; none pays, as the entries do not cover the cost (200 raids ≈ 179 USD). After the fact: ATR at entry above
+        5.35 p −517, below −19 (both sessions): a lead, not a rule.
+      The user: does not follow the own raiding rules strictly, swayed by emotions.
+  Follow-up 3 (user, 2026-12-29): two lessons. (1) A bot may keep rules better, but it does not learn and adapt. (2) The market
+    view (how many candles are seen) is not the timeframe and shows other aspects of the market. Check of (2): side of the present
+    leg (heartbeat_beats drift, V1-T203) every hour, USDJPY 2021–26 / EURUSD 2024–26, share of hours with the same side:
+      same stretch, other timeframe: 1 h (M1 × 60, M5 × 12) 0.90 / 0.90; 5 h (M1 × 300, M5 × 60) 0.96 / 0.96, (M5 × 60, M15 × 20)
+        0.94 / 0.93; 25 h (M5 × 300, M15 × 100) 0.97 / 0.97
+      same timeframe, other view: M5 12 vs 60 candles 0.74 / 0.74, 12 vs 300 0.61 / 0.59; M1 60 vs 300 0.74 / 0.74;
+        M15 20 vs 100 0.74 / 0.73
+      same number of candles, other timeframe: 60 on M1 / M5 0.72 / 0.71; 100 on M1 / M15 0.62 / 0.60; 20 on M5 / M15 0.76 / 0.75
+    So the stretch of market in view sets the trend reading and the timeframe hardly matters (0.50 = unrelated). This holds for the
+      trend side; single candles, shadows and the cost against the candle size still depend on the timeframe. In CLAUDE.md.
 
 TASK V1-T203:  [R+B 2026-12-29; capp/physics/heartbeat.py heartbeat_beats; scratch hb/ (lib s1 s2 s3 fit plot fade .py, not kept)]
   Heartbeat metric: flips, recency-weighted slopes, their skew, probabilities (TASK 162)
@@ -11809,6 +11830,63 @@ TASK V1-T203:  [R+B 2026-12-29; capp/physics/heartbeat.py heartbeat_beats; scrat
         0 of 90 settings do, best t 2.3 (M3, 2 h, few flips: +0.58 / +2.27 p). USDJPY leans to following at 5 h in the late
         years only (+1.2 … +2.6 p; early −1.0 … +0.8), EURUSD does not.
       Reading: hours of context do not change the verdict: a better gauge of the present leg, no forecast.
+
+TASK V1-T204:  [B+R 2026-12-29; capp/physics/heartbeat.py heartbeat_series, capp/physics/ml/boosted.py; scratch hb/ (bt xattrib lead5 reprice .py, not kept)]
+  Heartbeat as an input of a forecaster (user, 2026-12-29: feed the heartbeat to a boosted model or an ensemble for a probability)
+  Built: heartbeat_series(x, n) = heartbeat_beats for every bar at once (equal on 600 random bars, n 12 / 60 / 300; 0.8 s for 60 000
+    bars at n 300). BoostedMetric: new category 'heartbeat', off by default: p_up, flip_z, amp / ATR, skew over views of 1, 2 and 5
+    hours (12 columns; views under 12 bars left out; needs the time column). Causal (truncation test); default features unchanged.
+    compute_features called without categories returns all families, so now also these. Use: BoostedMetric(categories=
+    DEFAULT_CATEGORIES + ("heartbeat",)) or tools/boosted_eval.py --categories ... heartbeat.
+  Test: walk-forward, USDJPY test years 2024–26 (trained from 2021), EURUSD 2025–26 (from 2024); M1 H 10 / 60 / 300, M5 H 12 / 60;
+    12 usual metrics alone, + heartbeat, heartbeat alone, + the heartbeat of 37 days earlier (control); 2 seeds, t by two-day blocks.
+    Skill (1 − log-loss / base rates), move AUC (size), side AUC:
+                    usual                   + heartbeat             t       + control
+      UJ M1 H10     0.0179 0.611 0.518      0.0240 0.627 0.522    +18.0     0.0177
+      UJ M1 H60     0.0126 0.595 0.515      0.0149 0.602 0.517     +5.4     0.0118
+      UJ M1 H300   −0.0001 0.537 0.500      0.0005 0.546 0.500     +1.2    −0.0004
+      EU M1 H10     0.0238 0.626 0.516      0.0301 0.646 0.513    +12.6     0.0215
+      EU M1 H60     0.0176 0.613 0.512      0.0229 0.630 0.514     +7.4     0.0156
+      EU M1 H300    0.0023 0.569 0.501      0.0070 0.589 0.501     +3.9    −0.0009
+      UJ M5 H12     0.0172 0.606 0.523      0.0154 0.606 0.525     −3.7     0.0135
+      UJ M5 H60     0.0005 0.542 0.508      0.0004 0.543 0.505     −0.4     0.0004
+      EU M5 H12     0.0191 0.634 0.515      0.0103 0.633 0.511     −9.9     0.0099
+      EU M5 H60     0.0000 0.584 0.512      0.0003 0.586 0.506     +0.4     0.0001
+    Which part (M1 H 10 / 60): three plain long ATR ratios (1 / 2 / 5 h) instead of the heartbeat give about the same gain
+      (USDJPY t of the difference −1.2 … +0.2, EURUSD the slope size a little better, +2.8 / +3.7). p_up, flips and skew on top of those
+      ratios: USDJPY H10 +4.4 (move AUC +0.002), H60 +1.4, EURUSD −3.5 / −3.1.
+    Reading: a better Trade / NoTrade reading of move size on M1, because the usual metrics lack an hours-long view of volatility;
+      no side. On M5 the extra columns only overfit.
+  Rollover trap: the surest picks (threshold from earlier data, one position, next open) looked strong on USDJPY M5 (top 1 % H12: 845
+    trades, +5.04 p gross, all years up, without any heartbeat), but 60–90 % sit at 21–22 UTC. Bars are bid prices and the live log
+    shows a median spread of 14.7 p (max 25) at 22 UTC in December (0.3 p by day, 1.0 p at 20–21 and 23 UTC). Repriced with the
+    logged spreads by New York quarter-hour: all 16 cells (M5 H 6 / 12, M1 H 5 / 10, p_trade 0.55 / 0.6) lose, −174 … −2552 p;
+    outside NY 16–18 h |t| <= 2.3, few trades, not the same sign in all years. So the V1-T164 M1 lead at p_trade 0.6 is not
+    tradeable either.
+    Rule for later tests: leave out NY 16:00–19:00 or use the logged spreads there.
+  Limits: spreads logged only in December 2026 and applied to all years; exits and ExitEnsemble not tested with these inputs (V1-T203
+    found the heartbeat as an exit layer ≈ random). Not wired.
+
+TASK V1-T205:  [STUDY 2026-12-29; nothing built; scratch hb/raid.py, not kept]
+  Raider as a pure candle signal (user, 2026-12-29)
+  Idea (user): KineticV4 = trend hugger for the wide, squeezed view. A raider works in small views ruled by coin toss and Brownian
+    candles: small profits, quick escape, trade / no trade and side only from the last 1, 2 … 5 candles (body size, shadows, place of
+    the body within the shadows), perhaps volume; a bot may let ATR etc. weigh in.
+  Test: boosted trees, walk-forward (USDJPY 2024–26 trained from 2021, EURUSD 2025–26 from 2024), M1 / M5, 1 and 5 bars ahead from the
+    next open, New York 15–19 h left out. Inputs: body / range, body place, both shadows (shape) of the last 1 / 2 / 3 / 5 candles;
+    + body and range / ATR; + relative volume; + ATR in pips and 1 / 2 / 5 h ATR ratios; ATR + volume without candles.
+    Two readings: side (AUC up vs down) and big move (|move| >= 3 x cost, either way). Range over the 8 market / horizon cells:
+                                side            big move
+      1 candle, shape           0.499–0.507     0.530–0.672
+      5 candles, shape          0.499–0.511     0.578–0.740
+      5 + size + volume         0.500–0.512     0.601–0.756
+      + ATR                     0.499–0.511     0.681–0.868
+      ATR + volume, no candle   0.496–0.502     0.680–0.867
+    Surest 5 % / 1 % by side, and surest 5 % among the likeliest big moves: gross −0.98 … +0.87 p a trade; best USDJPY M5 5 bars
+      (+0.82 / +0.87, t 2.7) against a cost of 1.41, EURUSD M5 5 bars +0.77 (t 2.8) against 1.0. No cell of 192 beats its cost.
+  Reading: the split of roles is right: the candles hold all the side there is, ATR (not the candle) holds trade / no trade. But
+    the side is far below the cost on M1 / M5, as in V1-T201 and V1-T197. More candles help a little (1 → 5), volume hardly.
+    Fixed 1 / 5 bar exits; small targets and cuts were tested in V1-T202 follow-up 2 (gross ≈ 0). The hand's own reading is not tested here.
 
 ================================================================================
 10. TASK STATUS BOARD (update as work lands)
@@ -11876,7 +11954,9 @@ TASK V1-T203:  [R+B 2026-12-29; capp/physics/heartbeat.py heartbeat_beats; scrat
   V1-T196  R+B     DONE        correlation metric tuned (192 variants vs a hindsight present-state truth, ER t±10 / t±25): best = direction block, levels, N 50, recency weighted (trend_coherence_series, weighting="ew"): rho 0.14–0.19 vs default 0.05–0.09, = past ER20, adds +0.00 to past ER / ADX (+0.01–0.03 at t±25); as an exit layer a thin coin like the default and past ER (beats random 4–7 / 10); defaults unchanged; not wired
   V1-T197  B+R     DONE        TASK 160 candle transformer (capp/physics/ml/candle_transformer.py: causal candle tokens, 3-layer encoder d 64, heads next candle / zz4 turn next 5 / last 3, one pooled model M1–H1): next candle = size not side (direction AUC ≤ 0.53), log loss ties boosted on UJ, beats it on EU M15–H1; turn heads below InflectionTurn v2 / boosted (turn5 0.59–0.66, recent 0.72–0.79 vs 0.90–0.92), stacking adds 0; 192-candle window worse; as exit / entry filter ties or trails boosted on hand features (hand exit filter on the 8 h rule beats random 6 / 10, z >= 1 4, +247; hand entry filter 8 / 10); not wired; follow-up 1: pretrained Kronos-mini (4.1M) / TTM r2 (0.8M) zero-shot, frozen and fine-tuned, test from 2024-07 (after Kronos's pretraining): fine-tuned Kronos best deep turn reading (turn5 0.61–0.67, recent 0.79–0.82) but below hand / InflectionTurn v2, next candle ties (size not side), frozen adds 0 to hand; nothing built; follow-up 2: scale check Kronos-small (24.7M) fine-tuned the same way: turn5 +0.003 … +0.019 (0 / 10 cells >= +0.02), recent +0.011 … +0.027 over Kronos-mini, still 0.07–0.09 below hand / InflectionTurn v2, next candle unchanged; Kronos-base not tried
   V1-T203  R+B     DONE        TASK 162 heartbeat_beats (capp/physics/heartbeat.py): flips ≈ a random walk (0.341 vs 0.335) and forecast nothing; exponential recency weighting reads the present leg better (AUC 0.71 → 0.79) with a calibrated p_up; the weighted skew is the weighted drift again (rho 0.73, weaker); nothing about the next price, no gain in a probability model, exit layers ≈ random; not wired; follow-up 1: M1–M5 with 1 / 2 / 5 h windows: the same, p_up scaled by √(n / 20) stays calibrated
-  V1-T202  B       BUILT       manual raid bench tools/manual_raid_bench.py (M1–M5): the user picks side, moment and exit on blind 4 h hunts; entries vs the same raids on random similar days, exits vs random exits at the user's own pace (no-skill players z ≈ 0, SD ≈ 1); raid_m5: −288 USD, entry z −1.47, exit z −1.02 (losers held to the limit); follow-up 1: profit guards (% and pip twin) + loss cut change the shape, not the total: 0 of 144 settings beat the cost in any of 8 cells; GUARDS table in the report; follow-up 2: penny profits with quick cuts on M1 / M5 lose the cost, zigzag or not
+  V1-T204  B+R     DONE        heartbeat_series + opt-in category "heartbeat" in BoostedMetric: helps the size of the next move on M1 (move AUC +0.01 … +0.02), mostly long-view volatility; not the side, not on M5; surest-pick profits sit in the rollover hour and vanish at logged spreads
+  V1-T205  STUDY   DONE        raider candles: the last 1–5 candles hold what little side there is (AUC 0.50–0.512, surest picks < cost), ATR holds trade / no trade (big-move AUC 0.68–0.87); nothing built
+  V1-T202  B       BUILT       manual raid bench tools/manual_raid_bench.py (M1–M5): the user picks side, moment and exit on blind 4 h hunts; entries vs the same raids on random similar days, exits vs random exits at the user's own pace (no-skill players z ≈ 0, SD ≈ 1); raid_m5: −288 USD, entry z −1.47, exit z −1.02 (losers held to the limit); follow-up 1: profit guards (% and pip twin) + loss cut change the shape, not the total: 0 of 144 settings beat the cost in any of 8 cells; GUARDS table in the report; follow-up 2: penny profits with quick cuts on M1 / M5 lose the cost, zigzag or not; raid_m5b: −247 USD, entry z −0.05; on both sessions closeOnProfit % beats the hand (t +2.3), nothing pays; follow-up 3: the stretch in view, not the timeframe, sets the trend reading
   V1-T201  STUDY   DONE        raider candle readings M1 / M5: candle size tells whether a move can pay (AUC 0.83-0.85), shape and side are a coin; after a huge opposite candle 0.50, slight pullback after a fast run (0.47-0.48); exit into strength untested; nothing built
   V1-T200  B+R     DONE        range rule RangeFadeSig (capp/signals/range_fade.py): walk-forward negative on USDJPY / EURUSD M1 / M5 / M15, gross ≈ 0 (a coin); USDJPY M5 +305 is a narrow island; not wired
   V1-T199  B       BUILT       manual exit bench tools/manual_exit_bench.py: blind browser replay of 150 8 h rule trades, decisions logged as labels, report vs base and matched random exits (calibrated: coin z ≈ 0 ± 1); raider1 z +0.46 (break-even), wide z +1.17 (+861 USD, base +1059)
