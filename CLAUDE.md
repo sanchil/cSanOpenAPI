@@ -241,7 +241,7 @@ Around it (not part of the repo):
   - the as-built architecture (§1; §1.0 and §1.2 point to this file)
   - the signal specs (§1.7, including the exact `peak_trough_sig_v2` and swing algorithms) and the strategies (§1.8)
   - the gaps (G1–G31; **G30, fixed 2026-12-29: live M1 bars closed at their low, so live signals, trades and logs from 2026-12-01 until the first start after the fix are distorted; replays are not**) and the invariants (I1–I10)
-  - the task specs `V1-T01..T210` (§9: spec, replay results and follow-ups per task; §2 is the one-line registry) with a status board (§10). Grep the task id or the class name; the file is too large to read whole
+  - the task specs `V1-T01..T211` (§9: spec, replay results and follow-ups per task; §2 is the one-line registry) with a status board (§10). Grep the task id or the class name; the file is too large to read whole
   - the "definition of done"
 
   When a task lands, add or update its §9 entry, the §2 registry line and the §10 status line.
