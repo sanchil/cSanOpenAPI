@@ -888,6 +888,7 @@ Out of scope (unless a task explicitly reopens them):
   V1-T207 DONE       raids read t0 (live candle), terrain view reads t1 (closed candle): exits and overpowered candles (study, 2026-12-29)
   V1-T208 DONE       candle readings after a run: small body + long shadow, cross, overpowering candle (study, 2026-12-29)
   V1-T209 DONE       tools/scorecard.py: gate / side / top / bottom of any signal against chance; run on KineticV4, guard, candle vote (2026-12-29)
+  V1-T210 DONE       capp/physics/zones.py: nested price zones for the terrain view, TASK 164; built + evaluated, not wired (2026-12-29)
   V1-T77..T83 PLANNED  architecture refactor roadmap (TASK 68): BarContext + metrics consolidation, incremental indicators, shared engine + Broker, StateStore keyed by position_id, Signal contract + SignalSet, profiles as data, legacy quarantine; review docs/task68_architecture_review.md (2026-12-08)
   V1-T76 PLANNED     sensor parameters per timeframe (TASK 65 / 66): tunable list + armed-flip experiments E1–E4 (docs/algo.txt §14.10–14.11); notes only, no code (2026-12-07)
   V1-T75 BUILT       logit pass in the touch window (TASK 63 + w follow-up): LogitSensor OR-ed with touch, w = min(1, 30 / TF minutes) (logit_w_for_tf); opt-in profile s10_touch_logit (2026-12-07)
@@ -12039,6 +12040,51 @@ TASK V1-T209:  [R+B 2026-12-29; tools/scorecard.py; scratch sc/ (same null .py, 
     choice of a hand, not the user's; closed bars only.
   Next candidates (not started): KineticV4 M30 entries with the M15 exits; the exit ensemble (V1-T194) as a top layer scored by this card.
 
+TASK V1-T210:  [R+B 2026-12-29; capp/physics/zones.py; scratch zn/ (study.py follow.py kz.py, not kept)]
+  Zone metric for the terrain view (TASKS.txt TASK 164)
+  Built: Zones / zone_series. Levels = swing highs / lows (reversal 0.25 U) that no close has broken since; U = average range of one work window
+    (M1 1 day, M5 2, M15 3, M30 4, H1 5, H4 10, D1 20 trading days). Older unbroken levels lie further out, so zones nest by construction: newest =
+    narrowest, oldest = broadest. Near levels merge (touches). Events: touch, broke. Causal (changing later bars leaves earlier readings
+    as they were), nested on 300 000 random bars, about 2 us a bar. Fixed settings, set before the first run, none tuned.
+  Size: median zone 0.6 U (USDJPY M1 69 p, M15 129 p); a touch 5.3 times a day on M1, 1.5 on M15, 0.8 on H1.
+  Test: USDJPY 2021-26, EURUSD 2024-26, M1 / M5 / M15 / H1, against 30 scrambled copies each (hourly direction by a coin, same candles).
+    1 regular sway   NO. Spread of the time between opposite edges = 0.9-1.1 of its mean (a sine 0, pure chance 1); scrambled 1.0-1.16.
+    2 turn at level  NO. Holds against breaks by 0.25 U: EURUSD 50 / 50. USDJPY goes ON: M1 53.5 % (z -5.7 against scrambled), M5 53.9 % (z -5.0),
+                     M15 z -2.1, H1 a coin. More touches do not make a level stronger (USDJPY M1 / M5: weaker).
+    3 next level     after a break the older level is reached as often as fair odds say (one of 8 sets beyond 2 SD: EURUSD M5, less often).
+    4 livelier there yes, +8 ... +18 %, but nearly as much in the scrambled markets (+4 ... +16 %).
+    5 waiting        a random M1 entry inside a zone reaches cost + 1 p within 1 h 73 %, 4 h 87 %, 1 day 95 %, 5 days 98 % (USDJPY); the scrambled
+                     market gives the same numbers, and so does every place in the zone. At the same loss, trades whose zone broke come back as
+                     often as those whose zone holds (USDJPY M1 at 0.4 U: 75 % / 75 %): a zone break does not mark a stuck trade.
+  Lead: follow the touch on USDJPY M1 (next open, out at +-0.25 U = 29 p): 8 177 trades, gross +2.07 p (t 4.6), net +0.66 p, gross plus in 6 of 6
+    years and both ways. Lines 0.1 / 0.2 U short of the level +0.52 / -0.53 p, any 0.25 U move +0.33 p, entering after the break +0.47 p: it is the
+    level, and at the touch. M5 +3.43 p (t 3.5), but nothing in 2025-26. EURUSD none (-0.4 ... -1.3 p). Fits V1-T200 (M1 edges break more often).
+    Before swap, 0.3 p spread, NY 16-19 h entries left out; a worse fill of 0.7 p at the level removes it. Found after a look at the data.
+  As KineticV4 exits (its entries; bottom = zone broken against it), net USD own exit / leave at the level / leave if it turns there:
+      UJ M1 +1 002 / -1 683 / +326    M5 +1 918 / -1 756 / +806    M15 +3 724 / +925 / +2 936    M30 +2 687 / +2 018 / +2 481
+      EU M1 -2 407 / -4 956 / -4 499  M5 -2 142 / -3 494 / -3 447  M15 -1 017 / -1 668 / -1 276  M30 -464 / -49 / +146
+    Leaving at the level lifts the win rate (30-43 % to 60-65 %) and cuts the winners. Zone bottom on USDJPY M30: better than random (t 2.0-2.3).
+  Reading: the zones are a sound map (where price is, what comes next, where to look again), not a forecast. "Hold until a zone" is right in its second
+    half: do not take profit just because a level is reached. Limits: H4 / D1 not tested; closed bars; about 100 numbers looked at.
+  Follow-up 1 (user, 2026-12-29): a zone = a region price touched several times and went back from; the count of turns as its rank / weight. Zones only
+    ADVISE (do not BUY into a strong resistance); they never close a trade by themselves.
+    Rank = swings (0.125 U) of the last 20 windows that turned in the band -0.03 ... +0.12 U ahead of the close; strong = 4+ turns and at least as many
+    turns as runs through the band. Not limited to unbroken levels. Scratch zn/rank.py; 20 scrambled copies; M1 / M5 / M15 / M30.
+    Any moment, trade INTO the region, next open, out at +-0.25 U: no turn-back by rank. EURUSD strong -0.07 ... -0.5 p (t -0.4 ... -1.4). USDJPY strong
+      +0.56 p M1 (t 2.9), +1.03 p M5 (t 2.5): on through it, below the 1.41 p cost. The top 5 % by rank: a coin on all 8 sets.
+    KineticV4 trades into strong regions against its others: no t beyond 2 on 8 sets, signs mixed (UJ M1 +0.89 / +4.95 p, t -1.7; M15 +8.08 / +5.47 p).
+    Candle vote entries: EURUSD into 4+ turns worse on M1 (-0.35 / +0.65 p, t -2.7), M5 (-0.88 / +1.22 p, t -2.8), M15 (-1.74 / +0.96 p, t -1.8), not M30;
+      USDJPY no difference. The one place where the advice helps; 1 of 4 cut-offs shown, about 100 numbers looked at, so a lead and no proof.
+    Reading: the count says where price has spent time turning, not that it will turn again. As general entry advice it is not supported.
+  Follow-up 2 (user, 2026-12-29): zones and counts on the raid bench: tools/manual_raid_bench.py --zones (a session setting; H hides / shows).
+    TurnZones (zones.py): bands of at most 0.10 U with the most turns first, 0.10 U apart, 3+ turns, last 20 windows; the page shows the 3 highest
+    counts within 1 U on each side: "6x back, 2x through". Strong (darker) = 4+ turns, at least as many as runs and as the median zone.
+    Width and strength were set by selectivity only: a random raid runs into a strong zone (inside or within 0.05 U) 19-20 % of the time on M1 / M5.
+    Narrower and stricter than the rank in follow-up 1, so that replay result does not carry over exactly.
+    Report: raids into a strong zone against the others. Checked: zones rebuilt from data cut at the shown minute are identical (26 of 26, live
+    session), reports of raid_m5 / raid_m5b unchanged, page tested in Chrome with and without --live --guard, no JS errors.
+  Next (not started): the touch lead on ticks / real spreads and fills; a 1-4 h window in KineticV4.
+
 ================================================================================
 10. TASK STATUS BOARD (update as work lands)
 ================================================================================
@@ -12111,6 +12157,7 @@ TASK V1-T209:  [R+B 2026-12-29; tools/scorecard.py; scratch sc/ (same null .py, 
   V1-T207  STUDY   DONE        t0 vs t1 for raids: the fleeting push is real (7 % of raids show >= 5 p live and never on an M5 close) and a live guard wins more often, but the total per raid stays ≈ 0 before costs; nothing built
   V1-T208  STUDY   DONE        user's candle readings (end of run, push on, cross, overpowering): which way first 48–53 %, close to any candle after a run; the brief move exists but equally often the other way; best lean +0.09 p against 1.41 p cost; nothing built
   V1-T209  R+B     DONE        scorecard: KineticV4 on USDJPY earns by its exits (M5 / M15 t 2.2 / 2.9), side only on M30 (t 2.6), EURUSD a coin; candle vote and guard: side, top and bottom a coin or worse, stuck trades take guard's profit; G31 found
+  V1-T210  R+B     DONE        zones (TASK 164): nested by construction; sway, turns at levels and returns as in a scrambled market; USDJPY M1 goes on through a level (+2.07 p gross, t 4.6, net +0.66), not EURUSD; zone exits do not beat KineticV4's own
   V1-T202  B       BUILT       manual raid bench tools/manual_raid_bench.py (M1–M5): the user picks side, moment and exit on blind 4 h hunts; entries vs the same raids on random similar days, exits vs random exits at the user's own pace (no-skill players z ≈ 0, SD ≈ 1); raid_m5: −288 USD, entry z −1.47, exit z −1.02 (losers held to the limit); follow-up 1: profit guards (% and pip twin) + loss cut change the shape, not the total: 0 of 144 settings beat the cost in any of 8 cells; GUARDS table in the report; follow-up 2: penny profits with quick cuts on M1 / M5 lose the cost, zigzag or not; raid_m5b: −247 USD, entry z −0.05; on both sessions closeOnProfit % beats the hand (t +2.3), nothing pays; follow-up 3: the stretch in view, not the timeframe, sets the trend reading; follow-up 4: --guard (2 ATR cut + closeOnProfit by the bench)
   V1-T201  STUDY   DONE        raider candle readings M1 / M5: candle size tells whether a move can pay (AUC 0.83-0.85), shape and side are a coin; after a huge opposite candle 0.50, slight pullback after a fast run (0.47-0.48); exit into strength untested; nothing built
   V1-T200  B+R     DONE        range rule RangeFadeSig (capp/signals/range_fade.py): walk-forward negative on USDJPY / EURUSD M1 / M5 / M15, gross ≈ 0 (a coin); USDJPY M5 +305 is a narrow island; not wired
