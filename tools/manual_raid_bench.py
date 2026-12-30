@@ -31,6 +31,9 @@ A session is one append-only file, logs/manual_raids/<session>.jsonl. Don't read
   above and below the price; "6x back, 2x through". Darker = strong (4+ turns, at least as many as runs through and as the median zone). Orange: price
   turned down there, blue: it turned up. Closed candles only; H hides / shows them. Information, not a rule: replays found no
   warning in the count on USDJPY (V1-T210). Set when the session is created.
+  --breath: marks where the Bollinger breath is read as full (filled dot: bands wide, their maximum at hand) or empty (ring: bands narrow,
+  minimum at hand), on the StdDev line, in the close view also as a dotted line through the price. A mark appears at a candle's close, about
+  one bar before the turning point, and never moves. A moment to look again, not a direction (V1-T212). Set when the session is created.
 Report
   Entries  Each hunt's raids (their spacing, sides and holding times) are moved to random other days at the same time
            of day (±30 min) and a similar ATR (0.8–1.25 ×; the 200 closest if that is rare). 'after 60 min' is the yardstick set before the first
@@ -46,6 +49,7 @@ Report
            In a --live session also: what entering before the candle's close gained against waiting for it.
   Zones    In a --zones session: raids that ran into a strong zone at once (inside it or within 0.05 of the average 2-day
            range on M5, 1-day on M1) against the others. A random raid does so about one time in five.
+  Breath   In a --breath session: raids entered within 3 candles after a full or an empty mark against the others.
   z        (you − random mean) / SD; >= 2 is a real sign, |z| < 1 is a coin.
 Costs = spread + commission (1.41 p on USDJPY). No swap: raids are closed the same day, before the rollover.
 Looking at the report early and then going on makes the result less strict; the report says so.
@@ -67,6 +71,7 @@ sys.path.insert(0, os.path.join(ROOT, "tools"))
 
 from exit_bench import SYMBOLS, Market, load, smma  # noqa: E402
 from manual_exit_bench import MAX_STEP, WARM, serve  # noqa: E402
+from capp.physics.bollinger_breath import bollinger_breath_series, breath_points  # noqa: E402
 from capp.physics.zones import TurnZones, zone_window_bars  # noqa: E402
 
 OUT_DIR = os.path.join(ROOT, "logs", "manual_raids")
@@ -119,6 +124,12 @@ def turn_zones(mk):
     """Zones on the chart's candles (--zones)."""
     ch = mk.chart or mk
     return TurnZones(ch.h, ch.l, ch.c, zone_window_bars(ch.m))
+
+
+def breath_marks(mk):
+    """Full (+1) / empty (-1) breath marks on the chart's candles (--breath)."""
+    ch = mk.chart or mk
+    return breath_points(bollinger_breath_series(ch.o, ch.c))
 
 
 def last_closed(mk, row):
@@ -274,6 +285,7 @@ class RaidView:
         self.slow, self.fast = (smma(self.ch.c, p) for p in self.periods)
         self._i, self._ind = -1, None
         self.zones = turn_zones(self.mk) if ses.cfg.get("zones") else None
+        self.marks = breath_marks(self.mk) if ses.cfg.get("breath") else None
 
     def _sd_rsi(self, o, h, l, c):
         from csys.cindicators import applied_price, rsi, stddev
@@ -301,6 +313,8 @@ class RaidView:
         w, q = slice(a, b + 1), slice(a - base, b + 1 - base)
         v = {k: np.array(x) for k, x in dict(o=ch.o[w], h=ch.h[w], l=ch.l[w], c=ch.c[w], slow=self.slow[w], fast=self.fast[w],
                                              sd=sd[q], rsi=rs[q]).items()}
+        if self.marks is not None:
+            v["br"] = np.where(np.arange(a, b + 1) <= last_closed(mk, t), self.marks[w], 0).astype(float)
         if mk.chart is not None and not mk.ends[t]:            # still forming: nothing of its later minutes may leave
             m = slice(mk.first[b], t + 1)
             now = dict(o=mk.o[m][0], h=mk.h[m].max(), l=mk.l[m].min(), c=mk.c[t])
@@ -308,7 +322,7 @@ class RaidView:
                 now[k] = ma[b - 1] + (now["c"] - ma[b - 1]) / p
             x = self._sd_rsi(*(np.r_[getattr(ch, k)[b - WARM:b], now[k]] for k in "ohlc"))
             now["sd"], now["rsi"] = x[0][-1], x[1][-1]
-            for k in v:
+            for k in now:
                 v[k][-1] = now[k]
         return v
 
@@ -326,7 +340,7 @@ class RaidView:
         j0 = self._candle(a - 1) + 1                           # first candle that starts inside the window
         fr = j0 if full else max(j0, self._candle(t if live else t + 1))
         v = self._bars(j0, fr, self._candle(s.t), s.t)
-        shift = {"sd": 0.0, "rsi": 0.0}
+        shift = {"sd": 0.0, "rsi": 0.0, "br": 0.0}
         out.update(full=full, at=fr - j0, t=int(s.t), tf=mk.tf, cost=round(self.cost, 2), atr=round(float(mk.atr[s.t]), 1), pos=None,
                    bars={k: [round(float(z), 2) for z in x - shift.get(k, p0)] for k, x in v.items()})
         if self.zones:
@@ -369,6 +383,7 @@ button{font:inherit;color:var(--ink);background:var(--btn);border:0;border-radiu
 <button id="buy">Buy (B)</button><button id="sell">Sell (S)</button><button id="exit">Exit now (X)</button><button id="next">Next hunt (N)</button><button id="zoom">Close view (Z)</button><button id="zn">Hide zones (H)</button>
 <span id="rd" class="k">Reading:</span>
 <span class="k"><i class="sw" style="background:var(--slow)"></i>slow average</span><span class="k"><i class="sw" style="background:var(--fast)"></i>fast average</span>
+<span class="k" id="bk">● breath full ○ breath empty</span>
 <span class="k" id="tip"></span></footer><script>
 let S=null,B=null,busy=false,timer=null,mx=null,V='wide',M=0,ZN=true;const RD=__READINGS__;const $=i=>document.getElementById(i),cv=$('cv'),css=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 const f=v=>(v>=0?'+':'−')+Math.abs(v).toFixed(1);
@@ -382,15 +397,16 @@ const up4=()=>S&&S.live?S.live.step:4;
 function mark(k){if(!S||S.done||S.pos)return;M=M===k?0:k;marks()}
 function marks(){$('rd').style.display=S.pos?'none':'';document.querySelectorAll('#rd button').forEach((b,i)=>b.className=M===i+1?'on':'')}
 function zoom(){if(!S||S.done)return;V=V==='wide'?'close':'wide';show()}
+function lastBreath(){const n=B.br.length;for(let i=n-1;i>=Math.max(0,n-60);i--)if(B.br[i]){const a=n-1-i;return(B.br[i]>0?'full':'empty')+(a?`, ${a} bar${a>1?'s':''} ago`:', now')}return'no mark in 60 bars'}
 function zones(){if(!S||S.done||!S.zones)return;ZN=!ZN;show()}
 function show(){if(S.done){stop();$('ft').style.display='none';$('hd').innerHTML='';$('wrap').innerHTML='<p id="msg" style="padding-top:30vh">'+(S.raids>=S.total?'All '+S.total+' raids are done.':'No hunts are left: '+S.raids+' raids done.')+' Stop the tool with Ctrl+C in the terminal and run the report command.</p>';return}
- const p=S.pos;['buy','sell','next'].forEach(i=>$(i).style.display=p?'none':'');$('exit').style.display=p?'':'none';$('zn').style.display=S.zones?'':'none';$('zn').textContent=ZN?'Hide zones (H)':'Show zones (H)';$('zoom').textContent=V==='wide'?'Close view (Z)':'Wide view (Z)';
+ const p=S.pos;['buy','sell','next'].forEach(i=>$(i).style.display=p?'none':'');$('exit').style.display=p?'':'none';$('bk').style.display=B.br?'':'none';$('zn').style.display=S.zones?'':'none';$('zn').textContent=ZN?'Hide zones (H)':'Show zones (H)';$('zoom').textContent=V==='wide'?'Close view (Z)':'Wide view (Z)';
  marks();if(S.live){$('n1').textContent='Next minute →';$('n4').textContent='To candle close ↑'}
- $('hd').innerHTML=(p?`<b>${p.side>0?'BUY':'SELL'}</b><span>now <b>${f(p.up)} p</b></span><span>best close <b>${f(p.peak)} p</b></span><span>worst close <b>${f(p.low)} p</b></span><span>held <b>${p.held}</b> ${S.live?'min':'bars'}</span>${p.read?`<span>reading <b>${p.read}</b></span>`:''}`:'<b>No trade</b>'+(S.last&&S.raids?`<span>last raid <b>${f(S.last.up)} p</b>, closed by ${S.last.why==='you'?'you':'the '+S.last.why}</span>`:''))+(S.live?`<span>candle <b>${S.live.closed?'closed':'forming, minute '+S.live.minute+' of '+S.live.of}</b></span>`:'')+`<span>ATR <b>${S.atr}</b> p (${S.tf})</span><span>cost <b>${S.cost}</b> p</span><span style="margin-left:auto">hunt ${S.i+1}, ${S.raids} of ${S.total} raids done</span>`;draw()}
+ $('hd').innerHTML=(p?`<b>${p.side>0?'BUY':'SELL'}</b><span>now <b>${f(p.up)} p</b></span><span>best close <b>${f(p.peak)} p</b></span><span>worst close <b>${f(p.low)} p</b></span><span>held <b>${p.held}</b> ${S.live?'min':'bars'}</span>${p.read?`<span>reading <b>${p.read}</b></span>`:''}`:'<b>No trade</b>'+(S.last&&S.raids?`<span>last raid <b>${f(S.last.up)} p</b>, closed by ${S.last.why==='you'?'you':'the '+S.last.why}</span>`:''))+(S.live?`<span>candle <b>${S.live.closed?'closed':'forming, minute '+S.live.minute+' of '+S.live.of}</b></span>`:'')+(B.br?`<span>breath <b>${lastBreath()}</b></span>`:'')+`<span>ATR <b>${S.atr}</b> p (${S.tf})</span><span>cost <b>${S.cost}</b> p</span><span style="margin-left:auto">hunt ${S.i+1}, ${S.raids} of ${S.total} raids done</span>`;draw()}
 function draw(){if(!S||S.done)return;const d=devicePixelRatio||1,W=cv.clientWidth,H=cv.clientHeight;cv.width=W*d;cv.height=H*d;const g=cv.getContext('2d');g.scale(d,d);g.font='12px system-ui';
  const L=14,R=62,T=B.c.length,p=S.pos,first=V==='wide'?0:Math.max(0,Math.min(T-120,p?p.bar-20:T)),q=V==='wide'?Math.max(1,Math.ceil(T/((W-L-R)/3))):1;
- const D={o:[],h:[],l:[],c:[],slow:[],fast:[],sd:[],rsi:[]};for(let a=first;a<T;a+=q){const z=Math.min(T,a+q)-1;let h=-1e9,l=1e9;for(let i=a;i<=z;i++){h=Math.max(h,B.h[i]);l=Math.min(l,B.l[i])}
-  D.o.push(B.o[a]);D.h.push(h);D.l.push(l);for(const k of['c','slow','fast','sd','rsi'])D[k].push(B[k][z])}
+ const D={o:[],h:[],l:[],c:[],slow:[],fast:[],sd:[],rsi:[],br:[]};for(let a=first;a<T;a+=q){const z=Math.min(T,a+q)-1;let h=-1e9,l=1e9;for(let i=a;i<=z;i++){h=Math.max(h,B.h[i]);l=Math.min(l,B.l[i])}
+  D.o.push(B.o[a]);D.h.push(h);D.l.push(l);for(const k of['c','slow','fast','sd','rsi'])D[k].push(B[k][z]);let m=0;if(B.br)for(let i=a;i<=z;i++)m=B.br[i]||m;D.br.push(m)}
  const N=D.c.length,slot=(W-L-R)/Math.max(N+4,60),X=i=>L+(i+.5)*slot,pH=H*.66,sd0=H*.69,sdH=H*.13,r0=H*.85,rH=H*.13,rng=(a,b)=>{let lo=1e9,hi=-1e9;for(let i=0;i<N;i++){lo=Math.min(lo,a[i]);hi=Math.max(hi,b[i])}return[lo,hi]};
  let[lo,hi]=rng(D.l,D.h);const gl=p&&p.cut!==undefined?[['loss cut',p.cut],['guard',p.top]].filter(z=>z[1]!==null).map(z=>[z[0],p.price+p.side*z[1]]):[];
  if(p){for(const v of[p.price-S.cost,p.price+S.cost,...gl.map(z=>z[1])]){lo=Math.min(lo,v);hi=Math.max(hi,v)}}const pad=(hi-lo)*.06||1;lo-=pad;hi+=pad;const Y=v=>8+(hi-v)/(hi-lo)*(pH-16);
@@ -409,6 +425,7 @@ function draw(){if(!S||S.done)return;const d=devicePixelRatio||1,W=cv.clientWidt
  g.save();g.beginPath();g.rect(L,0,W-L-R,pH);g.clip();path(D.slow,Y,css('--slow'));path(D.fast,Y,css('--fast'));g.restore();
  lab.sort((a,b)=>a[1]-b[1]);let ly=-99;for(const[s,y]of lab){const v=Math.max(y,ly+15),w=g.measureText(s).width;ly=v;g.globalAlpha=.8;g.fillStyle=bg;g.fillRect(L+2,v-11,w+8,15);g.globalAlpha=1;txt(s,L+6,v,css('--ink'))}
  const[s1,s2]=rng(D.sd,D.sd),YS=v=>sd0+sdH-4-(v-s1)/((s2-s1)||1)*(sdH-22);line(L,sd0,W-R,sd0,css('--grid'),1);txt('StdDev 21 (breath)',L,sd0+14);path(D.sd,YS,cu);txt(D.sd[N-1].toFixed(1)+' p',W-R+8,YS(D.sd[N-1])+4);
+ D.br.forEach((m,i)=>{if(!m)return;const x=X(i),y=YS(D.sd[i]);if(q===1)line(x,8,x,sd0+sdH,css('--mut'),1,[1,5]);g.beginPath();g.arc(x,y,q===1?5:4,0,7);g.fillStyle=m>0?css('--ink'):bg;g.fill();g.strokeStyle=css('--ink');g.lineWidth=1.5;g.stroke()});
  const YR=v=>r0+rH-4-(Math.min(80,Math.max(20,v))-20)/60*(rH-22);line(L,r0,W-R,r0,css('--grid'),1);txt('RSI 21',L,r0+14);line(L,YR(50),W-R,YR(50),css('--grid'),1);path(D.rsi,YR,cu);txt(D.rsi[N-1].toFixed(0),W-R+8,YR(D.rsi[N-1])+4);
  if(mx!==null){const i=Math.min(N-1,Math.max(0,Math.floor((mx-L)/slot)));line(X(i),8,X(i),H-4,css('--mut'),1);$('tip').textContent=`${Math.min(T,first+(i+1)*q)-T} bars${q>1?` (candle of ${q})`:''}: open ${f(D.o[i])}, high ${f(D.h[i])}, low ${f(D.l[i])}, close ${f(D.c[i])} p, StdDev ${D.sd[i].toFixed(1)}, RSI ${D.rsi[i].toFixed(0)}`}else $('tip').textContent=''}
 function play(){if(timer)return stop();if(!S||S.done)return;$('play').textContent='Pause (space)';timer=setInterval(()=>go('hold',1),350)}
@@ -553,6 +570,17 @@ def zone_table(ses, E, S, g, net):
         print(f"  Into a strong zone against all others: {a.mean() - b.mean():+.2f} p per raid (t {t:+.1f}); t <= -2: avoiding them is worth it")
 
 
+def breath_table(ses, E, S, g, net):
+    """--breath: raids entered soon after a mark the page showed, against the others."""
+    mk, marks = ses.mk, breath_marks(ses.mk)
+    kind = np.array([next((int(m) for m in marks[j - 2:j + 1][::-1] if m), 0) for j in (last_closed(mk, e - 1) for e in E)])
+    way = first_way(mk, E, S, ses.C)
+    print(f"\nBREATH at entry (mark on one of the last 3 closed candles)\n  {'':26s}{'raids':>8s}{'your way':>11s}{'(2 SD)':>7s}{'gross p':>9s}{'net USD':>9s}")
+    for nm, m in (("breath full", kind > 0), ("breath empty", kind < 0), ("no mark", kind == 0)):
+        if m.any():
+            print(f"  {nm:26s}{m.sum():8d}{way[m].mean():11.0%}{'± %.0f' % (100 / m.sum() ** 0.5):>7s}{g[m].mean():+9.2f}{net[m].sum():+9.0f}")
+
+
 def report(ses, labels):
     mk, cfg, raids = ses.mk, ses.cfg, ses.raids
     upp, cost = costs(cfg)
@@ -617,6 +645,8 @@ def report(ses, labels):
     readings(ses, E, S, g, net)
     if cfg.get("zones"):
         zone_table(ses, E, S, g, net)
+    if cfg.get("breath"):
+        breath_table(ses, E, S, g, net)
     a = mk.atr[d]
     big = a >= np.median(a)
     print(f"\nBy candle size at entry\n  {'':26s}{'raids':>8s}{'gross p':>9s}{'net USD':>9s}")
@@ -645,6 +675,7 @@ def main():
                    help=f"the bench closes raids: loss cut at {CUT_ATR:g} ATR and closeOnProfit (pct, default) or its pip twin (pips)")
     s.add_argument("--live", action="store_true", help="the last chart candle forms minute by minute (M2–M5)")
     s.add_argument("--zones", action="store_true", help="shade the regions where price turned back, with their counts")
+    s.add_argument("--breath", action="store_true", help="mark where the Bollinger breath is full or empty")
     s.add_argument("--hunt", type=float, default=4.0, help="hours per hunt")
     s.add_argument("--max-hold", type=float, default=4.0, help="longest raid in hours")
     s.add_argument("--days", type=float, default=5.0, help="market days shown before a hunt in the wide view")
@@ -676,6 +707,8 @@ def main():
             cfg["live"] = True
         if a.zones:
             cfg["zones"] = True
+        if a.breath:
+            cfg["breath"] = True
         if a.guard:
             cfg["guard"] = dict(kind=a.guard, cut=CUT_ATR)
         mk = market(cfg)
@@ -693,6 +726,8 @@ def main():
         print(f"Live candle on: the last {ses.mk.tf} candle forms minute by minute.")
     if ses.cfg.get("zones"):
         print("Zones on: regions where price turned back, with their counts (H hides them).")
+    if ses.cfg.get("breath"):
+        print("Breath marks on: filled dot = full, ring = empty.")
     serve(RaidView(ses, costs(ses.cfg)[1]), a.port, PAGE)
 
 

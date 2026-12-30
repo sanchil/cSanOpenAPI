@@ -136,6 +136,19 @@ def bollinger_breath_series(opens, closes, rank_bars: int = RANK_BARS, coef: Dic
     return dict(kind=kind, start=start, age=age, width=w, full=full, b=b, p_turn=p, agree=agree, sd_close=cp, sd_open=op, x=x)
 
 
+def breath_points(r: dict, p_min: float = 0.7, wide: float = 0.8, narrow: float = 0.2) -> np.ndarray:
+    """+1 where a breath is first read as full (inhale, turn at hand, wide), -1 first read as empty (exhale, turn at hand, narrow), else 0."""
+    k = r["kind"]
+    out = np.zeros(k.size, np.int8)
+    with np.errstate(invalid="ignore"):
+        for s, hit in ((1, (k == 1) & (r["p_turn"] >= p_min) & (r["full"] >= wide)), (-1, (k == -1) & (r["p_turn"] >= p_min) & (r["full"] <= narrow))):
+            q = np.flatnonzero(hit)
+            if q.size:
+                run = np.cumsum(np.r_[True, k[1:] != k[:-1]])[q]
+                out[q[np.r_[True, run[1:] != run[:-1]]]] = s
+    return out
+
+
 def bollinger_breath(opens, closes, rank_bars: int = RANK_BARS) -> BollingerBreathReading:
     """Reading at the last closed bar (needs ``rank_bars`` + 20 bars for ``full`` and ``p_turn``; 600 or more are advised)."""
     if len(closes) < PERIOD + 1:
