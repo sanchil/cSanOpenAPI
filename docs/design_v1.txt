@@ -890,6 +890,7 @@ Out of scope (unless a task explicitly reopens them):
   V1-T209 DONE       tools/scorecard.py: gate / side / top / bottom of any signal against chance; run on KineticV4, guard, candle vote (2026-12-29)
   V1-T210 DONE       capp/physics/zones.py: nested price zones for the terrain view, TASK 164; built + evaluated, not wired (2026-12-29)
   V1-T211 DONE       entry test with clock exits: KineticV4 M30 side, with and without an M1 level touch; study, no code (2026-12-30)
+  V1-T212 DONE       capp/physics/bollinger_breath.py: Bollinger Breath, turning point of the breath read ahead, TASK 165; built + evaluated, not wired (2026-12-30)
   V1-T77..T83 PLANNED  architecture refactor roadmap (TASK 68): BarContext + metrics consolidation, incremental indicators, shared engine + Broker, StateStore keyed by position_id, Signal contract + SignalSet, profiles as data, legacy quarantine; review docs/task68_architecture_review.md (2026-12-08)
   V1-T76 PLANNED     sensor parameters per timeframe (TASK 65 / 66): tunable list + armed-flip experiments E1–E4 (docs/algo.txt §14.10–14.11); notes only, no code (2026-12-07)
   V1-T75 BUILT       logit pass in the touch window (TASK 63 + w follow-up): LogitSensor OR-ed with touch, w = min(1, 30 / TF minutes) (logit_w_for_tf); opt-in profile s10_touch_logit (2026-12-07)
@@ -12120,6 +12121,38 @@ TASK V1-T211:  [STUDY 2026-12-30; scratch en/en.py, not kept]
   Limits: win rate 51 %: it pays by the size of the wins. The KineticV4 defaults were chosen on this USDJPY history (V1-T187), so t 2.8 flatters;
     EURUSD fails. Only new data can confirm it.
 
+TASK V1-T212:  [R+B 2026-12-30; capp/physics/bollinger_breath.py; scratch bb/ (prep.py fit9.py use.py fin.py, not kept)]
+  Bollinger Breath metric (TASKS.txt TASK 165)
+  Request: bands of SMA 20 and 2 StdDev; wide = full inhale (strong move), narrow = exhale (consolidation, time to re-evaluate); time the maximum before
+    it is reached; overlay with the StdDev (CP, OP) breath for the true points to stop and think about holding or leaving.
+  Built: bollinger_breath_series / bollinger_breath: kind, age, width, full (rank in 500 bars), b (place in the band), p_turn = P(the extreme is at most
+    3 bars ahead or just behind), agree (breaths of width, StdDev CP, StdDev OP of one kind). Logistic, 9 inputs, one fit for all markets (USDJPY 2021-23 +
+    EURUSD 2024, M1-H1). Causal (later bars leave earlier readings as they were); last-bar call = series (0 of 200 differ, 8 markets); 1-2 ms a call.
+  Points: full breath = inhale, p_turn >= 0.7, full >= 0.8; empty breath = exhale, p_turn >= 0.7, full <= 0.2; first bar of the breath. Fixed before use.
+  Results (USDJPY 2021-26, EURUSD 2024-26; timing and AUC on unseen years):
+    1 overlay     width against StdDev CP r 0.99, StdDev OP = StdDev CP one bar later (r 0.999); the three agree on 83-84 % of bars. As model inputs OP
+                  and a 10-bar band add nothing (AUC the same to 0.002). One witness, not three (as V1-T198).
+    2 timing      p_turn AUC inhale 0.85-0.88, exhale 0.73-0.78; the bands with price standing still 0.82-0.85 / 0.69-0.72; while the breath still
+                  runs 0.72-0.77 against 0.68-0.72 and 0.63-0.70 against 0.55-0.59. Full point: median 1 bar BEFORE the maximum, within +-1 bar 59-71 %,
+                  +-3 79-90 %, 98-99 % of the wide peaks caught; the 10 % rule confirms 4 bars after. Empty point: median 1 bar before, +-1 56-63 %,
+                  78-83 % caught.
+    3 wide = strong move   yes, looking back: efficiency of the last 20 bars 0.30-0.39 at full, 0.16-0.20 at empty, 0.22-0.25 on average.
+    4 what comes next      nothing special: efficiency of the next 20 bars 0.22-0.26 at both points and on all bars, as in 12 scrambled markets; size
+                  differs on M1 / M5 only (full larger, empty smaller), the same in the scrambled ones. Goes on / turns: no t beyond 2 except
+                  EURUSD M1 full -0.10 ATR = 0.2 p (t -3.8) and M15 empty -0.33 ATR (t -2.3).
+    5 KineticV4 in profit  next 4 h its way at the point against its other bars in profit (UJ M1 / M5 / M15 / M30 / H1):
+                  full  +1.85 / +2.02 / +0.91 / +3.03 / +2.94  against +1.06 / +0.96 / +1.02 / +0.33 / +0.31 p (t 1.8 1.5 -0.1 1.9 1.4): lean to HOLD
+                  empty +0.26 / -0.67 / +0.76 / -1.28 / -0.91  against +1.08 / +1.00 / +1.02 / +0.41 / +0.39 p (t -2.1 -2.8 -0.3 -1.1 -0.5): lean to LEAVE
+                  EURUSD full mixed; empty lower on all 5 (t 0.0 ... -1.0). Empty is lower on 10 of 10 markets, by 0.0-1.7 p.
+      in loss     no lean (t -1.7 ... +1.9).
+    6 as an entry filter   KineticV4 entries at a full, empty, fresh or ending breath: no t beyond 1.5 on 10 markets.
+    7 with zones  a full breath into a strong zone against one elsewhere: no t beyond 1.4.
+  Reading: the timing asked for works: the peak of the breath can be called at the peak, not 4 bars later. But the peak of the breath is not the end of
+    the move: V1-T198's ceiling came from knowing in hindsight that price had stopped. For a trade in profit the empty breath (consolidation) is the
+    better moment to re-evaluate, as the task says; the full breath rather says hold. Leads, not proof (about 150 numbers; t uses overlapping bars
+    in two-day blocks). No higher-timeframe advantage seen; H4 / D1: only the timing model was checked on H4 (AUC 0.85-0.86 / 0.77-0.78).
+  Next (not started): draw the two points on the manual benches; empty point as a layer in tools/exit_bench.py (exits are parked by the user).
+
 ================================================================================
 10. TASK STATUS BOARD (update as work lands)
 ================================================================================
@@ -12194,6 +12227,7 @@ TASK V1-T211:  [STUDY 2026-12-30; scratch en/en.py, not kept]
   V1-T209  R+B     DONE        scorecard: KineticV4 on USDJPY earns by its exits (M5 / M15 t 2.2 / 2.9), side only on M30 (t 2.6), EURUSD a coin; candle vote and guard: side, top and bottom a coin or worse, stuck trades take guard's profit; G31 found
   V1-T210  R+B     DONE        zones (TASK 164): nested by construction; sway, turns at levels and returns as in a scrambled market; USDJPY M1 goes on through a level (+2.07 p gross, t 4.6, net +0.66), not EURUSD; zone exits do not beat KineticV4's own
   V1-T211  STUDY   DONE        entries judged by 4 / 8 h clock exits: KineticV4 M30 on USDJPY pays with a clock (8 h net +4.76 p, t 2.8), M1 level touch adds nothing proven (t 1.4) and halves the trades; EURUSD none
+  V1-T212  R+B     DONE        Bollinger Breath (TASK 165): calls the end of a full breath a median 1 bar ahead (confirmation: 4 bars after), but price does nothing special there; an empty breath leans against holding a winner; band width = StdDev breath, no second witness
   V1-T202  B       BUILT       manual raid bench tools/manual_raid_bench.py (M1–M5): the user picks side, moment and exit on blind 4 h hunts; entries vs the same raids on random similar days, exits vs random exits at the user's own pace (no-skill players z ≈ 0, SD ≈ 1); raid_m5: −288 USD, entry z −1.47, exit z −1.02 (losers held to the limit); follow-up 1: profit guards (% and pip twin) + loss cut change the shape, not the total: 0 of 144 settings beat the cost in any of 8 cells; GUARDS table in the report; follow-up 2: penny profits with quick cuts on M1 / M5 lose the cost, zigzag or not; raid_m5b: −247 USD, entry z −0.05; on both sessions closeOnProfit % beats the hand (t +2.3), nothing pays; follow-up 3: the stretch in view, not the timeframe, sets the trend reading; follow-up 4: --guard (2 ATR cut + closeOnProfit by the bench)
   V1-T201  STUDY   DONE        raider candle readings M1 / M5: candle size tells whether a move can pay (AUC 0.83-0.85), shape and side are a coin; after a huge opposite candle 0.50, slight pullback after a fast run (0.47-0.48); exit into strength untested; nothing built
   V1-T200  B+R     DONE        range rule RangeFadeSig (capp/signals/range_fade.py): walk-forward negative on USDJPY / EURUSD M1 / M5 / M15, gross ≈ 0 (a coin); USDJPY M5 +305 is a narrow island; not wired

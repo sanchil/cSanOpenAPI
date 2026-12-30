@@ -1472,6 +1472,10 @@ Evidence and verdicts: docs/design_v1.txt V1-T198.
   inhale = width rising, exhale = falling, pivots as in §16.1 (10 % hysteresis)
   stretch = width at the peak / at the trough; steepness = stretch per bar of the inhale
   Width is the StdDev breath of §16 on another average. Only %b is new, and it gives no side.
+  Built (TASK 165, V1-T212): capp/physics/bollinger_breath.py
+    p_turn = P(the extreme of the width is <= 3 bars ahead or just behind) = 1 / (1 + e^-(b0 + Σ b·x)); strongest x: the width 1 and 3 bars ahead if the
+    price stands still (sd over the last 20 − k closes and k copies of the last close). full = rank of the width in the last 500 bars.
+    Full point: inhale, p_turn >= 0.7, full >= 0.8.  Empty point: exhale, p_turn >= 0.7, full <= 0.2.
 
 19.4 Fast / slow Bollinger pair
   ratio = sd10 / sd40 (> 1: the short-term range is opening), shift = (SMA10 − SMA40) / ATR
