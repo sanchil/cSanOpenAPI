@@ -887,6 +887,7 @@ Out of scope (unless a task explicitly reopens them):
   V1-T206 DONE       TASK 163: candle dynamism (how a candle forms), tradability measure; found G30 (live close = low) (2026-12-29)
   V1-T207 DONE       raids read t0 (live candle), terrain view reads t1 (closed candle): exits and overpowered candles (study, 2026-12-29)
   V1-T208 DONE       candle readings after a run: small body + long shadow, cross, overpowering candle (study, 2026-12-29)
+  V1-T209 DONE       tools/scorecard.py: gate / side / top / bottom of any signal against chance; run on KineticV4, guard, candle vote (2026-12-29)
   V1-T77..T83 PLANNED  architecture refactor roadmap (TASK 68): BarContext + metrics consolidation, incremental indicators, shared engine + Broker, StateStore keyed by position_id, Signal contract + SignalSet, profiles as data, legacy quarantine; review docs/task68_architecture_review.md (2026-12-08)
   V1-T76 PLANNED     sensor parameters per timeframe (TASK 65 / 66): tunable list + armed-flip experiments E1–E4 (docs/algo.txt §14.10–14.11); notes only, no code (2026-12-07)
   V1-T75 BUILT       logit pass in the touch window (TASK 63 + w follow-up): LogitSensor OR-ed with touch, w = min(1, 30 / TF minutes) (logit_w_for_tf); opt-in profile s10_touch_logit (2026-12-07)
@@ -1015,6 +1016,9 @@ Notes on T11 residual (resolved 2026-10-12):
   G28 [OPEN 2026-12-08, TASK 68 / V1-T77, T79] Duplicate functionality:
       MA slope in pips ×5, CLV ×3, EMA ×3; executor policy and bar pipeline
       duplicated between CTraderApp / OrderExecutor and tools/replay.py.
+  G31 [OPEN 2026-12-29, found in V1-T209] Strategy_1: a new trade can inherit the last trade's peak. _guard_adopt takes the stashed state
+    back when side and fill price match within 0.1 pip, also for a fresh entry (meant for a reconnect). Then the retention exit may close the
+    new trade on its first bar. Rare: 1 trade of 38 on two M5 slices, none of 32 on M1. Fix: don't adopt when the cycle follows an entry.
   G30 [FIXED 2026-12-29, takes effect at the next start; found in TASK 163] Live M1 bars close at their low. In logs/tickvol_*.csv 97.8 % of 12 625 live bars since
     2026-12-01 have close = low (true bars: 10 %); open, high, low and volume are right, bars from a history reload are right.
     Cause (from the code and the data, not yet seen on the wire): the trendbar inside a live spot event carries no deltaClose;
@@ -12007,6 +12011,34 @@ TASK V1-T208:  [STUDY 2026-12-29; nothing built; scratch t0/pat.py, not kept]
   Limits: minutes, not ticks; ties inside one minute left out; t of the first-touch shares not corrected for overlapping signals; 42 cells
     looked at; fixed definitions, no support / resistance or terrain context, which the eye may add.
 
+TASK V1-T209:  [R+B 2026-12-29; tools/scorecard.py; scratch sc/ (same null .py, not kept)]
+  Scorecard: one ruler for both signal families (user, 2026-12-29: "trade top, trade side, trade bottom")
+  Parts (definitions in the tool's docstring): gate = room for a move; side = move its way a fixed time after entry (terrain 240 min, raider
+    15 min); top / bottom = its exits in profit / not in profit against random exits at its own rate, the other part kept; t in two-day blocks;
+    'better' = t >= 2 and a plus in two thirds of the years. Fixed rules, nothing tuned.
+  Checked: trades equal KineticV4Sig (133 / 133 on M15, 68 / 68 on M5) and tools/replay.py (candle 1 020 / 1 020; guard 32 / 32 on M1, 35 / 38 on
+    M5: the 3 are G31 and its knock-on). Random players score as chance (30–60 runs a set: mean t −0.2 … +0.25, SD 0.7–1.1); planted skill is found
+    (side t 2.9–5.1, top 2.4–4.1, bottom 2.1–3.9). Trades by CSV give the same card.
+  KineticV4 (defaults, signal exit; USDJPY 2021–26, EURUSD 2024–26; p per trade, t in brackets):
+                 trades   net USD   gate          side 240 min   top            bottom         exits
+      UJ M1       2 313   +1 002    −1 % (−0.3)   +0.6 (+0.8)    +0.2 (+0.4)    +0.9 (+1.7)    +0.9 (+1.4)
+      UJ M5       1 547   +1 918   +11 % (+2.8)   +0.7 (+0.7)    +0.8 (+1.2)    +1.5 (+2.1)    +2.1 (+2.2)
+      UJ M15      1 143   +3 724   +15 % (+3.4)   +0.5 (+0.4)    +2.3 (+2.3)    +2.3 (+2.2)    +3.9 (+2.9)
+      UJ M30        880   +2 687    +9 % (+2.3)   +3.3 (+2.6)    +0.0 (+0.0)    +1.0 (+0.9)    +1.2 (+0.7)
+      UJ H1         559   +2 075   +10 % (+1.8)   +2.6 (+1.5)    +2.1 (+1.0)    +2.1 (+1.0)    +3.2 (+1.1)
+      EU M1–H1    291–1 183  −464 … −2 407; one 'better' (gate M5), one 'worse' (top M15 −1.4, t −2.3), the rest a coin
+    On M5 / M15 the money comes from holding and leaving, not from the entry; M30 is the one frame where the side holds (6 of 6 years).
+  Candle vote, CLOSE exit: M1 208 862 trades −193 483 USD (UJ), side 0.0 p, exits a little worse than random (t −5.9 UJ, −3.1 EU). M5 the same;
+    UJ M5 side +0.10 p (t 2.4), UJ M15 60 min +0.54 p (t 3.2), below the 1.41 p cost.
+  Guard (candle vote in, retention out): from January 2021 on USDJPY it makes 13–29 trades, then one SELL stays open to the end (−5 800 p).
+    With --max-days 5 as a stand-in for the hand (UJ / EU): M1 −5 458 / −1 674, M5 −5 860 / −1 735, M15 −1 993 / −74 USD. M1 USDJPY: 157 forced
+    closes −20 424 USD, all other trades +14 966. Win 70–89 %; top and bottom a coin on all six cards; side a coin or worse. Only the gate is
+    better (+9 … +36 %): after a forced or profit exit it tends to trade in busy markets. The one-year gains (V1-T61 …) don't hold over six years
+    without a hand that closes stuck trades better than after five days.
+  Limits: 22 cards x 5 numbers, so a few 'better' come by luck; the exits score needs trades enough (H1 is thin); guard's forced close is one
+    choice of a hand, not the user's; closed bars only.
+  Next candidates (not started): KineticV4 M30 entries with the M15 exits; the exit ensemble (V1-T194) as a top layer scored by this card.
+
 ================================================================================
 10. TASK STATUS BOARD (update as work lands)
 ================================================================================
@@ -12078,6 +12110,7 @@ TASK V1-T208:  [STUDY 2026-12-29; nothing built; scratch t0/pat.py, not kept]
   V1-T206  R+B     DONE        TASK 163 candle_dynamism (capp/physics/candle_dynamism.py): candles form like coin tosses; dynamism adds a little on size (M15 / M30 AUC +0.005 … +0.011), nothing on side; tradability = f(ATR / cost, minute range) calibrated; G30 found
   V1-T207  STUDY   DONE        t0 vs t1 for raids: the fleeting push is real (7 % of raids show >= 5 p live and never on an M5 close) and a live guard wins more often, but the total per raid stays ≈ 0 before costs; nothing built
   V1-T208  STUDY   DONE        user's candle readings (end of run, push on, cross, overpowering): which way first 48–53 %, close to any candle after a run; the brief move exists but equally often the other way; best lean +0.09 p against 1.41 p cost; nothing built
+  V1-T209  R+B     DONE        scorecard: KineticV4 on USDJPY earns by its exits (M5 / M15 t 2.2 / 2.9), side only on M30 (t 2.6), EURUSD a coin; candle vote and guard: side, top and bottom a coin or worse, stuck trades take guard's profit; G31 found
   V1-T202  B       BUILT       manual raid bench tools/manual_raid_bench.py (M1–M5): the user picks side, moment and exit on blind 4 h hunts; entries vs the same raids on random similar days, exits vs random exits at the user's own pace (no-skill players z ≈ 0, SD ≈ 1); raid_m5: −288 USD, entry z −1.47, exit z −1.02 (losers held to the limit); follow-up 1: profit guards (% and pip twin) + loss cut change the shape, not the total: 0 of 144 settings beat the cost in any of 8 cells; GUARDS table in the report; follow-up 2: penny profits with quick cuts on M1 / M5 lose the cost, zigzag or not; raid_m5b: −247 USD, entry z −0.05; on both sessions closeOnProfit % beats the hand (t +2.3), nothing pays; follow-up 3: the stretch in view, not the timeframe, sets the trend reading; follow-up 4: --guard (2 ATR cut + closeOnProfit by the bench)
   V1-T201  STUDY   DONE        raider candle readings M1 / M5: candle size tells whether a move can pay (AUC 0.83-0.85), shape and side are a coin; after a huge opposite candle 0.50, slight pullback after a fast run (0.47-0.48); exit into strength untested; nothing built
   V1-T200  B+R     DONE        range rule RangeFadeSig (capp/signals/range_fade.py): walk-forward negative on USDJPY / EURUSD M1 / M5 / M15, gross ≈ 0 (a coin); USDJPY M5 +305 is a narrow island; not wired
