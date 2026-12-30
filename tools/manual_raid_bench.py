@@ -20,6 +20,11 @@ Commands
   --guard: the bench keeps the rules, you judge the entry and may leave early. After every closed bar it closes the raid at
   the next open if the close is 2 ATR (at entry) or more against you, or if the profit guard fires (pct = closeOnProfit %,
   pips = its pip twin). Set when the session is created; the chart shows both levels.
+  --live: the last candle of the chart (M2–M5) forms minute by minute. You decide at every minute's close, the fill is the
+  next minute's open; → is one minute, ↑ runs to the candle's close. A guard reads every minute's close too. ATR is the
+  chart's, from closed candles. Minutes are the finest step in the data: ticks inside a minute aren't shown.
+  1–5 before B or S marks the reading you saw: 1 end of run, 2 push goes on, 3 cross, 4 overpowered, 5 other. It is saved
+  with the entry; press again to clear it. Unmarked entries are fine.
 A session is one append-only file, logs/manual_raids/<session>.jsonl. Don't read it before you finish: it holds the dates.
 
 Report
@@ -33,6 +38,8 @@ Report
   Guards   Your entries closed by fixed rules instead: closeOnProfitPercentageSIG as live (armed at a 2.78 p peak, closes
            below 95 % of it), its pip twin (armed at 5 p, gives back 2 p), each alone, with your own loss cuts, and with
            a loss cut at 2 ATR. t >= 2: your exits beat the guard; <= −2: the guard beats you.
+  Readings Your raids by the reading you marked: did price first go 0.5 ATR your way or against you (a coin: 50 %).
+           In a --live session also: what entering before the candle's close gained against waiting for it.
   z        (you − random mean) / SD; >= 2 is a real sign, |z| < 1 is a coin.
 Costs = spread + commission (1.41 p on USDJPY). No swap: raids are closed the same day, before the rollover.
 Looking at the report early and then going on makes the result less strict; the report says so.
@@ -64,6 +71,7 @@ SEEDS = 2000
 TOPS = {"closeOnProfit %": dict(arm=2.78, keep=0.95),           # live closeOnProfitPercentageSIG
         "closeOnProfit pips": dict(arm=5.0, give=2.0)}          # its pip twin; both fixed before the first session
 GUARD = {"pct": "closeOnProfit %", "pips": "closeOnProfit pips"}      # --guard
+READINGS = {1: "end of run", 2: "push goes on", 3: "cross", 4: "overpowered", 5: "other"}     # keys 1–5 before an entry
 CUT_ATR = 2.0                                                   # loss cut of the guards, in ATR at entry
 
 
@@ -79,7 +87,25 @@ def market(cfg):
     if sym not in SYMBOLS:
         raise SystemExit(f"unknown symbol id {sym}")
     name, pip = SYMBOLS[sym][:2]
-    return Market(load(cfg["bars"], cfg["tf"], pip), cfg["tf"], name)
+    mk = Market(load(cfg["bars"], cfg["tf"], pip), cfg["tf"], name)
+    mk.chart, mk.k = None, 1
+    return live_market(mk, load(cfg["bars"], "M1", pip)) if cfg.get("live") else mk
+
+
+def live_market(chart, m1):
+    """--live: decisions run on M1 rows, the page shows chart candles that form minute by minute.
+
+    k = minutes per candle, cid = candle of each minute, first = first minute row of each candle,
+    ends = this minute closes its candle, atr = ATR of the last candle closed by then."""
+    mk = Market(m1, "M1", chart.name)
+    mk.tf, mk.chart, mk.k = chart.tf, chart, chart.m
+    minute = mk.t.astype("datetime64[m]").astype(np.int64)
+    start, mk.first, mk.cid = np.unique(minute // mk.k * mk.k, return_index=True, return_inverse=True)
+    if not np.array_equal(start, chart.t.astype("datetime64[m]").astype(np.int64)):
+        raise SystemExit("the chart candles do not match their minutes")
+    mk.ends = np.r_[mk.cid[1:] != mk.cid[:-1], True]
+    mk.atr = np.where(mk.ends, chart.atr[mk.cid], np.r_[np.nan, chart.atr][mk.cid])
+    return mk
 
 
 def costs(cfg):
@@ -141,6 +167,7 @@ class RaidSession:
         self.t0 = np.searchsorted(self.mk.t, np.array([h[0] for h in self.cfg["hunts"]], dtype=self.mk.t.dtype))
         g = self.cfg.get("guard")                # None or dict(kind, cut in ATR)
         self.top, self.cut = (TOPS[GUARD[g["kind"]]], g["cut"]) if g else ({}, None)
+        self.reads = {}                          # entry fill row → marked reading (READINGS)
         self.last = None                         # (what closed the last raid, its gross pips)
         self.i, self.pos, self.raids, self.rows = 0, None, [], []     # rows: (hunt, t, in trade, action) per decision
         self.t = int(self.t0[0])
@@ -177,6 +204,8 @@ class RaidSession:
             self.t += 1
             if act in ("buy", "sell"):
                 self.pos = (self.t, 1 if act == "buy" else -1)
+                if ev.get("read"):
+                    self.reads[self.t] = ev["read"]
             elif act == "exit":
                 self._close(self.t, "you")
             elif self.pos and self.t == self.pos[0] + self.C:
@@ -196,7 +225,7 @@ class RaidSession:
     def done(self):
         return len(self.raids) >= self.cfg["n"] or self.i >= len(self.t0)
 
-    def act(self, hunt, t, act, n=1, view=None):
+    def act(self, hunt, t, act, n=1, view=None, read=None):
         """Write one decision. A stale or impossible request (page out of step) changes nothing."""
         if self.done or hunt != self.i or t != self.t or act not in ("hold", "buy", "sell", "exit", "next"):
             return
@@ -206,7 +235,9 @@ class RaidSession:
         if view in ("wide", "close"):
             ev["view"] = view
         if act == "hold":
-            ev["n"] = min(max(int(n), 1), MAX_STEP)
+            ev["n"] = min(max(int(n), 1), max(MAX_STEP, self.mk.k))
+        elif act in ("buy", "sell") and read in READINGS:
+            ev["read"] = read
         with open(self.path, "a", encoding="utf-8") as f:
             f.write(json.dumps(ev) + "\n")
             f.flush(); os.fsync(f.fileno())
@@ -219,24 +250,51 @@ class RaidView:
 
     def __init__(self, ses, cost):
         self.mk, self.ses, self.cost = ses.mk, ses, cost
-        pb = max(2, round(ses.cfg["hours"] * 60 / self.mk.m))
-        self.slow, self.fast = smma(self.mk.c, pb), smma(self.mk.c, max(2, round(pb / 6)))
+        self.ch = self.mk.chart or self.mk       # the candles on the page
+        pb = max(2, round(ses.cfg["hours"] * 60 / self.ch.m))
+        self.periods = pb, max(2, round(pb / 6))
+        self.slow, self.fast = (smma(self.ch.c, p) for p in self.periods)
         self._i, self._ind = -1, None
 
-    def _indicators(self):
-        s, mk = self.ses, self.mk
+    def _sd_rsi(self, o, h, l, c):
+        from csys.cindicators import applied_price, rsi, stddev
+        o, h, l, c = (list(v) for v in (o, h, l, c))
+        return (np.asarray(stddev(c, 21, size=len(c), ma_method="ema"), float),
+                np.asarray(rsi(applied_price(c, h, l, o, "weighted"), 21, size=len(c)), float))
+
+    def _candle(self, row):
+        """Chart candle of a session row."""
+        return int(row if self.mk.chart is None else self.mk.cid[row])
+
+    def _indicators(self, j0):
+        s, ch = self.ses, self.ch
         if s.i != self._i:
-            from csys.cindicators import applied_price, rsi, stddev
-            t0 = int(s.t0[s.i])
-            a = t0 - s.W - WARM
-            o, h, l, c = (list(v[a:t0 + s.H + s.C + 2]) for v in (mk.o, mk.h, mk.l, mk.c))
-            self._ind = (a, np.asarray(stddev(c, 21, size=len(c), ma_method="ema"), float),
-                         np.asarray(rsi(applied_price(c, h, l, o, "weighted"), 21, size=len(c)), float))
+            a = j0 - WARM
+            b = self._candle(s.t0[s.i] + s.H + s.C + 1) + 1
+            self._ind = (a, *self._sd_rsi(*(v[a:b] for v in (ch.o, ch.h, ch.l, ch.c))))
             self._i = s.i
         return self._ind
 
+    def _bars(self, j0, a, b, t):
+        """Candles a … b of the page (j0 = its first one); the last one holds only the minutes up to row t."""
+        ch, mk = self.ch, self.mk
+        base, sd, rs = self._indicators(j0)
+        w, q = slice(a, b + 1), slice(a - base, b + 1 - base)
+        v = {k: np.array(x) for k, x in dict(o=ch.o[w], h=ch.h[w], l=ch.l[w], c=ch.c[w], slow=self.slow[w], fast=self.fast[w],
+                                             sd=sd[q], rsi=rs[q]).items()}
+        if mk.chart is not None and not mk.ends[t]:            # still forming: nothing of its later minutes may leave
+            m = slice(mk.first[b], t + 1)
+            now = dict(o=mk.o[m][0], h=mk.h[m].max(), l=mk.l[m].min(), c=mk.c[t])
+            for k, ma, p in (("slow", self.slow, self.periods[0]), ("fast", self.fast, self.periods[1])):
+                now[k] = ma[b - 1] + (now["c"] - ma[b - 1]) / p
+            x = self._sd_rsi(*(np.r_[getattr(ch, k)[b - WARM:b], now[k]] for k in "ohlc"))
+            now["sd"], now["rsi"] = x[0][-1], x[1][-1]
+            for k in v:
+                v[k][-1] = now[k]
+        return v
+
     def state(self, hunt=None, t=None):
-        """Page state; with the page's own hunt and row only the bars it lacks are sent."""
+        """Page state; with the page's own hunt and row only the candles it lacks (or that still formed) are sent."""
         s, mk = self.ses, self.mk
         out = dict(total=s.cfg["n"], raids=len(s.raids), done=s.done, i=s.i,
                    last=s.last and dict(why=s.last[0], up=round(s.last[1], 1)))
@@ -245,18 +303,23 @@ class RaidView:
         a = int(s.t0[s.i]) - s.W
         full = hunt != s.i or not isinstance(t, int) or not a <= t <= s.t
         p0 = mk.o[a + s.W]
-        base, sd, rs = self._indicators()
-        w = slice(a if full else t + 1, s.t + 1)
-        q = slice(w.start - base, w.stop - base)
-        r = lambda v: [round(float(z), 2) for z in v]
-        out.update(full=full, t=int(s.t), tf=mk.tf, cost=round(self.cost, 2), atr=round(float(mk.atr[s.t]), 1), pos=None,
-                   bars=dict(o=r(mk.o[w] - p0), h=r(mk.h[w] - p0), l=r(mk.l[w] - p0), c=r(mk.c[w] - p0),
-                             slow=r(self.slow[w] - p0), fast=r(self.fast[w] - p0), sd=r(sd[q]), rsi=r(rs[q])))
+        live = mk.chart is not None
+        j0 = self._candle(a - 1) + 1                           # first candle that starts inside the window
+        fr = j0 if full else max(j0, self._candle(t if live else t + 1))
+        v = self._bars(j0, fr, self._candle(s.t), s.t)
+        shift = {"sd": 0.0, "rsi": 0.0}
+        out.update(full=full, at=fr - j0, t=int(s.t), tf=mk.tf, cost=round(self.cost, 2), atr=round(float(mk.atr[s.t]), 1), pos=None,
+                   bars={k: [round(float(z), 2) for z in x - shift.get(k, p0)] for k, x in v.items()})
+        if live:
+            g = mk.cid[s.t] + bool(mk.ends[s.t])               # the candle that ↑ finishes
+            out["live"] = dict(minute=int((mk.t[s.t] - self.ch.t[mk.cid[s.t]]) / np.timedelta64(1, "m")) + 1, of=mk.k,
+                               closed=bool(mk.ends[s.t]), step=int(mk.first[g + 1] - 1 - s.t))
         if s.pos:
             e, side = s.pos
             up = side * (mk.c[e:s.t + 1] - mk.o[e])
-            out["pos"] = dict(side=side, bar=int(e - a), price=round(float(mk.o[e] - p0), 2), held=int(s.t - e + 1),
-                              up=round(float(up[-1]), 1), peak=round(float(up.max()), 1), low=round(float(up.min()), 1))
+            out["pos"] = dict(side=side, bar=self._candle(e) - j0, price=round(float(mk.o[e] - p0), 2), held=int(s.t - e + 1),
+                              up=round(float(up[-1]), 1), peak=round(float(up.max()), 1), low=round(float(up.min()), 1),
+                              read=READINGS.get(s.reads.get(e)))
             if s.cut is not None:                # guard levels in pips from the entry; the top one once it is armed
                 b = float(up.max())
                 top = None if b <= s.top["arm"] else b * s.top["keep"] if "keep" in s.top else b - s.top["give"]
@@ -264,7 +327,7 @@ class RaidView:
         return out
 
     def post(self, q):
-        self.ses.act(q.get("hunt"), q.get("t"), q.get("act"), q.get("n") or 1, q.get("view"))
+        self.ses.act(q.get("hunt"), q.get("t"), q.get("act"), q.get("n") or 1, q.get("view"), q.get("read"))
         return self.state(q.get("hunt"), q.get("t"))
 
     def progress(self):
@@ -278,24 +341,29 @@ PAGE = r"""<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Man
 header,footer{display:flex;gap:22px;align-items:center;padding:10px 18px;flex-wrap:wrap}footer{gap:12px}b{font-variant-numeric:tabular-nums}
 header{min-height:46px}header span,.k{color:var(--mut)}header span b{color:var(--ink)}#wrap{flex:1;min-height:0;position:relative}canvas{position:absolute;inset:0;width:100%;height:100%}
 button{font:inherit;color:var(--ink);background:var(--btn);border:0;border-radius:6px;padding:8px 16px;cursor:pointer}
-#buy{background:var(--up);color:#fff}#sell{background:var(--dn);color:#fff}#exit{background:var(--ink);color:var(--bg)}#msg{margin:auto;max-width:34em;text-align:center}.sw{display:inline-block;width:14px;height:3px;vertical-align:middle;margin-right:5px}
+#buy{background:var(--up);color:#fff}#sell{background:var(--dn);color:#fff}#exit{background:var(--ink);color:var(--bg)}#rd button{padding:5px 10px;margin-left:5px}#rd .on{background:var(--ink);color:var(--bg)}#msg{margin:auto;max-width:34em;text-align:center}.sw{display:inline-block;width:14px;height:3px;vertical-align:middle;margin-right:5px}
 </style></head><body><header id="hd"></header><div id="wrap"><canvas id="cv"></canvas></div><footer id="ft">
 <button id="n1">Next bar →</button><button id="n4">4 bars ↑</button><button id="play">Play (space)</button>
 <button id="buy">Buy (B)</button><button id="sell">Sell (S)</button><button id="exit">Exit now (X)</button><button id="next">Next hunt (N)</button><button id="zoom">Close view (Z)</button>
+<span id="rd" class="k">Reading:</span>
 <span class="k"><i class="sw" style="background:var(--slow)"></i>slow average</span><span class="k"><i class="sw" style="background:var(--fast)"></i>fast average</span>
 <span class="k" id="tip"></span></footer><script>
-let S=null,B=null,busy=false,timer=null,mx=null,V='wide';const $=i=>document.getElementById(i),cv=$('cv'),css=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+let S=null,B=null,busy=false,timer=null,mx=null,V='wide',M=0;const RD=__READINGS__;const $=i=>document.getElementById(i),cv=$('cv'),css=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 const f=v=>(v>=0?'+':'−')+Math.abs(v).toFixed(1);
 function stop(){clearInterval(timer);timer=null;$('play').textContent='Play (space)'}
-function take(s){S=s;if(s.done)return;if(s.full)B=s.bars;else for(const k in B)B[k]=B[k].concat(s.bars[k])}
+function take(s){S=s;if(s.done)return;if(s.full)B=s.bars;else for(const k in B)B[k]=B[k].slice(0,s.at).concat(s.bars[k])}
 async function go(act,n){if(busy||!S||S.done)return;if(act==='exit'?!S.pos:act!=='hold'&&S.pos)return;busy=true;try{const old=S;
- const r=await fetch('/act',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({hunt:S.i,t:S.t,act,n,view:V})});
- if(!r.ok)throw 0;take(await r.json());if(S.i!==old.i){stop();V='wide'}else if(!old.pos&&S.pos)V='close';else if(old.pos&&!S.pos)stop();show()}
+ const r=await fetch('/act',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({hunt:S.i,t:S.t,act,n,view:V,read:M})});
+ if(!r.ok)throw 0;take(await r.json());if(S.i!==old.i){stop();V='wide';M=0}else if(!old.pos&&S.pos){V='close';M=0}else if(old.pos&&!S.pos)stop();show()}
  catch(e){stop();$('tip').textContent='The server is not answering. Start the tool again and reload: your decisions are saved.'}busy=false}
+const up4=()=>S&&S.live?S.live.step:4;
+function mark(k){if(!S||S.done||S.pos)return;M=M===k?0:k;marks()}
+function marks(){$('rd').style.display=S.pos?'none':'';document.querySelectorAll('#rd button').forEach((b,i)=>b.className=M===i+1?'on':'')}
 function zoom(){if(!S||S.done)return;V=V==='wide'?'close':'wide';show()}
 function show(){if(S.done){stop();$('ft').style.display='none';$('hd').innerHTML='';$('wrap').innerHTML='<p id="msg" style="padding-top:30vh">'+(S.raids>=S.total?'All '+S.total+' raids are done.':'No hunts are left: '+S.raids+' raids done.')+' Stop the tool with Ctrl+C in the terminal and run the report command.</p>';return}
  const p=S.pos;['buy','sell','next'].forEach(i=>$(i).style.display=p?'none':'');$('exit').style.display=p?'':'none';$('zoom').textContent=V==='wide'?'Close view (Z)':'Wide view (Z)';
- $('hd').innerHTML=(p?`<b>${p.side>0?'BUY':'SELL'}</b><span>now <b>${f(p.up)} p</b></span><span>best close <b>${f(p.peak)} p</b></span><span>worst close <b>${f(p.low)} p</b></span><span>held <b>${p.held}</b> bars</span>`:'<b>No trade</b>'+(S.last&&S.raids?`<span>last raid <b>${f(S.last.up)} p</b>, closed by ${S.last.why==='you'?'you':'the '+S.last.why}</span>`:''))+`<span>ATR <b>${S.atr}</b> p (${S.tf})</span><span>cost <b>${S.cost}</b> p</span><span style="margin-left:auto">hunt ${S.i+1}, ${S.raids} of ${S.total} raids done</span>`;draw()}
+ marks();if(S.live){$('n1').textContent='Next minute →';$('n4').textContent='To candle close ↑'}
+ $('hd').innerHTML=(p?`<b>${p.side>0?'BUY':'SELL'}</b><span>now <b>${f(p.up)} p</b></span><span>best close <b>${f(p.peak)} p</b></span><span>worst close <b>${f(p.low)} p</b></span><span>held <b>${p.held}</b> ${S.live?'min':'bars'}</span>${p.read?`<span>reading <b>${p.read}</b></span>`:''}`:'<b>No trade</b>'+(S.last&&S.raids?`<span>last raid <b>${f(S.last.up)} p</b>, closed by ${S.last.why==='you'?'you':'the '+S.last.why}</span>`:''))+(S.live?`<span>candle <b>${S.live.closed?'closed':'forming, minute '+S.live.minute+' of '+S.live.of}</b></span>`:'')+`<span>ATR <b>${S.atr}</b> p (${S.tf})</span><span>cost <b>${S.cost}</b> p</span><span style="margin-left:auto">hunt ${S.i+1}, ${S.raids} of ${S.total} raids done</span>`;draw()}
 function draw(){if(!S||S.done)return;const d=devicePixelRatio||1,W=cv.clientWidth,H=cv.clientHeight;cv.width=W*d;cv.height=H*d;const g=cv.getContext('2d');g.scale(d,d);g.font='12px system-ui';
  const L=14,R=62,T=B.c.length,p=S.pos,first=V==='wide'?0:Math.max(0,Math.min(T-120,p?p.bar-20:T)),q=V==='wide'?Math.max(1,Math.ceil(T/((W-L-R)/3))):1;
  const D={o:[],h:[],l:[],c:[],slow:[],fast:[],sd:[],rsi:[]};for(let a=first;a<T;a+=q){const z=Math.min(T,a+q)-1;let h=-1e9,l=1e9;for(let i=a;i<=z;i++){h=Math.max(h,B.h[i]);l=Math.min(l,B.l[i])}
@@ -318,13 +386,14 @@ function draw(){if(!S||S.done)return;const d=devicePixelRatio||1,W=cv.clientWidt
  const YR=v=>r0+rH-4-(Math.min(80,Math.max(20,v))-20)/60*(rH-22);line(L,r0,W-R,r0,css('--grid'),1);txt('RSI 21',L,r0+14);line(L,YR(50),W-R,YR(50),css('--grid'),1);path(D.rsi,YR,cu);txt(D.rsi[N-1].toFixed(0),W-R+8,YR(D.rsi[N-1])+4);
  if(mx!==null){const i=Math.min(N-1,Math.max(0,Math.floor((mx-L)/slot)));line(X(i),8,X(i),H-4,css('--mut'),1);$('tip').textContent=`${Math.min(T,first+(i+1)*q)-T} bars${q>1?` (candle of ${q})`:''}: open ${f(D.o[i])}, high ${f(D.h[i])}, low ${f(D.l[i])}, close ${f(D.c[i])} p, StdDev ${D.sd[i].toFixed(1)}, RSI ${D.rsi[i].toFixed(0)}`}else $('tip').textContent=''}
 function play(){if(timer)return stop();if(!S||S.done)return;$('play').textContent='Pause (space)';timer=setInterval(()=>go('hold',1),350)}
-const one=(a,n)=>{stop();go(a,n)};$('n1').onclick=()=>one('hold',1);$('n4').onclick=()=>one('hold',4);$('play').onclick=play;$('zoom').onclick=zoom;['buy','sell','exit','next'].forEach(a=>$(a).onclick=()=>one(a));
+const one=(a,n)=>{stop();go(a,n)};$('n1').onclick=()=>one('hold',1);$('n4').onclick=()=>one('hold',up4());$('play').onclick=play;$('zoom').onclick=zoom;['buy','sell','exit','next'].forEach(a=>$(a).onclick=()=>one(a));
+for(const k in RD){const b=document.createElement('button');b.textContent=k+' '+RD[k];b.onclick=()=>mark(+k);$('rd').append(b)}
 document.querySelectorAll('button').forEach(b=>b.addEventListener('click',()=>b.blur()));
 const keys={b:'buy',s:'sell',x:'exit',n:'next'};
-addEventListener('keydown',e=>{if(e.ctrlKey||e.metaKey||e.altKey)return;const k=e.key.toLowerCase();if(k==='arrowright')one('hold',1);else if(k==='arrowup')one('hold',4);else if(k===' '){if(!e.repeat)play()}else if(k==='z'){if(!e.repeat)zoom()}else if(keys[k]){if(!e.repeat)one(keys[k])}else return;e.preventDefault()});
+addEventListener('keydown',e=>{if(e.ctrlKey||e.metaKey||e.altKey)return;const k=e.key.toLowerCase();if(k==='arrowright')one('hold',1);else if(k==='arrowup')one('hold',up4());else if(RD[k]){if(!e.repeat)mark(+k)}else if(k===' '){if(!e.repeat)play()}else if(k==='z'){if(!e.repeat)zoom()}else if(keys[k]){if(!e.repeat)one(keys[k])}else return;e.preventDefault()});
 cv.onmousemove=e=>{mx=e.offsetX;draw()};cv.onmouseleave=()=>{mx=null;draw()};addEventListener('resize',draw);matchMedia('(prefers-color-scheme:dark)').addEventListener('change',draw);
 fetch('/state').then(r=>r.json()).then(s=>{take(s);if(s.pos)V='close';show()});
-</script></body></html>"""
+</script></body></html>""".replace("__READINGS__", json.dumps(READINGS))
 
 
 # ------------------------------------------------------------------ report
@@ -406,6 +475,40 @@ def score(mk, raids, cap, cost, t_from, G, seeds=SEEDS):
     return dict(gross=gross, you=you, ref=ref, z=z, ex_mean=mean, ex_sd=var.sum() ** 0.5, prof=prof, rate=rate)
 
 
+def first_way(mk, E, S, cap, atrs=0.5):
+    """1 = price went atrs × ATR your way first, 0 = against you first, 0.5 = both in one bar or neither within cap bars."""
+    w = E[:, None] + np.arange(cap)
+    up, dn = mk.h[w] - mk.o[E][:, None], mk.o[E][:, None] - mk.l[w]
+    lv = atrs * mk.atr[E - 1][:, None]
+    F, A = (np.where(S[:, None] > 0, x, y) >= lv for x, y in ((up, dn), (dn, up)))
+    f, a = (np.where(x.any(1), x.argmax(1), cap) for x in (F, A))
+    return np.where(f < a, 1.0, np.where(a < f, 0.0, 0.5))
+
+
+def readings(ses, E, S, g, net):
+    """Report parts on the marked readings and, in a live session, on entering before the candle's close."""
+    mk = ses.mk
+    way = first_way(mk, E, S, ses.C)
+    q = max(1, round(15 / mk.m))
+    soon = S * (mk.o[E + q] - mk.o[E])
+    marks = np.array([ses.reads.get(int(e), 0) for e in E])
+    table = lambda rows: [print(f"  {nm:26s}{m.sum():8d}{way[m].mean():11.0%}{'± %.0f' % (100 / m.sum() ** 0.5):>7s}{soon[m].mean():+11.2f}{g[m].mean():+9.2f}{net[m].sum():+9.0f}")
+                          for nm, m in rows if m.any()]
+    head = f"  {'':26s}{'raids':>8s}{'your way':>11s}{'(2 SD)':>7s}{'15 min p':>11s}{'gross p':>9s}{'net USD':>9s}"
+    if marks.any():
+        print(f"\nREADINGS you marked ('your way' = price went 0.5 ATR your way before 0.5 ATR against you; a coin: 50 %)\n{head}")
+        table([(nm, marks == k) for k, nm in READINGS.items()] + [("not marked", marks == 0)])
+        print("  A reading is worth a look when 'your way' is off 50 % by more than its 2 SD; with several readings one may be by luck.")
+    if mk.chart is not None:
+        shut = mk.ends[E - 1]
+        print(f"\nLIVE CANDLE: entries before and at the candle's close\n{head}")
+        table([("candle still forming", ~shut), ("candle closed", shut)])
+        if (~shut).sum() > 1:
+            wait = np.minimum(mk.first[mk.cid[E[~shut] - 1] + 1], mk.n - 1)          # first open after that candle
+            d = S[~shut] * (mk.o[wait] - mk.o[E[~shut]])
+            print(f"  Entering early instead of at that candle's close: {d.mean():+.2f} p better per raid (t {d.mean() / max(d.std(ddof=1), 1e-9) * d.size ** 0.5:+.1f})")
+
+
 def report(ses, labels):
     mk, cfg, raids = ses.mk, ses.cfg, ses.raids
     upp, cost = costs(cfg)
@@ -417,7 +520,7 @@ def report(ses, labels):
     r = score(mk, raids, ses.C, cost, ses.W + WARM, G)
     g, z, net = r["gross"], r["z"], (r["gross"] - cost) * upp
     opened = len({q[0] for q in ses.rows})
-    print(f"Session {os.path.basename(ses.path)}: {mk.name} {mk.tf}, {n} of {cfg['n']} raids in {len({q[0] for q in raids})} of {opened} hunts, cost {cost:.2f} p")
+    print(f"Session {os.path.basename(ses.path)}: {mk.name} {mk.tf}{', live by the minute' if mk.chart is not None else ''}, {n} of {cfg['n']} raids in {len({q[0] for q in raids})} of {opened} hunts, cost {cost:.2f} p")
     if ses.cut is not None:
         print(f"Guarded by the bench: loss cut at {ses.cut:g} ATR, {GUARD[cfg['guard']['kind']]}")
     if not ses.done:
@@ -436,10 +539,11 @@ def report(ses, labels):
     row(f"best move within {MAIN_H} min", "best")
     print(f"  Clear at this number of raids: an entry worth {2 * r['ref'][MAIN_H].std(ddof=1) / n:.1f} p or more after {MAIN_H} min (z 2)")
     d = E - 1
-    b = np.arange(32)
+    k = mk.k                                                    # minutes per chart candle in a --live session, else 1
+    b = np.arange(32 * k)
     hi, lo = mk.h[d[:, None] - b].max(1), mk.l[d[:, None] - b].min(1)
     place = np.where(S > 0, mk.c[d] - lo, hi - mk.c[d]) / np.maximum(hi - lo, 1e-9)
-    print(f"  Lateness: {np.mean(S * (mk.c[d] - mk.c[d - 8]) / mk.atr[d]):+.1f} ATR already run your way in 8 bars, at {place.mean():.0%} of the 32-bar range"
+    print(f"  Lateness: {np.mean(S * (mk.c[d] - mk.c[d - 8 * k]) / mk.atr[d]):+.1f} ATR already run your way in 8 bars, at {place.mean():.0%} of the 32-bar range"
           "\n            (a coin: 0.0 ATR, 50 %; the 8 h rule on M30: 3.2 ATR, 92 %)")
 
     print(f"\nEXITS: your entries, left at random at your own pace\n  {'':26s}{'you':>8s}{'random':>9s}{'SD':>7s}{'z':>7s}")
@@ -453,7 +557,7 @@ def report(ses, labels):
         if m.any():
             print(f"  {nm:26s}{g[m].mean():+8.2f}{r['ex_mean'][m].mean():+9.2f}   {m.sum()} raids")
 
-    print(f"\nGUARDS on your entries (closed bars, {ses.C * mk.m // 60} h limit)\n  {'':34s}{'gross p':>8s}{'net USD':>9s}{'win':>6s}{'worst':>7s}{'you − guard, t':>16s}")
+    print(f"\nGUARDS on your entries ({'every minute' if mk.chart is not None else 'closed bars'}, {ses.C * mk.m // 60} h limit)\n  {'':34s}{'gross p':>8s}{'net USD':>9s}{'win':>6s}{'worst':>7s}{'you − guard, t':>16s}")
     yours = np.where(~r["prof"] & ~forced, X, E + ses.C)         # your loss cuts, winners left to the guard
     guards = {"your exits": X, "your loss cuts, no top guard": yours}
     for nm, top in TOPS.items():
@@ -466,6 +570,7 @@ def report(ses, labels):
         t = f"{dif.mean() / dif.std(ddof=1) * n ** 0.5:+16.2f}" if dif.std() > 0 else ""
         print(f"  {nm.rstrip():34s}{q.mean():+8.2f}{u.sum():+9.0f}{(u > 0).mean():6.2f}{u.min():+7.0f}{t}")
 
+    readings(ses, E, S, g, net)
     a = mk.atr[d]
     big = a >= np.median(a)
     print(f"\nBy candle size at entry\n  {'':26s}{'raids':>8s}{'gross p':>9s}{'net USD':>9s}")
@@ -474,8 +579,8 @@ def report(ses, labels):
             print(f"  {nm:26s}{m.sum():8d}{g[m].mean():+9.2f}{net[m].sum():+9.0f}")
     if labels:
         rows = [(h, mk.t[t], 0 if p is None else p[1], np.nan if p is None else round(p[1] * (mk.c[t] - mk.o[p[0]]), 2),
-                 round(mk.atr[t], 3), act) for h, t, p, act in ses.rows]
-        pd.DataFrame(rows, columns=["hunt", "time", "side", "up_pips", "atr_pips", "action"]).to_csv(labels, index=False)
+                 round(mk.atr[t], 3), act, READINGS.get(ev.get("read"), "")) for (h, t, p, act), ev in zip(ses.rows, ses.events)]
+        pd.DataFrame(rows, columns=["hunt", "time", "side", "up_pips", "atr_pips", "action", "reading"]).to_csv(labels, index=False)
         print(f"→ {labels} ({len(rows)} decisions)")
 
 
@@ -492,6 +597,7 @@ def main():
     s.add_argument("--seed", type=int, default=1)
     s.add_argument("--guard", nargs="?", const="pct", default=None, choices=tuple(GUARD),
                    help=f"the bench closes raids: loss cut at {CUT_ATR:g} ATR and closeOnProfit (pct, default) or its pip twin (pips)")
+    s.add_argument("--live", action="store_true", help="the last chart candle forms minute by minute (M2–M5)")
     s.add_argument("--hunt", type=float, default=4.0, help="hours per hunt")
     s.add_argument("--max-hold", type=float, default=4.0, help="longest raid in hours")
     s.add_argument("--days", type=float, default=5.0, help="market days shown before a hunt in the wide view")
@@ -517,6 +623,10 @@ def main():
     else:
         cfg = {k: getattr(a, k) for k in ("tf", "start", "n", "seed", "hunt", "max_hold", "days", "hours", "spread", "commission")}
         cfg["bars"] = os.path.abspath(a.bars)
+        if a.live:
+            if a.tf == "M1":
+                raise SystemExit("--live needs --tf M2 … M5: minutes are the finest data here")
+            cfg["live"] = True
         if a.guard:
             cfg["guard"] = dict(kind=a.guard, cut=CUT_ATR)
         mk = market(cfg)
@@ -530,6 +640,8 @@ def main():
         print(f"{len(cfg['hunts'])} hunts are ready; the session ends after {a.n} raids.")
     if ses.cut is not None:
         print(f"Guard on: loss cut at {ses.cut:g} ATR, {GUARD[ses.cfg['guard']['kind']]}. You pick the entry and may leave early.")
+    if ses.mk.chart is not None:
+        print(f"Live candle on: the last {ses.mk.tf} candle forms minute by minute.")
     serve(RaidView(ses, costs(ses.cfg)[1]), a.port, PAGE)
 
 
