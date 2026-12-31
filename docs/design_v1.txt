@@ -903,6 +903,19 @@ Out of scope (unless a task explicitly reopens them):
   V1-T222 DONE       TASK 168: review of candle rules and the 1-2 pip strategy; CandleSig test with them waits for the user (2026-12-30)
   V1-T223 DONE       CandleSig with the TASK 168 rules inside the gate, study: far less loss than every candle, no profit; CandleSig unchanged (2026-12-30)
   V1-T224 DONE       candle rules only with the 8 h base slope, study: helps a little; lead = tail at the end of a pullback; needs other pairs (2026-12-30)
+  V1-T225 DONE       pullback tail on two unseen pairs (GBPUSD, EURJPY), study: fails, closed; new M1 files 2_M1_ / 3_M1_ (2026-12-30)
+  V1-T226 DONE       analysis of the manual raid session raid_live (100 raids, live candle, guard on) (2026-12-30)
+  V1-T227 DONE       vengeance raids (user idea), four pairs M1 / M5 / M15, study: lean below the cost (2026-12-30)
+  V1-T228 DONE       vengeance raids by candle size, study: only medium + shrinking leans, below the cost (2026-12-30)
+  V1-T229 BUILT      V key (exhaustion) and pause on the manual raid bench, --vengeance (2026-12-31)
+  V1-T230 DONE       early sign of a raid (first ticks / minutes) as a loser cut (TASK 169), study, no code (2026-12-31)
+  V1-T231 DONE       manual raid session raid_x (30 raids, X as the early exit) (2026-12-31)
+  V1-T232 BUILT      exhaustion marks without trades on the manual raid bench, --exhaustion, fixed price scale (2026-12-31)
+  V1-T233 DONE       the user's measure of exhaustion (shrinking bodies, shadows, slope, near a level), study, no code (2026-12-31)
+  V1-T234 DONE       sticks (flat body, long shadows) and quiet candles after a push, study, no code (2026-12-31)
+  V1-T235 DONE       one-sided tails, tired long candles, red after red, study, no code (2026-12-31)
+  V1-T236 DONE       sell after a very large red M15 candle on unseen USDJPY 2018-20, study, no code (2026-12-31)
+  V1-T237 BUILT      FallSig: sell after a very large red M15 candle, yen pairs, tested on GBPJPY / AUDJPY, not confirmed, not wired (2026-12-31)
   V1-T77..T83 PLANNED  architecture refactor roadmap (TASK 68): BarContext + metrics consolidation, incremental indicators, shared engine + Broker, StateStore keyed by position_id, Signal contract + SignalSet, profiles as data, legacy quarantine; review docs/task68_architecture_review.md (2026-12-08)
   V1-T76 PLANNED     sensor parameters per timeframe (TASK 65 / 66): tunable list + armed-flip experiments E1–E4 (docs/algo.txt §14.10–14.11); notes only, no code (2026-12-07)
   V1-T75 BUILT       logit pass in the touch window (TASK 63 + w follow-up): LogitSensor OR-ed with touch, w = min(1, 30 / TF minutes) (logit_w_for_tf); opt-in profile s10_touch_logit (2026-12-07)
@@ -12482,6 +12495,152 @@ TASK V1-T224:  [STUDY 2026-12-30; no code change; scratch rd/bsm.py bst.py pull.
   Reading: the user's filter points the right way (a tail with the base beats a tail against it in 7 of 8 pair / chart / period rows at 1 h and at 4 h) and gives the first candle rule near or above its cost: the pullback tail. It is a lead, not a
     signal: too few trades and too much in a few big winners. Next test should be on pairs not used so far, with the rule fixed: M5 / M15, 8 h base, both sides, 4 h clock, gates none and 0.78.
 
+TASK V1-T225:  [STUDY 2026-12-30; no code change; scratch rd/fetch2.py t225.py pool.py, not kept] The pullback tail on pairs not used before (GBPUSD, EURJPY): it fails
+  Request (user): download GBPUSD and EURJPY and test the lead of V1-T224.
+  Data: read-only M1, 2023-12-11 .. 2026-12-18: logs/bars/2_M1_2023-12-11_2026-12-18.csv (GBPUSD, id 2, 5 digits), 3_M1_2023-12-11_2026-12-18.csv (EURJPY, id 3, 3 digits). Fetched without the refresh token, one request at a time.
+    Costs: spread sampled on 4 days x 3 hours of 2026 (GBPUSD 0.4-0.6, EURJPY 0.6 p) + commission 0.7e-4 of the price: GBPUSD 1.42 p, EURJPY 1.8 p. No swap.
+  Rule and pass mark written down before the download: rule of V1-T224 unchanged (live candle, first showing, 8 h base, both sides, NY 15-19 h out); main cells = 2 pairs x M5 / M15, no gate, 4 h clock. PASS = net > 0 in >= 3 of 4 cells,
+    with the base better than against it in all 4, pooled t >= 2, pooled > 0 without the ten best trades. LEAN = with the base better in >= 3 of 4 and pooled net > 0. The script first reproduced the EURUSD rows of V1-T224.
+  Results (net p a trade, 4 h; with the base | against it | base side at random minutes):
+    GBPUSD M5   -1.35 (1 370) | -1.64 | -1.61        GBPUSD M15  -1.65 (316) | -1.92 | -1.41
+    EURJPY M5   -2.60 (1 300) | -1.65 | -2.29        EURJPY M15  -2.02 (227) | -0.71 | -1.96
+    pooled -1.93 (3 213 trades, t -3.1), against the base -1.50. 0 of 4 cells positive, with the base better in 2 of 4: FAIL. The loss is about the cost: no side in the rule. 1 h: all four negative too (-0.49 .. -2.50).
+    gate 0.78   pooled +5.87 p but 90 trades, t 0.7, +529 p in all and -858 p without the ten best; tail against the base there also positive (+1.41). No evidence.
+  Reading: the USDJPY / EURUSD result of V1-T224 was the best of many cells, not a signal. Closed: the pullback tail as an entry. The two new files stay useful as unseen pairs for later rules (now used once for this one).
+
+TASK V1-T226:  [ANALYSIS 2026-12-30; no code change] Third manual raid session (raid_live): live candle, guard on, zones and breath shown
+  Session: USDJPY M5 live by the minute, 100 raids in 11 hunts (few days: read with care), guard = cut 2 ATR + closeOnProfit %; no own exit used. File logs/manual_raids/raid_live.jsonl.
+  Result: net -126 USD (-199 p: 58 p gross + 141 p cost), gross -0.58 p a raid (random +0.08 +- 0.84, z -0.78); entries after 60 min -2.25 p (z -1.33): no edge shown, not worse than chance either. Win 62 % net; winners +4.0, losers -9.4 p gross,
+    so break-even needs 81 %. Session before (raid_m5b): -247 USD, worst -80; now worst -14: the guard kept the losses small.
+  Waiting: 87 of 100 entries came within 3 min of the last exit (or of the hunt's start): nearly always in the market, not only on a clear signal.
+  Splits (net p; none proven, 11 days): 68 buys -2.33, 32 sells -1.26; with the 8 h base -2.08 (46), against it -1.91 (54); right after a loss -2.48 (30), then flipped -6.65 (7); entries after a 15 min push of >= 1.5 ATR the same way -5.45 (10), against
+    such a push -0.22 (28); 'end of run' marked 38 times, right way first 47 %; into a zone gross +1.36 (32), no zone -1.49 (68). One day (2025-02-10, 10 of 12 buys) lost 88 p.
+  Guards on the same entries: closeOnProfit % without the 2 ATR cut gross +0.86 against -0.58 (t 1.6; worst -37); raid_m5b leaned the same way (+0.65 against -0.12). A lean, no proof.
+
+TASK V1-T227:  [STUDY 2026-12-30; no code change; scratch rd/veng.py raidv.py, not kept] "Vengeance" raids (user's strategy in raid_live)
+  Idea (user): red is followed by green and green by red; size and time of the revenge are open. A strong candle is followed by smaller and smaller ones of its colour = exhaustion: bet on the opposite candles.
+  Definitions fixed first: big = body >= 1 ATR (21 candles) and >= 60 % of its range; then k = 0..3 same-colour candles, each body smaller than the last; bet the opposite colour at the next open (live variant M5 / M15: enter once price is 0.25 ATR
+    the bet's way). USDJPY 2020-26, EURUSD / GBPUSD / EURJPY 2023-26, M1 / M5 / M15, NY 15-19 h out.
+  Results: 1 colours: the next candle is opposite in 50.1-51.2 % of cases on every pair and chart; within 5 candles 96-97 %, a coin 97 %. The sway is real, its timing is a coin's.
+    2 exhaustion: M5 big + 2 shrinking: next opposite 50.9-53.9 % (USDJPY 53.9, 3 919 cases). Gross to the close of the first opposite candle: USDJPY +0.36 p (t 2.5), GBPUSD +0.25 (2.4), EURUSD +0.10, EURJPY -0.25, against costs of 1.0-1.8 p.
+      Best move in the next 3 candles is as large for the bet as against it (USDJPY M5 6.2 / 6.2 p).
+    3 net negative in 47 of 48 rows; the exception GBPUSD M15 big + 3 (+0.05 / +1.24, 112 cases, t 2.0 gross) is what 48 rows give by luck. Waiting for the live turn is worse on USDJPY M5 (-0.16 gross).
+    4 own raids (raid_live): 59 of 100 against the last closed candle, 22 after a shrinking run, 8 of those with a big candle in it. Net a raid: 22 -1.55, the other 78 -2.11; the 8: +0.71. Too few to judge.
+  Reading: a small true lean to reversal after exhaustion on USDJPY / GBPUSD M5, about a quarter of the cost; not a signal alone.
+
+TASK V1-T228:  [STUDY 2026-12-30; no code change; scratch rd/v3.py, not kept] Vengeance raids by candle size (user's refinement of V1-T227)
+  Idea (user): a really big candle needs secondary candles to confirm the reversal; a medium one fades gradually through smaller candles; a petty candle is followed, at once or soon, by a petty one of the other colour.
+  Definitions fixed first: full = body >= 60 % of the range; huge >= 2 ATR; medium 0.75-2 ATR, then 2 shrinking ones of its colour; petty 0-0.3 ATR, the one before petty too; confirmed = first opposite candle of >= 0.25 ATR within 3 closes.
+    Exits: close of the first candle of the bet's colour (12 at most, cut 2 ATR); patient = +1 p net, else out after 48 candles, no cut. Four pairs, M1 / M5 / M15; reference = any candle.
+  Results: all 60 rows net negative with both exits. USDJPY M5, gross to the first opposite candle | patient win, net learn / test:
+    huge at once -0.10 | 91 %, -2.06 / -1.66     huge confirmed -0.21 | 91 %, -1.65 / -1.98     medium + 2 shrinking +0.39 (t 3.7, 5 593) | 92 %, -1.51 / -1.06     petty 0.00 | 89 %, -1.74 / -1.65     any candle +0.05 | 90 %, -1.66 / -1.68
+    huge: waiting for the confirmation is worse than betting at once in 12 of 12 pair / chart rows (the first part of the move back is already gone). petty: next opposite 49.7-50.3 % on M5, 97 % within 5: a coin.
+    patient: 89-92 % winners on USDJPY M5 for every kind of candle, the reference too, and still a net loss: the few that do not come back lose about 25 p each.
+  Reading: only the medium candle with gradual exhaustion holds a lean (V1-T227 again), about a quarter of the cost. "Pretty soon" is true for colour, not for profit.
+
+TASK V1-T229:  [BUILT 2026-12-31] V key on the manual raid bench (--vengeance), for the user's eye against the rule of V1-T228
+  Request (user): build the V key and start a 50-raid session.
+  tools/manual_raid_bench.py --vengeance (config key venge = window 15, pause 15 market minutes; old sessions unchanged): B / S locked until V ("I see exhaustion"); V costs no market time, marks the candle and unlocks B / S for 15 min, the user
+    picks the side; no entry in time = "seen, not taken"; after an exit V / B / S locked for 15 min. The page never says whether the mechanical pattern agrees. Reading keys 1-5 are off in this mode.
+  Report part VENGEANCE: all marks (bet against the biggest body of the last five candles) at 15 / 30 / 60 min against random similar days, taken / not taken, mechanical pattern there (V1-T228 medium + 2 shrinking, last or last but one closed
+    candle) / eye only, price of waiting between V and the entry.
+  Verified: locks, expiry, pause and resume by a scripted session; pattern against its plain definition (3 500 candles); reports of raid_live and raid_m5b unchanged; page driven in Chrome, no script errors.
+  Session raid_venge: USDJPY M5, 50 raids, seed 4, --guard --live --zones --breath --vengeance. 50 raids show only a large edge (about 2.5 p a raid).
+  Result (2026-12-31, 50 raids in 9 hunts): 28 winners / 22 losers after costs (37 / 13 on price); -98 p, -62 USD; gross -0.54 p a raid (z -0.39 against random days); average winner +3.0, loser -8.3 p net, so 37 of 50 winners were needed. 10 raids hit the 2 ATR cut
+    (-15.6 p each), 40 the profit guard, 12 of these too small to pay the cost. X never used: the eye for losers (V1-T230) stays untested.
+    V marks: 54, 50 taken, at once (median 0 min), 56 % against the biggest of the last five candles; right way first 52 % (+-14), 15 / 30 / 60 min -0.23 / -0.36 / -1.44 p (z -0.2 .. -0.6): chance. None of the 54 matched the mechanical pattern, so eye against rule could not be compared.
+    Started right after 1 min 23 of 50. Lead only: entries at a closed candle +2.45 p gross (11) against -1.38 while it forms (39); raid_live the same way (+0.94, 22 | -1.01, 78): together 33 raids, +1.44 p = the cost. Not chosen beforehand.
+    Correction (user, same day): the user was "still always trying to jump exhaustion or no", so the V marks do not measure the eye for exhaustion; the trade counts stand. The exhaustion test is to be repeated.
+
+TASK V1-T230:  [STUDY 2026-12-31; no code change; scratch rd/t230.py own230.py tick230.py, not kept] "I know within a few ticks if the raid is right" (TASK 169)
+  Idea (user): the losers pull the raids down, the stop is far (14-20 p); a right bet shows its colour within a few ticks, so a hand can spot and close the wrong ones far earlier than the bot.
+  Test fixed first: the move AFTER the check. Rest of wrong starts < 0 = an early cut helps; rest = 0 = the early sign is only the distance already gone. Guard as in raid_live (2 ATR M5, closeOnProfit %, 4 h).
+    PASS = cut at 1 min beats the guard alone, pooled t >= 2 and 3 of 4 pairs; PAYABLE = net > 0.
+  Results: 1 the sign is real: USDJPY coin entries (59 688) win 72 % if right after 1 min, 56 % if wrong; ticks (3 500 moments x both sides, ten days): first 1 p your way 70 % / against 50 %, first 2 p 80 / 40 %.
+    2 but the rest is a coin: after a wrong first minute +0.06 / -0.01 / -0.05 / 0.00 p (USDJPY EURUSD GBPUSD EURJPY); ticks at 5-60 s and first 0.5-2 p: -0.07 .. +0.03 p, |t| < 1. Early cut: average loser -2.9 p, but winners fall from
+      64 to 37 %; gross unchanged. Pooled gain 1 min -0.004 p (t -0.3, 2 of 4 pairs): FAIL. No row net positive. Vengeance entries (medium + 2 shrinking): pooled -0.063 (t -1.2); on USDJPY the wrong starts come back (+0.47 p, t 2.4), a cut hurts.
+    3 own raids: right after 1 min 46 / 39 / 37 of 100 (raid_m5 / m5b / live; 122 right, 163 wrong, 15 flat), after 5 min 143 of 300. raid_live: win 27 of 37 if right, 31 of 58 if wrong; mechanical cut at 1 min -175 p net against -199 (t 0.4).
+      26 of the 62 winners were first 2 p or more behind. Stop there: 2 ATR = 9.5 p median (10-90 %: 4.6-15.7); 8 losses were >= 14 p. X was free in raid_live but never used.
+    4 how good the eye must be (raid_live, cut at -2 p): each real loser caught saves about 7.4 p, each winner killed costs 6.2 p: 27 of the 34 price losers with no winner killed, or 31 of 34 with 5 killed, only to break even.
+  Reading: price alone does not show it. Open: whether the user's eye sees more than being behind (pace, shape). Test: use X the moment a raid looks wrong; the bench judges it by the rest of the move. The page steps by the minute, so ticks need a new replay.
+
+TASK V1-T231:  [ANALYSIS 2026-12-31; no code change] Manual raid session raid_x: simple page (no V, no pause), X as soon as a raid looks wrong
+  Session: USDJPY M5 live by the minute, 30 raids in only 4 hunts, seed 5, --guard --live --zones --breath.
+  Result: 18 winners / 12 losers after costs (19 / 11 on price); -34 p, -22 USD, gross +0.26 p a raid (z +0.16); average winner +2.3, loser -6.3 p net, 23 of 30 winners needed.
+  X: 7 presses, all behind (-3.9 p average), 7-22 min after the entry (median 13). 3 right: the guard would have lost 16.8 p more; 4 too early: they would have become winners, 30.1 p given up. Together -13.3 p against the guard alone (t -0.7): 22 winners / 8 losers without X.
+    So X caught 3 of the 8 guard losers and closed 4 of its 22 winners. No eye for losers shown; too few to rule it out. X came late, not within a few ticks.
+  Lead only: the same entries with closeOnProfit % and no 2 ATR cut: gross +3.15 p, 28 of 30 won (raid_live +0.86 against -0.58, raid_venge -0.49 against -0.54). Four hunts, and the rare big loss (worst -37 USD in raid_live and raid_venge) is what this hides.
+
+TASK V1-T232:  [BUILT 2026-12-31] Exhaustion marks without trades on the manual raid bench (--exhaustion), after V1-T229 / T231
+  Request (user): a V-only page with 30 marks; the chart "zooms in and out a fair bit". The user has an own measure for exhaustion, to be discussed later.
+  tools/manual_raid_bench.py --exhaustion (config key exhaustion; --n counts marks; not with --guard / --vengeance): V marks, no market time, no trades, no pause. The arrow shows the way the mark expects (against the biggest body of the last
+    five candles); V again in the same minute turns it round. Close view: height fixed at 14 ATR of the hunt's start (SPAN_ATR), it only shifts when price nears an edge, so a candle keeps its drawn size; wide view as before.
+  Report (mark_report): right way first (0.5 ATR), 15 / 30 / 60 min against the same marks on random similar days (z), furthest move the marked way and the old way within 60 min, mechanical pattern (V1-T228) against eye only; --labels CSV, so another exhaustion measure can be compared later.
+  Verified: reports of raid_m5b / live / venge / x unchanged; 400 random marks score as chance (50 %, z +0.6 .. +1.6); trade keys refused; resume identical; page driven in Chrome, no script errors.
+  Session exhaust: USDJPY M5 live, 30 marks, seed 6, no zones or breath marks. 30 marks show only a large edge.
+  Result (2026-12-31, 30 marks in 6 hunts, 11 of them in the first; 8 turned round): right way first 17, wrong 13 (57 % +-18); 15 / 30 / 60 min +1.54 / +0.45 / +0.48 p gross (z +0.9 / +0.2 / +0.2): no edge shown, none ruled out (cost 1.41 p).
+    Move still made the old way within 60 min 10.4 p against 13.2 on random similar days (z -1.0), the marked way 11.3 against 13.3 (z -0.6): a little calmer both ways, no proof.
+    What was marked: last candle under half the biggest of the five in 23 of 30; the run before it only 0.9 ATR over 6 candles, 1.5 ATR or more in 8; none matched the V1-T228 pattern. So mostly small candles in a pause, seldom the end of a strong move.
+    Next: the user's own measure for exhaustion, compared with these 30 marks (times in the session file), then tested on unseen data.
+
+TASK V1-T233:  [STUDY 2026-12-31; no code change; scratch rd/t233.py marks233.py, not kept] The user's own measure of exhaustion: feeble candles in a difficult region
+  Idea (user): resistance and support are sensed from candle size. Confident candles have large bodies; in a difficult region bodies and shadows shrink along a curve with a gradually falling slope. Often a consolidation, not always a reversal.
+  Fixed first (closed candles, M5 main, M15 second; ruler A = mean range of 21 candles ending 9 back): push >= 1.5 A over 12 candles; bodies of the last 3 <= 0.5 x the 6 before; shadows <= 0.75 x; EMA5 slope 0-0.5 x the 3 candles before; level = within 0.5 A of the
+    high / low of candles 13-96 back. FULL = the first four. Control = the same push with last 3 bodies >= the 6 before. TURN = 60 min against the push > 0, pooled t >= 2, 3 of 4 pairs; PAUSE = next-hour range >= 10 % below the control in 4 of 4.
+  Results (USDJPY 2021-26, EURUSD GBPUSD EURJPY 2023-26): TURN FAILS: M5 FULL 2 224 cases, turn first 50-53 %, 15 / 30 / 60 min +0.03 / -0.13 / -0.74 p (t -2.0, 0 of 4 pairs positive: if anything the push goes on). With level 230 cases -1.77 p (t -2.0). M15 FULL 1 322 cases -0.16 p (t -0.4).
+    PAUSE: next hour 5 / 12 / 11 / 9 % calmer on M5 (fails, 2 of 4), 23-28 % on M15 (passes), 17-28 % on M5 with level (few). Small candles without any push are calmer still (24-34 % M5, 36-43 % M15): calm stays calm, not exhaustion as such. Up and down stay equally likely.
+    Exit use: leaving a trade on FULL gives up 0.7 p on average within the hour on M5; no gain on M15.
+  Against the 30 marks (session exhaust): bodies shrinking 6 of 30 (13 % of all candles walked), slope 3 (16 %), level 3 (6 %), FULL 0. Shadows shrinking 1 of 30 against 29 % of all candles: at the marks the shadows are longer than before (ratio 1.14 against 0.96), bodies smaller (0.66 against 0.92).
+    So the eye marks small bodies with long shadows (indecision), not the fading sticks described.
+  Limits: one set of thresholds, no tuning; the eye may use a longer curve. Reading: the measure describes the present (a quiet hour likely), not the side.
+
+TASK V1-T234:  [STUDY 2026-12-31; no code change; scratch rd/t234.py marks234.py, not kept] Sticks: flat bodies with long shadows as the sign of a difficult region (user's addition to V1-T233)
+  Idea (user): long shadows with a flat, stick-like body are a big sign of a difficult trade region too; small shadows with small bodies may be rarer, more introspective candles.
+  Fixed first (data, ruler A, push, level, control, pass marks of V1-T233): STICK3 (main) = after a push, mean body of the last 3 <= 0.25 x mean range, mean range >= 1 A; STICK1 = last candle body <= 0.2 x range, range >= 1 A; QUIET = after a push, mean range of 3 <= 0.5 A.
+  Results: TURN FAILS: M5 STICK3 7 746 cases, turn first 51-52 %, 15 / 30 / 60 min 0.00 / -0.02 / -0.21 p (t -0.8, 2 of 4 pairs). PAUSE FAILS: the next hour is 27-32 % WIDER than after confident candles (M15 12-19 %); QUIET 44-47 % narrower (M15 52-55 %), also without a side.
+    M15 leans to the push going on: STICK3 3 308 cases -0.37 / -0.49 / -0.69 p (t -2.1 / -2.1 / -1.8), with level 389 cases -1.36 / -1.93 / -1.71 (t -2.4 / -2.7 / -1.6, 0 of 4 pairs the turn's way). Shadows on the push side (pushed back) no turn either (M5 -0.67, M15 -1.26 p).
+      Same sign as FULL+level in V1-T233, but one of many cells and about the cost: a lead against fading, not a signal.
+    Rarity: share of all candles after a push STICK3 1.2-1.7 %, STICK1 3.3-4.8 %, QUIET 0.9-1.5 %.
+  Against the 30 marks: STICK3 1, STICK1 1 (single stick with or without push 3, 4 % of all candles), QUIET 0. Body / range of the last 3 0.41 against 0.46. So the marks are not sticks: the "long shadows" reading of V1-T233 was only a slight tilt. No rule tried so far describes the eye.
+  Reading: candle shape says how much the next hour moves, not where to. For raids: QUIET = little to win against the cost; sticks = plenty of movement, side unknown, do not fade the push.
+
+TASK V1-T235:  [STUDY 2026-12-31; no code change; scratch rd/t235.py big235.py, not kept] One-sided tails, tired long candles, red after red (user's candle rules, after V1-T234)
+  Ideas (user): 1 a body with some bulk and one very long tail shows who pushes; wait a few candles for confirmation. 2 a very long candle is potentially exhausted; wait a candle or two, then the other colour. 3 red follows red more easily than green follows green: the market falls more easily than it rises.
+    4 after a large red candle a few more reds are a safe bet; after a green one there is hesitation.
+  Fixed first (A = mean range of the 21 candles before; next open; NY 15-19 out; pooled t >= 2, 3 of 4 pairs; M5 main, M15 second): TAIL body 15-50 % of range, one tail >= 50 % and >= 3 x the other; LONG body >= 2 A and >= 60 % of range; LARGE body >= 1 A, >= 2 A.
+  Results (USDJPY 2021-26, EURUSD GBPUSD EURJPY 2023-26):
+    1 FAILS: at once 33 949 cases on M5 +0.02 / +0.02 / 0.00 p at 15 / 30 / 60 min; confirmed by one candle -0.10 / -0.02 / -0.06, by two -0.10 / -0.12 / +0.03. Waiting adds nothing. M15 the same (+0.12 / +0.11 / -0.09 confirmed).
+    2 FAILS: other colour at once after >= 2 A M5 -0.29 p in 60 min; after an opposite candle -0.26 (0 of 4 pairs), after the second -0.89 (t -2.4); M15 -0.92 (t -2.4) at once. A very long candle rather goes on. Third test with this answer (V1-T228).
+    3 FAILS, the other way round: M5 red after red 48.4 / 49.8 / 49.6 / 48.5 % (USDJPY EURUSD GBPUSD EURJPY), green after green 50.1 / 49.7 / 49.6 / 49.8: the yen pairs show fewer red runs (pooled -0.9 points, t -8.8), the others none. But their red bodies are larger
+      (M15 USDJPY 5.69 against 5.43 p, EURJPY 6.26 / 5.98): falls are bigger, not longer.
+    4 LEAD: more reds do not follow (46-47 % on USDJPY), but the price falls further after a VERY large red candle (>= 2 A), sold at the next open: M15 2 883 cases +0.23 / +0.60 / +1.50 p at 15 / 30 / 60 min (t 2.7, 4 of 4 pairs), 120 min +1.66 (t 2.5), net +0.10 / +0.26 p;
+      M5 60 min +0.54 (t 1.8), net -0.85. Large green, buy: 0.00 on M15, -0.23 on M5. Large red of 1-2 A: nothing. Gross by year (M15, 60 min) -0.07, +4.87, +1.34, +1.98, +0.76, +1.22; USDJPY +2.11, EURJPY +2.66, EURUSD +0.39, GBPUSD +0.20; >= 3 A +3.44 (807).
+      Not payable yet: median trade -0.4 p, 44 % win net; 20 best days of 1 142 carry all of the gross. Best of about 30 cells, so an unseen check is needed (yen pairs, hold 1-2 h, >= 3 A only as a question, set beforehand).
+  Reading: against a very long candle is the wrong side; with a very long red one on the yen pairs is the first candle lead with the right sign in all four pairs.
+
+TASK V1-T236:  [STUDY 2026-12-31; no code change; scratch rd/t236.py, not kept] Very large red M15 candle, sell: one run on unseen USDJPY 2018-20 (the lead of V1-T235)
+  Fixed before opening the data: red M15 body >= 2 x mean range of the 21 candles before; sell at the next open, out after 60 min; one per 6 candles, NY 15-19 out; cost 0.3 p + 0.7e-4 of price. HOLDS = net > 0, t >= 1.5, better than large green / buy, gross > 0 without the 5 best days. DROPPED = gross <= 1.05 p.
+  Check: the script gives 2021-26 n 1 232, +2.00 p (V1-T235: 1 227, +2.09).
+  Result 2018-11 .. 2020-12: 406 cases, +1.08 p in 60 min (t 1.8), net +0.03; 120 min +1.14, net +0.08; green / buy +0.30, net -0.76; without the 5 best days +145 p of 440 gross (net below zero). Median +0.30 p, 47 % win net. By year +2.37 (25), +1.47 (195), +0.51 (186).
+    HOLDS by the letter, on all four marks and narrowly on two (gross 1.08 against the drop line 1.05, net +0.03). The size of the effect is half of 2021-26 and equal to the cost.
+  Question only (named in V1-T235, no pass mark set): body >= 3 A: 104 cases +2.81 p, net +1.75 (t net 1.2), 57 % win net; 2021-26 385 cases +3.41, net +2.12 (t net 1.2), 48 %. Same sign and size in both periods; about 50-65 cases a year, worst single trade -57 / -133 p, most of the gain in a few days.
+  Reading: the fall after a very large red candle is probably real on USDJPY; at 2 A it only pays its cost, at 3 A it may pay but is unproven. Not built. Next, if wanted: the 3 A rule fixed and tried once on yen pairs not used so far (needs a download and an OK), or an exit study on it.
+
+TASK V1-T237:  [BUILT 2026-12-31, not wired] FallSig: sell after a very large red M15 candle, built from the findings of V1-T227 .. T236; tested on GBPJPY and AUDJPY
+  Request (user): download GBPJPY and AUDJPY, test the "three times" rule, build a signal on the one right point and the market findings instead of intuition, test it.
+  Data: logs/bars/7_M1_2023-12-08_2026-12-18.csv (GBPJPY, id 7, spread 1.3 p) and 11_M1_2023-12-08_2026-12-18.csv (AUDJPY, id 11, spread 0.8 p); own read-only connection, live bot not disturbed. Cost = spread + 0.7e-4 of price: 2.7 and 1.5 p.
+  Rules and marks written before the pairs were opened. HOLDS = net > 0 in both pairs, pooled gross t >= 1.5, better than the green mirror, gross > 0 without the 5 best days. FAILS = pooled net <= 0.
+  Signal capp/signals/fall_sig.py: red M15 body >= 2.5 x mean range of the 21 candles before and >= 15 x cost; SELL next open; CLOSE after 4 candles; 6 candles between entries; NY 15-19 out; no BUY, no early exit, no loss cut.
+    Settled on seen data only (USDJPY 2018-26, EURJPY 2023-26): the movement gate helped in all three sets (2 A body, range >= 6 x cost +1.2 / +1.6 / +1.6 p net, below -0.1 / -0.1 / -0.1); longer holds fail on EURJPY; 8 h slope, close at the low and the 8 h before did not agree and were left out.
+    Seen data, net a trade: USDJPY 2018-20 +3.00 (74), 2021-26 +2.24 (477), EURJPY +2.26 (173). The class gives the same trades as the array rule (plus 5 whose hour runs into a gap).
+  Unseen, net p a trade (one run):
+    3 x rule    GBPJPY +0.36 (170)  AUDJPY +1.35 (163)  pooled gross +2.97 t 1.1, net +0.84 t 0.3; without the 5 best days gross -388 p. Green mirror -2.66 / -0.82
+    FallSig     GBPJPY +0.38 (141)  AUDJPY +3.23 (155)  pooled gross +3.95 t 1.3, net +1.87 t 0.6; without the 5 best days gross -128 p. Green mirror -6.98 / +0.79. Random sells at the same hours and movement -2.90 / -1.32
+    Win 46 / 51 %, winner +45 / +25, loser -38 / -19, worst -196 / -65 p. GBPJPY 2026 -8.1 a trade.
+  Verdict: NOT CONFIRMED, not failed: two of four marks missed (t, best days) for both. The sign is right in every set tried (USDJPY early and late, EURJPY, GBPJPY, AUDJPY), the size is one or two pips against swings of 20-45, so a few days decide. The movement gate did not help on GBPJPY (left-out trades +2.98).
+    The yen pairs fall on the same days, so four pairs are not four independent proofs.
+  Status: a candidate like CandleSig. Do not wire. Open: the loss side (worst -65 .. -196 p, no cut).
+
 ================================================================================
 10. TASK STATUS BOARD (update as work lands)
 ================================================================================
@@ -12569,6 +12728,19 @@ TASK V1-T224:  [STUDY 2026-12-30; no code change; scratch rd/bsm.py bst.py pull.
   V1-T222  REVIEW  DONE        TASK 168: candle rules lean <= 0.17 p against 1.41 p cost; trading every candle for 1-2 p loses about the cost a trade; best rule: long lower tail at a bottom -> BUY on USDJPY M1
   V1-T223  STUDY   DONE        TASK 168 rules only on clear signals in tradable moments: USDJPY M5 -0.2 ... -0.4 p a trade instead of about -1.3; hint: push + agreeing M5 candle rule
   V1-T224  STUDY   DONE        candle rules + base slope: a few tenths of a pip better, from the base; pullback tail with the base is a lead (few trades, few big winners)
+  V1-T225  STUDY   DONE        pullback tail on GBPUSD / EURJPY, rule fixed before: fails (0 of 4 cells positive, pooled -1.93 p, t -3.1); lead of V1-T224 closed
+  V1-T226  A       DONE        third manual raid session (raid_live): -126 USD, no entry edge shown, 87 % of entries without waiting; guard kept worst at -14 USD
+  V1-T227  STUDY   DONE        vengeance raids (opposite colour after a big candle and shrinking ones): colours flip like a coin, small reversal lean <= 0.4 p on M5, below the cost
+  V1-T228  STUDY   DONE        vengeance by candle size (huge / medium / petty): all rows net negative; medium + shrinking +0.39 p gross on USDJPY M5; petty = coin; patient exit wins 90 % and loses
+  V1-T229  B       BUILT       raid bench --vengeance: V key unlocks buy / sell for 15 min, 15 min pause after an exit, report part; session raid_venge open
+  V1-T230  STUDY   DONE        early sign of a raid: real (72 / 56 % wins) but the rest of the move is a coin, so an early cut gains 0; own raids started right 41 % after 1 min; the eye itself is still to be tested with X
+  V1-T231  A       DONE        raid_x: 18 / 12, -22 USD; X pressed 7 times: 3 losers cut, 4 later winners closed, -13 p against the guard alone
+  V1-T232  B       BUILT       raid bench --exhaustion: V marks only, arrow for the expected way, fixed price scale; session exhaust: 17 right / 13 wrong, no edge shown
+  V1-T233  STUDY   DONE        user's exhaustion measure: no turn (M5 -0.74 p in 60 min), a calmer hour (M15 -25 %) but calm stays calm anyway; the 30 marks show long shadows, not shrinking ones
+  V1-T234  STUDY   DONE        sticks after a push: no turn, next hour 27-32 % wider (M5); quiet candles 44-47 % narrower; shape tells size, not side; the 30 marks are not sticks
+  V1-T235  STUDY   DONE        tails and betting against long candles fail; reds do not follow reds more often; lead: sell after a very large red M15 candle, +1.5 p in 60 min (t 2.7, 4 / 4 pairs), about the cost, few days carry it
+  V1-T236  STUDY   DONE        very large red candle, sell: holds narrowly on unseen 2018-20 (+1.08 p gross, net +0.03); body >= 3 A net +1.75 / +2.12 p in both periods, t 1.2, unproven; not built
+  V1-T237  B+R     BUILT       FallSig (capp/signals/fall_sig.py): unseen GBPJPY +0.4 / AUDJPY +3.2 p net a trade, pooled t 0.6, a few days carry it: not confirmed; not wired
   V1-T202  B       BUILT       manual raid bench tools/manual_raid_bench.py (M1–M5): the user picks side, moment and exit on blind 4 h hunts; entries vs the same raids on random similar days, exits vs random exits at the user's own pace (no-skill players z ≈ 0, SD ≈ 1); raid_m5: −288 USD, entry z −1.47, exit z −1.02 (losers held to the limit); follow-up 1: profit guards (% and pip twin) + loss cut change the shape, not the total: 0 of 144 settings beat the cost in any of 8 cells; GUARDS table in the report; follow-up 2: penny profits with quick cuts on M1 / M5 lose the cost, zigzag or not; raid_m5b: −247 USD, entry z −0.05; on both sessions closeOnProfit % beats the hand (t +2.3), nothing pays; follow-up 3: the stretch in view, not the timeframe, sets the trend reading; follow-up 4: --guard (2 ATR cut + closeOnProfit by the bench)
   V1-T201  STUDY   DONE        raider candle readings M1 / M5: candle size tells whether a move can pay (AUC 0.83-0.85), shape and side are a coin; after a huge opposite candle 0.50, slight pullback after a fast run (0.47-0.48); exit into strength untested; nothing built
   V1-T200  B+R     DONE        range rule RangeFadeSig (capp/signals/range_fade.py): walk-forward negative on USDJPY / EURUSD M1 / M5 / M15, gross ≈ 0 (a coin); USDJPY M5 +305 is a narrow island; not wired
