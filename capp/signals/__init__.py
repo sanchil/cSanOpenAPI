@@ -22,6 +22,7 @@ from .zig_zag import ZigZagReading, ZigZagSig, zig_zag_sides, zig_zag_sig, zigZa
 from .chaikin_sig import ChaikinSig, ChaikinSigReading, chaikinSIG
 from .kinetic_v3 import KineticV3Sig, KineticV3Reading, KineticV3SignalTF, kineticV3SIG, kv3_signal_tf, kv3_slopes
 from .kinetic_v4 import KineticV4Sig, KineticV4Reading, kineticV4SIG, kv4_periods, kv4_seed_bars, kv4_slopes, kv4_window
+from .candle_sig import CandleSigReading, CandleSig, candleSIG
 from .inflection_sig import InflectionSigReading, InflectionTurnSig, inflection_turn_sig, inflectionTurnSIG
 from .turn_zone import TurnZoneReading, TurnZoneSig, turn_zone_sig, turnZoneSIG
 from .oracle_trend import OracleTrendReading, OracleTrendSig, oracle_trend_sides, oracleTrendSIG
@@ -50,6 +51,7 @@ __all__ = [
     "kv4_periods", "kv4_seed_bars",
     "kv4_slopes",
     "kv4_window",
+    "CandleSigReading", "CandleSig", "candleSIG",
     "InflectionSigReading",
     "InflectionTurnSig",
     "inflection_turn_sig",

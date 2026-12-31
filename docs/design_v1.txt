@@ -896,6 +896,13 @@ Out of scope (unless a task explicitly reopens them):
   V1-T215 DONE       amplified small disturbances on M1 (step 1 of the perturbation idea), study, no code (2026-12-30)
   V1-T216 DONE       tools/tick_fetch.py: past bid / ask ticks, read-only; USDJPY 2026-12-07..18 downloaded and checked (2026-12-30)
   V1-T217 DONE       tick study (order, speed, rhythm inside the minute), study, no code (2026-12-30)
+  V1-T218 DONE       TASK 167: slats for trend huggers, study; 60-day side = open lead (2026-12-30)
+  V1-T219 DONE       CandleSig + live_tradability (static + dynamic); positive on USDJPY 2021-26, not confirmed elsewhere; not wired (2026-12-30)
+  V1-T220 DONE       exit layers for CandleSig (metrics + ML), study: none beats the clock or random; the hour's oracle is mostly coin (2026-12-30)
+  V1-T221 DONE       other pair as confirmation for CandleSig, study: no help for entry or exit (2026-12-30)
+  V1-T222 DONE       TASK 168: review of candle rules and the 1-2 pip strategy; CandleSig test with them waits for the user (2026-12-30)
+  V1-T223 DONE       CandleSig with the TASK 168 rules inside the gate, study: far less loss than every candle, no profit; CandleSig unchanged (2026-12-30)
+  V1-T224 DONE       candle rules only with the 8 h base slope, study: helps a little; lead = tail at the end of a pullback; needs other pairs (2026-12-30)
   V1-T77..T83 PLANNED  architecture refactor roadmap (TASK 68): BarContext + metrics consolidation, incremental indicators, shared engine + Broker, StateStore keyed by position_id, Signal contract + SignalSet, profiles as data, legacy quarantine; review docs/task68_architecture_review.md (2026-12-08)
   V1-T76 PLANNED     sensor parameters per timeframe (TASK 65 / 66): tunable list + armed-flip experiments E1–E4 (docs/algo.txt §14.10–14.11); notes only, no code (2026-12-07)
   V1-T75 BUILT       logit pass in the touch window (TASK 63 + w follow-up): LogitSensor OR-ed with touch, w = min(1, 30 / TF minutes) (logit_w_for_tf); opt-in profile s10_touch_logit (2026-12-07)
@@ -12300,6 +12307,181 @@ TASK V1-T217:  [STUDY 2026-12-30; no code change; scratch tk/, not kept]
   Use: raiders: a tie-breaker for WHEN to click, not a reason to trade: go with a small quiet push, do not chase a
     big one. Terrain signals: nothing at 5 min and beyond.
 
+TASK V1-T218:  [STUDY 2026-12-30; no code change; scratch sl/, not kept] TASK 167: slats for trend huggers, KineticV4 entry accuracy
+  Request (TASK 167): trend huggers ride a terrain on slats; slat length and width (ATR and spread) guide them and set their responsiveness; tune
+    KineticV4 to follow a terrain, improve the ENTRY accuracy; guard the health of the base slope (trade / notrade lever) with double slope or heartbeat.
+  Terms: span = the set of candles a signal works on, any family (replaces "working window"; user, 2026-12-30);
+    slat length = a trend hugger's base span in hours; speed gap = base period / slow period (KineticV4 about 6 on M5 / M15, 4 on M30);
+    slat width = allowed distance of the price from the base line in ATR x sqrt(base bars).
+  Method: entries judged by a clock exit alone (8 h main, 24 h second), net of cost, before swap, NY 16-19 h entries left out. Grid: length 4 / 8 / 16 / 24 /
+    48 / 96 h, gap 3 / 6 / 12, trigger push (KineticV4) or resume (fast slope turns back after a pullback), width any / 1.0 / 0.5, guard none / double slope
+    / heartbeat p >= 0.8 / health >= 0. Every factor chosen on USDJPY 2021-23 only by its mean effect over the other settings; then opened on USDJPY 2024-26,
+    EURUSD 2024-26, and data KineticV4 never saw in tuning: H1 2011-20, M15 / M30 2018-20.
+  Result:
+    1. Tuning the slat does not improve the entry. Learned choice: 8 h, gap 12, push, any width, heartbeat. Against KineticV4's settings on the test data it
+       is +1.7 p on M15 2024-26 (t 0.5) and +0.8 p on EURUSD M15, about equal or worse elsewhere; no test cell reaches t 2.
+    2. Only the trigger is stable at 8 h: push beats resume in all five data sets. Length has no best value: it changes from set to set, also on the 24 h
+       clock. Tighter width (entering near the line) does not help.
+    3. Health guards block the wrong entries as often as the right ones: double slope blocks 0-4 % (idle at a strong push); entries blocked by health did
+       better than the passed ones in 5 of 9 cells, by the heartbeat in 6 of 9.
+    4. The base slope as lever holds on USDJPY 2021-26 (strong base on the side +1.1 / +3.0 / +4.1 p gross, weak -2.2 / -0.2 / +2.5 on M15 / M30 / H1), not on
+       EURUSD M15 / M30 nor on H1 2011-20 (strong +1.0, weak +2.2).
+    5. KineticV4 as built (own exit) on H1 2011-20: 992 trades, -1.86 p each, -1847 p, 3 of 10 years positive. H1 2021-26 +4022 p. It is a signal of the
+       trending years, and its defaults were chosen on 2021-26.
+    6. LEAD, the bigger terrain: is the trade on the side of the last 60 trading days' move (yesterday's daily close)? One preset reading. KineticV4, own exit,
+       net pips per trade before swap:
+                             with the 60 d side    against        with - against (t)    random moment, same side and hold
+         USDJPY H1 2011-20       +3.4               -5.7            +9.1  (1.9)          +0.8
+         USDJPY H1 2021-26      +16.3               -2.6           +18.9  (2.1)          +4.0
+         USDJPY M30 2021-26     +11.6               -0.7           +12.3  (2.0)          +1.8
+         USDJPY M15 2021-26     +10.4               +1.4            +9.0  (1.8)          +0.8
+         EURUSD H1 / M30 / M15  +3.3 / +1.8 / +2.1  -5.5 / -2.4 / -3.0   +8.8 / +4.2 / +5.1  (0.9-1.3)   +0.2 / -0.5 / -0.5
+         USDJPY H4 2007-11 / 2012-20 / 2021-26      -               +24.1 / +29.0 / +35.5  (1.3 / 2.0 / 1.3)
+       With > against also at 40 d in every row; at 90 / 120 d it fades on USDJPY 2021-26 and holds on H1 2011-20, so the size at 60 d is probably
+       flattered. How clean the 60 d move is adds nothing steady alone. It halves the trades.
+  Reading: KineticV4's 8 h base is a short slat; what decides whether its entries pay is the terrain above it (about 2-3 months), not the slat's fine
+    tuning. Fits the earlier D1 / H4 side context (V1-T123) and the market view rule: state the view.
+  Limits: rows overlap (one market on several timeframes, EURUSD three years); found after the slat grid failed, so a lead, not a proof; judged on the
+    own exit, not on the clock; swap left out (helps USDJPY buys in 2022-26, hurts sells).
+  Next (user's OK): opt-in terrain side option for KineticV4 (off by default) + replay with swap; no live change.
+
+TASK V1-T219:  [R+B 2026-12-30; capp/signals/candle_sig.py, live_tradability in capp/physics/candle_dynamism.py; scratch rd/, not kept] Raider signal on candle tradability
+  Request (user, 2026-12-30): KineticV4 tuning pending; the day goes to raiders: build at least one proper raider signal and test it, on the candle
+    tradability metric, static + dynamic. Then exits (metrics, derivative logic, tuned ML), to bring signals closer to oracle levels.
+  Data: M1 bars; USDJPY learn 2021-23, test 2024-26; EURUSD learn 2024, test 2025-26; New York 15-19 h left out; next-open fills; cost 1.41 / 1.0 p.
+  1. Gate, static + dynamic (P of a move >= 3 x cost), AUC on later years, V1-T206 formula -> + hour of day and 4 h level -> + live candle:
+       5 min ahead   USDJPY 0.748 / 0.754 / 0.759    EURUSD 0.754 / 0.760 / 0.765
+       15 min ahead  USDJPY 0.706 / 0.713 / 0.715    EURUSD 0.698 / 0.704 / 0.706
+     Small but steady gain. Built as live_tradability: five inputs, one formula for both pairs, 0.714 / 0.707 (as good as the eight-input models);
+     said 0.65 -> true 0.63, said 0.84 -> 0.78 / 0.79. Size only, no side.
+  2. Side inside the gate: fading medium pushes (2-3 usual sizes) earns up to +0.8 p gross in USDJPY test years (learn 0), +0.4 ... +1.1 on EURUSD: at or below
+     cost. Boosted trees on 13 side readings: USDJPY 15 min, best 0.5 % +1.4 p gross (t 1.3); EURUSD negative. Following strong pushes (>= 3 usual sizes over 15 min) in
+     the liveliest 5 % clears the cost on USDJPY in both periods, not on EURUSD.
+  3. Built: CandleSig = gate 0.78 + push 3 + go with it + 60 min clock. Bar by bar equal to the study (2.2 M USDJPY and 1.1 M EURUSD minutes, 0 differences), 33 us a bar.
+       USDJPY 2021-26  573 trades, +2.91 p each (t 1.6), +1670 p; by year +6 (2 trades) / +396 / +164 / +203 / +442 / +458; win 0.51; worst -140 p. Same moments with a coin
+                       for the side: chance 0.011 (flattered: rule picked with these years in view). Ten best trades +2197 p, the rest -527 p.
+       EURUSD 2024-26  150 trades, -2.03 p each (t -1.1).
+       USDJPY 2018-20  M15 candles (untouched), static gate, push of one candle: top 5 % 20 cases, no answer; top 20 % 80 cases, +2.2 p at 15 min, -3.6 p at 60 min,
+                       gross; any gate +0.25 p gross at 60 min (t 0.9). No confirmation.
+     Neighbours on USDJPY: gate 0.74-0.82 x push 3-4 all positive (+0.9 ... +2.9); hold 45-120 min +2.0 ... +2.9, 15 min -0.1.
+  4. Exits tried (cuts 1 / 2 ATR, targets 1 / 3 ATR, profit guards): all below the 60 min clock; cuts take most of the gain, targets of 1 ATR lose.
+  5. Room for exits: best minute close inside the hour +30.1 p net a trade on USDJPY (captured 10 %; coin paths show +27.5, see V1-T220), +16.3 on EURUSD; reached on median at minute 20 / 16; cost + 1 p is
+     seen on a close in 84 / 81 % of trades; median deepest dip -17.7 / -12.8 p. Any entry shows a large oracle; what an exit can really take of it is open.
+  Limits: real spread at such moments seen only twice in the tick days (0.3 p both); news spreads may be wider. Not wired, no profile, live bot untouched.
+  Name (user, 2026-12-30): built as RaiderSig, renamed CandleSig the same day; "raider" is the family (small view, t0), CandleSig its first member.
+  Next: exit layers for these trades judged against a matched random exit (exit_bench style, M1 inside the hour); watch the signal forward in dry run or log only.
+
+TASK V1-T220:  [STUDY 2026-12-30; no code kept in the repo; scratch rd/ (ex e1 ml ctl .py)] Exit layers for CandleSig
+  Request (user): build and test the exit layers for CandleSig (is the push fading, is tradability dropping, is the candle turning), metrics first, then ML.
+  Setup: trades of V1-T219 inside their hour, read every minute, exit at the next minute's open. CandleSig 573 USDJPY / 150 EURUSD trades, plus loose raids (gate 0.70,
+    push 2: 2 680 / 768) as more examples. Learn USDJPY 2021-23 / EURUSD 2024, test later years. Each layer anywhere, at the top (in profit) or bottom (in loss), against the 60
+    min clock and against a random exit with the same chance of leaving at each minute.
+  1. Metric layers: 15 min push below half / below 0, double slope, fast slope turned, tradability -0.10, live candle against, counter push, heartbeat against, 1 ATR given back, 2 ATR
+     profit, votes 3 and 5 of 9. None beats the clock on USDJPY CandleSig in the test years (-0.0 ... -4.1 p a trade). Against random no layer is above z 2 in learn and test. On loose
+     USDJPY raids of the test years the layers that react to a turn are WORSE than random (z -2.2 ... -3.7 for push gone, double slope, candle against, given back, votes): leaving on a
+     counter move sells the snap back (V1-T215 / T217). In the learn years the same layers are z -0.2 ... -1.9.
+  2. Leaving into strength (1-1.5 ATR up, at its best): z +1.1 ... +1.9 on loose USDJPY raids in both periods (+0.3 ... +1.0 p, still a losing set), -0.1 ... -0.6 on CandleSig test. A lean only.
+  3. ML layer: ridge and boosted trees on 19 readings predict the rest of the hour. Up / down AUC on test data 0.48-0.51 on all four sets: a coin. Exits by it z -1.8 ... +2.1.
+  4. Controls: a planted reading of AUC 0.526 / 0.576 is seen by the same test at z 3.7 / 7.0 (USDJPY), so the test can find an exit. AUC about 0.53 is needed before an exit is worth
+     anything here, 0.58 for +4.5 p.
+  5. The oracle: best exit inside the hour +30.0 p net on USDJPY, but +27.5 (sd 1.2) on coin paths with the same minute sizes; EURUSD 16.4 against 17.1. So 92-100 % of the "room for
+     exits" of V1-T219 is what the best point of any random path shows afterwards. Not a target; judge exits against random exits and the real oracle against the coin oracle.
+  6. Wide cuts (2-6 ATR, minute closes): USDJPY cost 1.2-1.7 p a trade and hardly tame the worst trade (-120 ... -187 against -140, fast moves jump the level); EURUSD -0.3 ... +0.6 p, worst
+     -48 ... -99 against -133. No stable setting.
+  Reading: inside the hour the raid is a coin after entry; CandleSig keeps its 60 min clock. What edge there is sits in the entry (gate + push), so work on exits needs new information
+    (spread / quotes, other pairs, news calendar) rather than more transforms of the same candles.
+  Limits: one entry rule, one hour, minutes not ticks; about 40 layer cells a set, so single z of 2 are expected.
+
+TASK V1-T221:  [STUDY 2026-12-30; no code kept in the repo; scratch rd/two.py] Does the other pair tell CandleSig's lasting pushes from false ones?
+  Idea: EURUSD and USDJPY pushing the same dollar way = a dollar move, one pair alone = its own currency; perhaps one lasts and the other does not.
+  Setup: M1 bars of both pairs, learn 2024, test 2025-26 (EURUSD starts December 2023). CandleSig (312 USDJPY / 148 EURUSD trades) and loose raids (1 483 / 764). Groups fixed before
+    the run by the other pair's 15 min push in dollar direction: together >= 1 usual size, alone within +-1, opposite <= -1. Luck = groups shuffled between trades, 3 000 times.
+  Results:
+    1 the link is real   the two 15 min dollar pushes correlate 0.49 over all minutes; most CandleSig moments are together (62 % USDJPY, 75 % EURUSD), few opposite (6-7 %).
+    2 entry              net p a trade together / alone, learn then test: USDJPY CandleSig +1.6 / +1.6, +5.8 / +3.0; loose -1.1 / -1.3, -0.3 / -2.1; EURUSD CandleSig +9.4 / -2.5 (14 / 8 trades),
+                         -0.9 / -5.0; loose -0.4 / -1.6, -1.3 / -2.0. Together against the rest: chance 0.87, 0.40, 0.08, 0.85. Five agreement readings: rank link with the result
+                         within 1.4 sd of zero in every test set.
+    3 opposite           bad on loose USDJPY raids in both periods (-5.4 / -6.8 p, 70 trades, chance 0.24), not on loose EURUSD; EURUSD CandleSig chance 0.035 on 10 trades. Too few to use.
+    4 exits              five layers on the other pair (turned, counter push, both turned, only this one turned, 1 ATR against since entry): z -3.0 ... +1.6 on test data, none positive in learn and test on
+                         USDJPY; ML with the other pair added sees the rest of the hour at AUC 0.46-0.56, no better than with the other pair's readings of shuffled trades (0.50-0.56).
+    5 catch-up           one pair moved, the other not yet: +0.01 ... +0.09 p in the next 5 min on EURUSD (t up to 2.6), nothing on USDJPY; cost 1.0 / 1.41 p.
+  Reading: the other pair moves at the same minute and says the same thing; it holds no steady help for entry or exit. No filter added.
+  Limits: small sets: on USDJPY CandleSig only differences above about 10 p, on the loose raids above about 4 p, could be proven.
+
+TASK V1-T222:  [REVIEW 2026-12-30; no code change; scratch rd/ (c1 c2 strat dynst .py), not kept] TASK 168: candle rules and the 1-2 pip strategy, before CandleSig goes to test
+  Request (TASK 168): static measures (body in pips, pips per tick, body / shadow, upper / lower shadow from the body's middle), dynamic ones (M1 from ticks, M5+ from M1), their distributions;
+    rules (dominant body, tails at the top / bottom of a run, cross, rival candle); strategy: trade every new candle when flat, take 1-2 p net, let profits run with closeOnProfit or ATR.
+    Review against expert opinion and evaluate BEFORE CandleSig is put to test.
+  My definitions: shadows from the body's middle, so upper + lower = range and body / shadow = body / range (never above 1); dominant >= 0.60, small <= 0.30, long tail = 2 x the other, cross <= 0.10
+    with even tails; top / bottom = a new 20 candle extreme after >= 1.5 ATR in 8 candles; rival = opposite colour, body >= 1.5 x the previous. USDJPY 2021-26, EURUSD 2024-26 (M1, M5, M15), New York 15-19 h left out.
+  1. Published evidence: Marshall, Young, Rose 2006 (28 signals, Dow stocks, daily): no value; Duvinage, Mazza, Petitjean 2013 (83 rules, Dow stocks, 5 min): 5 of 83 above the trading cost. Some other studies
+     find value in single patterns. Stocks, not our pairs; read from abstracts and summaries only.
+  2. Static against dynamic (USDJPY): the SHAPE is the same all through a candle's life (body / range median 0.55 at 20 %, 0.49 finished on M5; upper / lower 1.0); only the SIZE grows (M5 body 1.1 -> 2.2 p) and pips per
+     tick falls (0.010 -> 0.004). Agreement of the live colour with the final one: 0.60-0.63 at 20 % of life, 0.69-0.71 at 40 %, 0.76-0.77 at 60 % (M1 from ticks, M5). A dominant live body is still dominant at the close in 57-64 % at 60 % of life
+     (any candle: 37-42 %).
+  3. Rules, next candle, best move its way against best move the other way: nearly equal everywhere (USDJPY M5 dominant body 3.01 / 2.95 p; >= 1 p 67 % / 69 %).
+       dominant body     the fleeting move is there (real quotes, M1: 87 % move its way at all) but as often against (87 %); half a pip first its way 51.2 % (sd 0.7). Close: M1 +0.007 p, M5 -0.03, M15 -0.07 / -0.09.
+       tail at the end   bottom with long lower tail -> BUY is the best rule: USDJPY M1 +0.11 p next candle, +0.17 after 3 (t 5.5 / 4.6), plus in 2021-22, 2023-24, 2025-26; M5 +0.28 (t 2.5; 2025-26 +0.05); EURUSD +0.02 ... +0.05
+                         (t about 1); M15 nothing steady. Top with long upper tail -> SELL: M1 +0.04 (t 2.6), else nothing.
+       tail the other way (the 50 / 50 rule) wrong way on USDJPY M5: BUY -0.25 / -0.60 p (t -2.1 / -2.6), SELL -0.73 after 3 (t -2.0); nothing elsewhere.
+       cross             ends the run by +0.04 ... +0.14 p on M1 / M5 (t up to 2.0), -0.43 p on EURUSD M15; weak.
+       rival candle      USDJPY M1 +0.023 p (t 4.1), gone after 3 candles; ticks: half a pip first its way 53.7 % (sd 1.2). A larger rival body is not better.
+       pips per tick     no size information beyond ATR (rank link 0.00-0.03, while range and tick count have 0.08-0.25) and no side.
+       live entry        going with a dominant body at 60 % of its life: -0.03 ... -0.08 p to its close: it slips back.
+     Largest steady lean 0.17 p against a cost of 1.41 p.
+  4. Strategy, one position, M1 path, cut read before target inside a minute (a little too harsh), net p a trade:
+       USDJPY M5, 50-58 trades a day, cut 2 ATR   target +1: win 79.5 %, -1.67; target +2: win 74.7 %, -1.65; run on (guard from +2, keep 80 %): 62 %, -1.37. Coin for the side -1.62 / -1.59 / -1.31; rules reversed -1.58 / -1.57 / -1.32.
+       same picture on USDJPY M1 / M15 (-1.4 ... -1.8) and EURUSD M1 / M5 (-0.9 ... -1.1): a trade loses about its cost, whatever picks the side. At +2 a loss averages about 12.4 p, so 86 % wins are needed.
+       no cut: every closed trade wins, then one gets stuck for good: USDJPY M5 23 wins (+46 p), then a sell of January 2021 still open at -5 870 p; EURUSD M5 +416 p closed, -393 p open, longest hold 386 days. Swap left out.
+     Letting profits run is the better part (+0.2 ... +0.3 p a trade against a fixed target), not enough.
+  Reading: the shapes describe the push right, but what follows is 50 / 50 within a tenth of a pip or two. Trading EVERY candle can only pay the cost more often (trade point 1). What may enter a CandleSig test: tail at the end
+    of a run (first), rival candle, cross as "stop and look"; only inside the tradability gate, never on every candle; without the 50 / 50 rule and pips per tick.
+  Limits: fixed definitions; about 70 rule cells, so single t of 2-2.5 are expected; ticks: ten days.
+
+TASK V1-T223:  [STUDY 2026-12-30; no code change; scratch rd/cr.py, not kept] CandleSig with the TASK 168 candle rules, only on a clear signal
+  Request (user): test CandleSig on the four rules; trading only on a clear signal instead of every candle is the wiser rule.
+  Setup: rules and definitions of V1-T222 on closed M1 and M5 candles: long lower tail at a bottom -> BUY, long upper tail at a top -> SELL, rival candle -> its colour, cross at an extreme -> no entry; tail before
+    rival. Clear = candle range >= its ATR(21). Gate live_tradability >= 0 / 0.70 / 0.78. One raid at a time, at most 60 min. Exits: run (from +2 p net keep 80 % or 50 % of the best minute close, cut 2 ATR of M5), 15 and
+    60 min clocks. Learn USDJPY 2021-23 / EURUSD 2024, then later years. z = against a coin for the side at the same moments. 120 cells a pair; luck alone gives a best z of 2.3 (95 %: 3.0 / 3.2).
+  Results (net p a trade, learn / test):
+    1 waiting helps      USDJPY M5, run exit keep 80 %: all rules, no gate -1.34 / -1.25; clear -1.20 / -1.30; clear + gate 0.70 -1.06 / -0.70; clear + gate 0.78 -0.44 / -0.21 (561 + 741 trades, z 2.1). In total about -400 p in six
+                         years against -81 000 p for every candle (V1-T222). Still not positive. EURUSD: no such gain (gate 0.78 +1.45 on 66 trades, then -2.06).
+    2 positive in both periods on USDJPY: no cell. EURUSD: only small sets (tail top SELL, gate 0.70 run 50 % +0.39 / +0.04, gate 0.78 60 min +2.68 / +1.31 with 31 + 154 trades, t 0.8); it does not hold on USDJPY.
+    3 a real side        long lower tail at a bottom on USDJPY M1, no gate: z 4.0 (above the luck line 3.0), but -0.88 / -1.02 net, about 0.5 p better than a coin. Inside the gate the lean is gone (z 0.4 / -0.1). M5: z 2.6, -0.89 / -0.64.
+                         Rival candle and tail at the top: like a coin (z -1.8 ... +2.2).
+    4 cross as a stop    hardly ever meets the push signal (19 of 573 with M1, 10 with M5): no verdict; skipping them doesn't help.
+    5 today's CandleSig (push >= 3, gate 0.78, 60 min) stays ahead on USDJPY: +2.91 (V1-T219). Split by the M5 candle rules in the last 25 min: agree +5.1 (272 trades, t 1.9), silent +2.4 (211), against -2.6 (90);
+                         EURUSD the same order (-0.4 / -3.5 / -3.4). Agree against the rest is only about 1 sd on each pair, and M1 rules don't show it (agree +5.3, against +6.3). A hint.
+  Reading: the user's rule is right: fewer, clearer trades cut the damage by far; but the candle shapes hold too little side to pay the cost. They may serve as a confirmation of the push, not as the trigger. CandleSig unchanged.
+  Limits: M1 path, cut read before the profit guard inside a minute; closed candles only (going with a live dominant body slipped back in V1-T222).
+
+  Follow-up (same day, user: "with these rules importantly we are trading on t0 live candles"; the runs above and most of V1-T222 read closed candles only, so they did not test the rules as meant). Scratch rd/t0m.py, t0t.py, not kept.
+    Setup: rules read on the FORMING candle, first time a rule shows inside it (range so far >= 0.5 ATR; clear >= 1 ATR), against waiting for its close; dominant body added. (a) M5 / M15 candles read every minute, all years;
+      (b) M1 / M5 candles read on every real quote, 11 day files 2026-12-07..18, entry on the next quote at ask / bid, exits read on every quote; the other side at the same moments as the coin.
+    (a) net p learn / test, run exit, all rules, gate 0.78: USDJPY M5 live -0.79 / -0.83, close -0.45 / -0.86; clear live -0.99 / -0.51, close -0.44 / -0.21; USDJPY M15 live -1.26 / -1.23, close -1.13 / -0.81;
+        EURUSD M5 live -0.78 / -0.01 (119 + 436 trades), close +1.67 / -1.44. Best z of 108 cells: 2.3 / 1.9 / 2.4, what luck gives. Positive in both periods, live: no cell with a run exit and none on USDJPY.
+        Dominant body live, USDJPY M5, no gate: -1.52 / -1.38, below a coin (z -2.7): a body that dominates while forming tends to slip back.
+    (b) no gate, 107 ... 711 trades a row: run exit -0.6 ... -1.9 p net with 62-69 % wins, about the same as the other side; after 1 min -1.1 ... -1.6 p. Best: M5 tail rules -0.62 (se 0.44) against -1.94 for the other side, M1 dominant body
+        -1.02 (se 0.20) against -1.38. Gate >= 0.70 was open for 3 % of the quotes in these two weeks: 0-39 trades, no verdict.
+    Reading: going in live is not better than waiting for the close on USDJPY; on EURUSD later years only. The cost is the same and the side is still about 50 / 50. What is NOT settled: rules on quotes inside tradable moments (needs many more tick days).
+TASK V1-T224:  [STUDY 2026-12-30; no code change; scratch rd/bsm.py bst.py pull.py, not kept] Candle rules only with the base slope
+  Request (user): keep the candle rules, take only the bets that agree with a base slope: base BUY + candle BUY -> trade, base SELL + candle SELL -> trade, else ignore.
+  Setup: rules of V1-T222 / T223, live candle (first showing, read every minute) and finished candle, M1 / M5 / M15; base = KineticV4's: SMMA of 8 h, its change over 25 min, on closed minutes; clear base = |slope| >= 0.75 x
+    its 80 % quantile of ten days. Exits: run (60 min at most), 1 h, 4 h clock. References: trades against the base, and entering on the base side at random minutes of the same year and hour ("base alone"). No swap.
+  Results (net p a trade, learn / test; USDJPY 2021-23 / 24-26, EURUSD 2024 / 25-26):
+    1 all rules together USDJPY M5 live, 1 h: with the base -1.30 / -1.05, against it -1.65 / -1.59; 4 h: -2.03 / +0.21 against -2.22 / -2.35. The filter helps by a few tenths, but base alone gives the same (-1.19 at 1 h; run -1.32 vs -1.35):
+                         the gain comes from the base, the candle adds nothing. Gate 0.78, run: +0.69 / -0.56 (1 366 trades) against -2.03 / -1.12; the best of the combined rows, not positive later.
+    2 real quotes        11 day files: with the base better than against in all ten rows, at 15 min and with the run exit (one of them by 0.02 p only; M5 all rules -0.85 against -1.45); all still negative.
+    3 tail at the end of a pullback, traded with the base (rally with a long upper tail in a falling base -> SELL; dip with a long lower tail in a rising base -> BUY): the one rule where candle and base add up. No gate, 4 h: USDJPY M5
+                         -0.25 / +0.18 (tail against the base -1.47 / -1.63; pullback end without a tail -1.72 / +0.25), USDJPY M15 +1.50 / +2.07 (-1.56 / -1.89; -1.76 / -1.72), EURUSD M15 +0.87 / -0.53 (-0.81 / -1.93; -1.11 / -1.34),
+                         EURUSD M5 -1.11 / -0.10 (-0.89 / -0.77; -1.03 / -0.94). Gate 0.78, M5, 4 h: EURUSD +4.72 / +8.86 (69 raids, t 2.2), USDJPY +4.90 / -1.05 (252, t 0.5). Gate 0.70, USDJPY M5 SELL only: 1 h +5.35 / +4.30 (288, t 2.5), but BUY
+                         only -3.22 / -4.20.
+       checks            found among about 760 cells, so t 2-2.5 is no proof. The sides disagree; a base of 16 / 24 h is weaker; without the ten best trades every gated set loses (USDJPY M5 +430 -> -671 p, EURUSD M15 +143 -> -86);
+                         worst trade -281 p without a cut. The run exit does not pay (USDJPY M5 gate 0.70 -0.68 / -0.60): what lean there is needs hours, like a trend leg, not a raid.
+    4 today's CandleSig  with the base +2.88 (342), against it +2.97 (231): no difference. Clear base +11.1 (106 trades, t 2.2) on USDJPY, but -6.9 (24) on EURUSD.
+  Reading: the user's filter points the right way (a tail with the base beats a tail against it in 7 of 8 pair / chart / period rows at 1 h and at 4 h) and gives the first candle rule near or above its cost: the pullback tail. It is a lead, not a
+    signal: too few trades and too much in a few big winners. Next test should be on pairs not used so far, with the rule fixed: M5 / M15, 8 h base, both sides, 4 h clock, gates none and 0.78.
+
 ================================================================================
 10. TASK STATUS BOARD (update as work lands)
 ================================================================================
@@ -12380,6 +12562,13 @@ TASK V1-T217:  [STUDY 2026-12-30; no code change; scratch tk/, not kept]
   V1-T215  STUDY   DONE        amplified disturbances on M1: not a pure coin toss (snap-back for 5-15 min after big pushes, both pairs), but 0.1-0.3 p gross against a cost of 1.0-1.4 p; small pushes say nothing; ticks not tried
   V1-T216  TOOL    DONE        tick download (step 2 of the perturbation idea): USDJPY 7-18 Dec 2026, 0.95 M bid ticks; the feed is sampled about every 200 ms
   V1-T217  STUDY   DONE        tick study: small quiet pushes go on for up to a minute (six years of M1 agree), 0.02-0.05 p gross against a cost of 1.41 p; nothing at 5 min and beyond
+  V1-T218  STUDY   DONE        TASK 167: tuning KineticV4's slat (length, gap, width, health guard) does not improve entries out of sample; KineticV4 loses on H1 2011-20; lead: trade only on the side of the 60-day move
+  V1-T219  SIGNAL  DONE        CandleSig: live tradability gate + strong 15 min push + 60 min clock; USDJPY +2.9 p a trade (t 1.6), EURUSD negative; not wired
+  V1-T220  STUDY   DONE        exit layers for CandleSig: 12 metric layers and 2 ML models no better than random exits; perfect-exit profit is 92-100 % what coin paths show
+  V1-T221  STUDY   DONE        EURUSD / USDJPY moving together or alone does not tell lasting pushes from false ones; no filter added to CandleSig
+  V1-T222  REVIEW  DONE        TASK 168: candle rules lean <= 0.17 p against 1.41 p cost; trading every candle for 1-2 p loses about the cost a trade; best rule: long lower tail at a bottom -> BUY on USDJPY M1
+  V1-T223  STUDY   DONE        TASK 168 rules only on clear signals in tradable moments: USDJPY M5 -0.2 ... -0.4 p a trade instead of about -1.3; hint: push + agreeing M5 candle rule
+  V1-T224  STUDY   DONE        candle rules + base slope: a few tenths of a pip better, from the base; pullback tail with the base is a lead (few trades, few big winners)
   V1-T202  B       BUILT       manual raid bench tools/manual_raid_bench.py (M1–M5): the user picks side, moment and exit on blind 4 h hunts; entries vs the same raids on random similar days, exits vs random exits at the user's own pace (no-skill players z ≈ 0, SD ≈ 1); raid_m5: −288 USD, entry z −1.47, exit z −1.02 (losers held to the limit); follow-up 1: profit guards (% and pip twin) + loss cut change the shape, not the total: 0 of 144 settings beat the cost in any of 8 cells; GUARDS table in the report; follow-up 2: penny profits with quick cuts on M1 / M5 lose the cost, zigzag or not; raid_m5b: −247 USD, entry z −0.05; on both sessions closeOnProfit % beats the hand (t +2.3), nothing pays; follow-up 3: the stretch in view, not the timeframe, sets the trend reading; follow-up 4: --guard (2 ATR cut + closeOnProfit by the bench)
   V1-T201  STUDY   DONE        raider candle readings M1 / M5: candle size tells whether a move can pay (AUC 0.83-0.85), shape and side are a coin; after a huge opposite candle 0.50, slight pullback after a fast run (0.47-0.48); exit into strength untested; nothing built
   V1-T200  B+R     DONE        range rule RangeFadeSig (capp/signals/range_fade.py): walk-forward negative on USDJPY / EURUSD M1 / M5 / M15, gross ≈ 0 (a coin); USDJPY M5 +305 is a narrow island; not wired
