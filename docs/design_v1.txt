@@ -916,6 +916,7 @@ Out of scope (unless a task explicitly reopens them):
   V1-T235 DONE       one-sided tails, tired long candles, red after red, study, no code (2026-12-31)
   V1-T236 DONE       sell after a very large red M15 candle on unseen USDJPY 2018-20, study, no code (2026-12-31)
   V1-T237 BUILT      FallSig: sell after a very large red M15 candle, yen pairs, tested on GBPJPY / AUDJPY, not confirmed, not wired (2026-12-31)
+  V1-T238 DONE       pips per tick (body / tick volume) as compression, exhaustion, tradability input (TASK 170), study, no code (2026-12-31)
   V1-T77..T83 PLANNED  architecture refactor roadmap (TASK 68): BarContext + metrics consolidation, incremental indicators, shared engine + Broker, StateStore keyed by position_id, Signal contract + SignalSet, profiles as data, legacy quarantine; review docs/task68_architecture_review.md (2026-12-08)
   V1-T76 PLANNED     sensor parameters per timeframe (TASK 65 / 66): tunable list + armed-flip experiments E1–E4 (docs/algo.txt §14.10–14.11); notes only, no code (2026-12-07)
   V1-T75 BUILT       logit pass in the touch window (TASK 63 + w follow-up): LogitSensor OR-ed with touch, w = min(1, 30 / TF minutes) (logit_w_for_tf); opt-in profile s10_touch_logit (2026-12-07)
@@ -12641,6 +12642,20 @@ TASK V1-T237:  [BUILT 2026-12-31, not wired] FallSig: sell after a very large re
     The yen pairs fall on the same days, so four pairs are not four independent proofs.
   Status: a candidate like CandleSig. Do not wire. Open: the loss side (worst -65 .. -196 p, no cut).
 
+TASK V1-T238:  [STUDY 2026-12-31; no code change; scratch rd/t238.py an238.py ex238.py busy.py, not kept] Pips per tick: candle body / tick volume as compression, exhaustion and static tradability (TASK 170)
+  Idea (user): body in pips / tick volume = pips per tick, a breath on a Brownian scale, potential and kinetic energy of a candle. Small body with many ticks = a huge move is building (side from other readings); large body with few ticks = energy exhausted, pullback. Maybe part of static tradability.
+  Fixed first: rb = body / mean range of 21 candles before, rv = ticks / usual ticks at this time of day (20 days before), R = rb / rv (raw R differs by pair and candle length: median 0.0027-0.0051 p a tick on M5). M5 main, M15 second, NY 15-19 out; USDJPY 2021-26 and
+    EURUSD GBPUSD EURJPY GBPJPY AUDJPY 2023-26 (1.29 million M5 candles). Size judged against the size expected from ATR, minute range, hour and the last 4 h (fitted on USDJPY 2021-23).
+  Results:
+    C1 compression (rb <= 0.2, rv >= 1.5) FAILS: next hour +4 +3 +3 +6 +6 +8 % above expected on M5 (>= 5 % in 3 of 6, needed 5), M15 0-5 %. Normal and big bodies with many ticks show the same (+1 .. +10 %): it is the ticks, not the small body. No side: with the last hour's push +0.18 p in 15 min (t 1.3), with the 8 h slope 0.
+      Smoothed over 6 candles a low R is followed by a slightly calmer hour (-1 %), the opposite of building up.
+    C2 exhaustion (rb >= 1, rv <= 0.8) FAILS: against its colour +0.07 p in 15 min on M5 (t 1.6, 5 of 6), +0.15 on M15 (t 1.8, 4 of 6), right 51-52 %; a tenth of the cost.
+    C3 static tradability FAILS: AUC gain of R 0.0000-0.0003 (needed 0.005), ticks alone 0.0001-0.0010, body alone 0; R alone 0.49-0.53, a coin. ATR and minute range already hold what the ticks say about size.
+  Side finding, exploratory: the sign of C2 has a mirror: big candles with MANY ticks go on. Yen pairs M15, red body >= 1 A with 1.5-3 x ticks, sell, 60 min +3.06 p (t 2.9, 4 of 4 pairs, 1 of 24 cells); few ticks -0.17.
+    Fixed as "busy red" (>= 1 A, ticks >= 1.5 x usual) and run once on USDJPY 2018-20, ticks unseen: 548 cases +0.55 p gross (t 0.8), net -0.50; same candle with fewer ticks -0.18 gross. DOES NOT HOLD (order right, below cost). 2021-26 +1.96, net +0.68.
+    FallSig: nearly all its candles are busy (52 % >= 1.5 x, 3 % <= 0.8 x), so a tick filter adds nothing there.
+  Reading: ticks measure activity, and activity says how much, already known from the ATR. Not added to tradability; not built.
+
 ================================================================================
 10. TASK STATUS BOARD (update as work lands)
 ================================================================================
@@ -12741,6 +12756,7 @@ TASK V1-T237:  [BUILT 2026-12-31, not wired] FallSig: sell after a very large re
   V1-T235  STUDY   DONE        tails and betting against long candles fail; reds do not follow reds more often; lead: sell after a very large red M15 candle, +1.5 p in 60 min (t 2.7, 4 / 4 pairs), about the cost, few days carry it
   V1-T236  STUDY   DONE        very large red candle, sell: holds narrowly on unseen 2018-20 (+1.08 p gross, net +0.03); body >= 3 A net +1.75 / +2.12 p in both periods, t 1.2, unproven; not built
   V1-T237  B+R     BUILT       FallSig (capp/signals/fall_sig.py): unseen GBPJPY +0.4 / AUDJPY +3.2 p net a trade, pooled t 0.6, a few days carry it: not confirmed; not wired
+  V1-T238  STUDY   DONE        pips per tick: no compression effect of its own, pullback 0.07-0.15 p, tradability AUC +0.000; "busy red" lead fails on unseen 2018-20 (net -0.5 p); not built
   V1-T202  B       BUILT       manual raid bench tools/manual_raid_bench.py (M1–M5): the user picks side, moment and exit on blind 4 h hunts; entries vs the same raids on random similar days, exits vs random exits at the user's own pace (no-skill players z ≈ 0, SD ≈ 1); raid_m5: −288 USD, entry z −1.47, exit z −1.02 (losers held to the limit); follow-up 1: profit guards (% and pip twin) + loss cut change the shape, not the total: 0 of 144 settings beat the cost in any of 8 cells; GUARDS table in the report; follow-up 2: penny profits with quick cuts on M1 / M5 lose the cost, zigzag or not; raid_m5b: −247 USD, entry z −0.05; on both sessions closeOnProfit % beats the hand (t +2.3), nothing pays; follow-up 3: the stretch in view, not the timeframe, sets the trend reading; follow-up 4: --guard (2 ATR cut + closeOnProfit by the bench)
   V1-T201  STUDY   DONE        raider candle readings M1 / M5: candle size tells whether a move can pay (AUC 0.83-0.85), shape and side are a coin; after a huge opposite candle 0.50, slight pullback after a fast run (0.47-0.48); exit into strength untested; nothing built
   V1-T200  B+R     DONE        range rule RangeFadeSig (capp/signals/range_fade.py): walk-forward negative on USDJPY / EURUSD M1 / M5 / M15, gross ≈ 0 (a coin); USDJPY M5 +305 is a narrow island; not wired

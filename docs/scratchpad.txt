@@ -98,3 +98,15 @@ The command inside: python main.py …
 Why the wrapper matters for this bot. On a laptop, the machine sleeping drops the connection to cTrader. The bot does reconnect by itself, but it can't trade while the machine is asleep, so it can miss exits. The wrapper prevents that sleep only for as long as the bot runs.
 
 It doesn't keep the bot alive after you close the terminal. For that, use the systemd service described in CLAUDE.md (deploy/ctrader-bot.service), which also restarts the bot if it stops.
+
+
+Simulation:
+
+python tools/manual_exit_bench.py start --session raider1 --seed 2
+python tools/manual_exit_bench.py start --session wide --seed 4
+
+
+python tools/manual_raid_bench.py start --session raid_practice --n 5 --seed 99
+python tools/manual_raid_bench.py start --session raid_m5 --tf M5
+
+ I finished the raid_m5 session, check my raids
