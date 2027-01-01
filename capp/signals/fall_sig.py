@@ -13,6 +13,8 @@ Feed closed M15 candles in pips, oldest → newest.
 Evidence (V1-T235 … V1-T237), net pips a trade: USDJPY 2018–20 +3.0, 2021–26 +2.2, EURJPY +2.3 (settings chosen here); unseen GBPJPY +0.4,
 AUDJPY +3.2, pooled t 0.6 and nothing left without the five best days. The sign is right everywhere, the size is NOT confirmed. Worst single
 trades −58 … −196 p. A candidate to watch, not a proven edge.
+V1-T239: the gain sits in a few panic days (five sets together: nothing left without the five best days) and no loss rule passed; a stop at
+one usual range bounds a trade near −40 p for about 1 p a trade.
 """
 from __future__ import annotations
 
